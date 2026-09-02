@@ -6,7 +6,8 @@
 
 ## 当前方法
 
-页面清点完成后，对本状态中新出现的区块做一次批量视觉判断：
+页面清点完成后，对本状态中新出现的区块做一次批量视觉判断。重启定位或主 Agent明确引用旧 Region 的
+不完整清单也可立即进入该批审核，不必先完整调查整屏：
 
 1. 先按已验证图邻居、同一 Page 早期 State、其余全局 State 建立召回顺序，再用 Region 名称、摘要和本地 Operation
    的精确结构做文字 shortlist。每个当前 Region 最多保留两个候选，整轮候选最多来自两个代表 State；
@@ -16,6 +17,10 @@
    当前 State 若由一条带本地 Operation 的真实 Transition 到达，该 Operation 的来源 Region/Occurrence 不受上述
    两个代表 State 上限约束，作为必带 `source_transition` 候选发送；它用于判断新 Region 是否由来源操作显露，
    不表示来源与结果应复用。
+   主 Agent在新 State 清单中明确填写的旧 region_ref 同样是必带候选，不受文字分数、每区块数量或两个
+   代表 State 的上限过滤。文字检索只补充其他候选，不作为阻塞清单或判定身份的门禁。
+   明确引用只表示待核对，仍由 Reviewer 看图决定是否复用；历史截图缺失时记录具体候选/State 的
+   region_candidate_screenshot_unavailable，不凭编号或文字自动合并。
 2. 输入当前完整截图、shortlist 候选区块所在 State 的代表截图，以及两边区块的名称、Variant 编号和摘要。
    当前侧列最新截图中可见的全部 ElementOperation/RegionOperation；候选侧列该 Region 已登记的完整 canonical
    Operation 目录，并标注每项是否在代表截图 Variant 中可见。候选操作若在该代表 State 有一次真实成功的 `execute`，清单另附该次前后图结算出的简短

@@ -8,6 +8,8 @@
 ## 合同
 
 首次到达新 State 时，主 Agent 先提交首帧 `page_report`，覆盖当前 active surface 中全部可见稳定结构。
+重启定位只需先确认目标或路线起点 Region 和当前操作；可以提交不完整清单，取得当前 binding 后继续原任务，
+其余未清点内容仍为待办，不必为了恢复原任务先重新完整调查整屏。
 active surface 是当前最前景且能直接接收用户交互的目标应用表面；菜单、弹层、对话框、抽屉、
 选择器或底部面板接管输入时，只清点该表面，背景只作为截图上下文，不进入当前 State 的
 Region/Element/Operation 目录，也不生成本地 binding。没有表面接管输入时，仍可直接交互的持久
@@ -37,13 +39,15 @@ Region Reviewer 的 `trigger_or_result` 因果关系连接，不能把新结果 
 提交完整清单的同一轮不执行功能操作；框架写账并在下一轮派发精确 Operation。
 若主 Agent 仍夹带非空 `owner_ref` 的功能动作，清单保留，动作被拒绝并收到具体纠正。
 纠正会按已保存清单的真实状态区分：已清点完整时等待下一轮精确 Operation；仍为
-`survey_complete=false` 时框架不会派发功能操作，只能继续已登记 Region owner 的调查滚动或非滚动恢复，或在确认完整后提交
+`survey_complete=false` 时普通首次调查仍先继续；重启定位已确认目标或已验证路线起点时，可以继续原操作任务。
+其他情况使用已登记 Region owner 的调查滚动或非滚动恢复，或在确认完整后提交
 `survey_complete=true` 且 `action=null`。这样不会把“先完成清单”误解成下一轮已经可以执行功能。
 清点完成只指当前可见区块和操作已经列全，不要求先点击清单中的 `explore` 操作；若模型已经列全清单却把
 “下一步想点击某项”当成缺失证据，动态纠正会明确要求先关闭清点，再由下一轮 Operation 任务执行。
 状态栏已经派发具体 Operation 且当前结构未变时不重复提交 `page_report`；真实动作落地新 State 后再提交新清单。
-若主 Agent在已完成的已知 State 执行 Operation 时仍附带 `page_report`，框架忽略这份冗余重报并继续当前精确动作，
-避免措辞变化改写或阻塞既有清单；可见结构真的变化时必须报告 `new_state`，不会走此路径。
+已知 State 的增量清单不再因为当前派发 Operation 而提前丢弃；有效的新区块、控件、操作和参数事实正常进入
+既有审核与登记。完全没有事实变化、动作或结算的重复清单仍触发空转提示；比较只做精确事实对照，不使用文字相似度。
+清单同轮不执行功能动作的规则不变。
 加载或异步结果使同一 Page 的功能结构自然变化时，也可登记新 State 并提交该状态的完整清单；即使清点刚结束并已切换任务也适用。
 此时已不可见的旧状态清点任务以 `cancelled` 保留，不再阻塞新状态的覆盖结算。
 只有位置模块本轮确实新建了另一个 State 才会发生该替代；对当前已知 State 重复报告清单不会把它误记为自然状态变化，
@@ -52,14 +56,16 @@ Region Reviewer 的 `trigger_or_result` 因果关系连接，不能把新结果 
 后续真实动作或异步加载显露新结构时，再按新 State 补清单。已完成 State 若因新的可见证据重报，仍只能补充遗漏事实，
 不能在尚未执行时静默降级已有 Operation，也不能把 `survey_complete` 改回 false 重新开启调查。框架将这类报告按增量事实
 合并，保持原调查任务 `done` 并记录 `survey_completion_preserved` 事件。
-若重报发生在真实动作待结算时，既有 Region 中出现空 ref 新 Element 或新的 owner action/direction 会先触发一次
-State Identity 重判，不能作为普通重复清单直接忽略；确认 `new_state` 后才写入该动作显露的新结构。
+真实动作待结算时，新增 Region/Element/Operation 不再触发额外 State 重判；动作照常结算，新事实由既有审核登记。
+主 Agent仍应根据当前前景结构决定是否新建 State，框架不根据文字差异替它作该判断。
 单个页面调查累计十二次真实观察动作仍未完成时，框架如实把该调查记为 `failed` 并继续其他任务；已经保存的区块、
 截图和动作证据保留。该终态不表示页面已经清点完整，也不把无效观察算作覆盖。
 
 主 Agent 不创造结构编号。真正的新Region/Element候选使用空`region_ref/element_ref`；已知State/Variant中的
 对象必须复制当前页面卡已有ref。新Page/State若认为已有Region延续，可携带其region_ref作为复用提示；runtime
-不会直接接受，而是清空为临时Region候选并交给既有Region Reviewer，来源element_ref同时清空。非空region_ref必须属于当前State occurrence，非空
+不会直接接受，而是清空为临时Region候选并交给既有Region Reviewer，来源element_ref同时清空。
+明确引用的旧 Region 必须加入该轮审核候选，不受文字分数或普通 shortlist 数量限制；即使本轮是不完整清单，也先审核这些明确提示。
+实际落账时，非空region_ref必须属于当前State occurrence，非空
 element_ref必须属于该Region当前Variant，跨State/Variant引用fail closed。
 已知Variant中的空element_ref不直接创建：框架把本批候选与该Variant已有Element连同当前完整截图交给一次
 Element Reviewer。改名、分组方式变化或重复报告时复用旧el；真正独立的新交互落点才分配新el；证据不足
@@ -120,8 +126,8 @@ Operation 的 target 保留区分命令身份所需的最小功能对象。所�
 ## 写入规则
 
 同一 State 的后续调查帧只做加性合并：本轮未重报的旧 Region、Element 或 Operation 保留；结构真的物质变化仍由位置模块登记新 State。
-操作任务期间的已知 State 通常忽略重复清单；但清单若用非空 `operation_ref` 为当前 Variant 补充缺失 binding，
-则允许这份增量进入 Element 审核与加性合并，不要求先失败四次或返回旧 State。
+操作任务期间的已知 State 同样接受有效增量；用非空 `operation_ref` 为当前 Variant 补充缺失 binding，
+或用空 ref 提出新候选，都进入既有审核与加性合并，不先丢弃，也不要求重判 State。
 若某 owner 在旧、新报告中都只有一条同动作与同方向操作，允许同质代表 target 更新。同一 owner
 不再接受多个同动作 target；语义不同的可点击目标必须登记为不同 Element，参数实例则写入 Region memory。
 同一Variant内已知控件通过element_ref绑定；只改写名称不会创建新Element。空ref候选只有审核为new才进入

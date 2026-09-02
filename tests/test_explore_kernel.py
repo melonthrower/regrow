@@ -5711,7 +5711,7 @@ def test_runtime_resume_always_requires_fresh_region_discovery(tmp_path):
     assert result.status == "complete"
     assert agent.contexts[0]["当前任务精确卡"]["kind"] == (
         "resume_region_rediscovery")
-    assert "重启后必须先完成当前 Region 清点" in (
+    assert "不要求完整清点" in (
         agent.contexts[1]["状态栏"])
     assert any(
         item["kind"] == "resume_started" for item in runtime.ledger.events)
@@ -6054,7 +6054,6 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
     )
     second = _turn(
         screen=_known_screen(),
-        page_report=_report(include_start=False),
         action={
             "kind": "click", "purpose": "execute", "target": "开始按钮",
             "point_1000": [500, 700], "text": "", "direction": "",
@@ -6095,8 +6094,8 @@ def test_runtime_completes_one_survey_then_one_operation(tmp_path):
     assert saved["operations"][0]["target"] == "启动秒表（播放图标）"
     assert saved["history"][0]["target"] == "启动秒表（播放图标）"
     assert len(saved["states"]) == 1
-    assert any(item["kind"] == "redundant_page_report_ignored"
-               for item in saved["events"])
+    assert sum(item["kind"] == "page_inventory_recorded"
+               for item in saved["events"]) == 1
     completion = json.loads(
         (tmp_path / "modular_completion.json").read_text(encoding="utf-8"))
     assert completion["bundle_status"] == "compiled"
@@ -6216,7 +6215,7 @@ def test_zero_action_budget_still_records_initial_inventory(tmp_path):
     assert env.actions == []
 
 
-def test_pending_landing_rejects_material_structure_on_completed_known_state(
+def test_pending_landing_accepts_new_regions_without_state_text_recheck(
         tmp_path):
     material_report = {
         "regions": [
@@ -6259,27 +6258,11 @@ def test_pending_landing_rejects_material_structure_on_completed_known_state(
     wrong_known = _turn(
         screen=_known_screen(), page_report=material_report,
         previous=previous)
-    new_state_screen = {
-        "identity": "new_state",
-        "page_ref": "p1",
-        "page_name": "Stopwatch",
-        "page_summary": "秒表功能页面",
-        "state_ref": "",
-        "state_name": "检查器打开",
-        "state_summary": "秒表运行且右侧检查器可见",
-    }
-    corrected = _turn(
-        screen=new_state_screen, page_report=material_report,
-        previous=previous)
-    finish = _turn(screen={
-        **new_state_screen,
-        "identity": "known",
-        "state_ref": "s2",
-    }, finish=True)
+    finish = _turn(screen=_known_screen(), finish=True)
     env = _Env(_png("white"), _png("gray"))
     agent = _Agent([
         (first, False), (execute, False), (wrong_known, True),
-        (corrected, True), (finish, False),
+        (finish, False),
     ])
     runtime = ExplorationRuntime(
         env=env,
@@ -6294,135 +6277,206 @@ def test_pending_landing_rejects_material_structure_on_completed_known_state(
 
     assert result.status == "complete"
     assert len(env.actions) == 1
-    assert len(runtime.ledger.states) == 2
-    assert runtime.ledger.attempts["a1"].target_state_id == "s2"
-    assert len(runtime.ledger.states["s1"].region_occurrence_ids) == 1
-    assert len(runtime.ledger.states["s2"].region_occurrence_ids) == 2
-    assert "identity=new_state" in agent.contexts[3]["状态栏"]
-    assert any(
-        item["kind"] == "known_state_material_structure_rejected"
-        for item in runtime.ledger.events)
-
-
-def test_known_state_partition_drift_is_rechecked_once_then_ignored(tmp_path):
-    split_report = {
-        "regions": [
-            {
-                "name": "秒表显示区",
-                "summary": "显示当前计时数字。",
-                "operations": [],
-            },
-            {
-                "name": "秒表控制区",
-                "summary": "提供开始计时操作。",
-                "operations": [{
-                    "action": "click",
-                    "target": "开始按钮",
-                    "handling": "explore",
-                    "reason": "开始计时并观察状态变化。",
-                }],
-            },
-        ],
-        "survey_complete": True,
-        "coverage_note": "同一秒表画面被重新描述成两个区块。",
-    }
-    previous = {
-        "attempt_ref": "a1",
-        "outcome": "success",
-        "task_result": "completed",
-        "visible_result": "点击后仍显示已登记的秒表状态。",
-        "corrected_target": "",
-        "reason": "前后图确认已返回旧状态。",
-    }
-    first = _turn(screen=_new_screen(), page_report=_report())
-    execute = _turn(
-        screen=_known_screen(),
-        action={
-            "kind": "click", "purpose": "execute", "target": "开始按钮",
-            "point_1000": [500, 700], "text": "", "direction": "",
-            "amount": 650, "operation_ref": "o1",
-        },
-    )
-    first_known = _turn(
-        screen=_known_screen(), page_report=split_report, previous=previous)
-    confirmed_known = _turn(
-        screen=_known_screen(), page_report=split_report, previous=previous,
-        finish=True)
-    fallback = _turn(
-        screen=_known_screen(), previous=previous, finish=True)
-    agent = _Agent([
-        (first, False), (execute, False), (first_known, True),
-        (confirmed_known, True), (fallback, True),
-    ])
-    env = _Env(_png("white"), _png("gray"))
-    runtime = ExplorationRuntime(
-        env=env,
-        app_name="clocks",
-        platform="desktop",
-        output_root=str(tmp_path),
-        agent=agent,
-        max_actions=2,
-    )
-
-    result = runtime.run(env._get_obs())
-
-    assert result.status == "complete"
-    assert len(agent.contexts) == 4
-    candidate = agent.contexts[3]["候选旧 State 已登记内容"]
-    assert candidate["state_ref"] == "s1"
-    assert len(candidate["regions"]) == 1
     assert len(runtime.ledger.states) == 1
     assert runtime.ledger.attempts["a1"].target_state_id == "s1"
-    assert len(runtime.ledger.states["s1"].region_occurrence_ids) == 1
-    assert sum(
-        item["kind"] == "known_state_material_structure_rejected"
-        for item in runtime.ledger.events) == 1
-    assert any(
-        item["kind"] == "known_state_partition_drift_ignored"
-        for item in runtime.ledger.events)
+    assert len(runtime.ledger.states["s1"].region_occurrence_ids) == 2
+    assert len(agent.contexts) == 4
+    assert not any(
+        item["kind"] in {
+            "known_state_material_structure_rejected",
+            "redundant_page_report_ignored",
+        } for item in runtime.ledger.events)
 
 
-def test_known_state_recheck_detects_a_new_element_in_an_existing_region():
+def test_explicit_region_hint_reaches_reviewer_without_text_match(
+        tmp_path, monkeypatch):
     ledger = _seed_ledger()
-    report = parse_turn(
-        _turn(
-            screen=_known_screen(),
-            page_report={
-                "regions": [{
-                    "region_ref": "r1",
-                    "name": "秒表显示与控制",
-                    "summary": "显示计时并提供主要控制",
-                    "memory": "开始按钮之外，动作后又显示搜索输入框。",
-                    "elements": [{
-                        "element_ref": "el1",
-                        "name": "秒表显示与控制交互控件",
-                        "operations": [{
-                            "action": "click", "target": "开始按钮",
-                            "handling": "record", "reason": "原有操作。",
-                            "parameter_status": "none",
-                            "parameter_summary": "无参数",
-                        }],
-                    }, {
-                        "element_ref": "",
-                        "name": "搜索输入框",
-                        "operations": [{
-                            "action": "input_text", "target": "搜索文本",
-                            "handling": "explore", "reason": "新出现的输入操作。",
-                            "parameter_status": "observed",
-                            "parameter_summary": "文本代表值",
-                        }],
-                    }],
-                    "region_operations": [],
-                }],
-                "survey_complete": True,
-                "coverage_note": "当前结构已清点。",
-            },
-        ),
-        has_pending_action=False,
-    ).page_report
+    ledger.save(tmp_path / "exploration_ledger.json")
+    (tmp_path / "screenshots").mkdir()
+    (tmp_path / "screenshots" / "first.png").write_bytes(_png("white"))
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime.shortlist_region_candidate_occurrences",
+        lambda *args, **kwargs: [])
+    report = {
+        "regions": [{
+            "region_ref": "r1", "name": "完全不同的说法",
+            "summary": "不通过文字筛选，但模型明确指出了旧编号",
+            "operations": [],
+        }],
+        "survey_complete": False, "coverage_note": "只确认当前路线区块",
+    }
 
-    assert ExplorationRuntime._page_report_materially_differs(
-        ledger, state_id="s1", report=report) is True
+    class Reviewer(_Agent):
+        def correspond_regions(self, **kwargs):
+            self.payload = kwargs["payload"]
+            return super().correspond_regions(**kwargs)
+
+    agent = Reviewer([(_turn(screen={
+        **_known_screen(), "identity": "new_state", "state_ref": "",
+        "state_name": "新窗口组合",
+    }, page_report=report), False)])
+    runtime = ExplorationRuntime(
+        env=_Env(_png("gray"), _png("gray")), app_name="clocks",
+        platform="desktop", output_root=str(tmp_path), agent=agent,
+        max_actions=10)
+    runtime.max_turns = 1
+    assert runtime.restore(str(tmp_path / "exploration_ledger.json"))
+
+    runtime.run(runtime.env._get_obs())
+
+    assert [item["known_region_ref"]
+            for item in agent.payload["known_region_candidates"]] == ["r1"]
+    assert set(runtime.ledger.regions) == {"r1", "r2"}
+    assert runtime.ledger.states["s2"].survey_complete is False
+    assert runtime.ledger.occurrences["ro2"].region_id == "r2"
+    assert runtime.resume_region_rediscovery_required is True
+
+
+def test_resume_partial_region_can_execute_before_full_inventory(tmp_path):
+    ledger = _seed_ledger()
+    ledger.save(tmp_path / "exploration_ledger.json")
+    (tmp_path / "screenshots").mkdir()
+    (tmp_path / "screenshots" / "first.png").write_bytes(_png("white"))
+    partial = _report()
+    partial["survey_complete"] = False
+    partial["coverage_note"] = "找到目标区块，其余区域尚未清点"
+    partial["regions"][0]["region_ref"] = "r1"
+    new_screen = {
+        **_known_screen(), "identity": "new_state", "state_ref": "",
+        "state_name": "恢复后的新窗口组合",
+    }
+    known = {**new_screen, "identity": "known", "state_ref": "s2"}
+
+    class ReuseAgent(_Agent):
+        def correspond_regions(self, **kwargs):
+            current = kwargs["payload"]["current_regions"][0]
+            return {"decisions": [{
+                "current_region_ref": current["current_region_ref"],
+                "decision": "reuse",
+                "component_relation": "same_complete_component",
+                "causal_relation": "none", "known_region_ref": "r1",
+                "shared_operations": [{
+                    "current_operation_ref": current["operations"][0]["operation_ref"],
+                    "known_operation_ref": "o1", "reuse_level": "identity",
+                }], "reason": "完整截图确认同一目标区块",
+            }]}
+
+        def review_operation_identities(self, **kwargs):
+            return {"decisions": [{
+                "current_operation_ref": item["current_operation_ref"],
+                "known_operation_ref": item["known_operation_ref"],
+                "decision": "same", "reuse_level": "identity",
+                "reason": "当前操作的作用对象和效果相同",
+            } for item in kwargs["payload"]["candidate_pairs"]]}
+
+    agent = ReuseAgent([
+        (_turn(screen=new_screen, page_report=partial), False),
+        (_turn(screen=known, action={
+            "kind": "click", "owner_ref": "el2",
+            "point_1000": [500, 700],
+        }), False),
+        (_turn(screen=known, previous={
+            "attempt_ref": "a1", "outcome": "success",
+            "task_result": "completed", "visible_result": "目标操作生效",
+            "corrected_target": "", "reason": "前后截图证明操作完成",
+        }), True),
+    ])
+    runtime = ExplorationRuntime(
+        env=_Env(_png("white"), _png("gray")), app_name="clocks",
+        platform="desktop", output_root=str(tmp_path), agent=agent,
+        max_actions=1)
+    runtime.max_turns = 3
+    assert runtime.restore(str(tmp_path / "exploration_ledger.json"))
+
+    result = runtime.run(runtime.env._get_obs())
+
+    assert len(runtime.env.actions) == 1
+    assert runtime.ledger.attempts["a1"].outcome == "success"
+    assert runtime.ledger.operations["o2"].canonical_operation_id == "co1"
+    assert runtime.ledger.states["s2"].survey_complete is False
+    assert runtime.ledger.survey_task("s2").status in {"pending", "active"}
+    assert runtime.resume_region_rediscovery_required is False
+    assert agent.contexts[1]["当前任务精确卡"]["kind"] == "explore_operation"
+    assert result.status == "partial"
+
+
+def test_resume_can_recover_before_finding_a_route_region(tmp_path):
+    ledger = _seed_ledger()
+    ledger.save(tmp_path / "exploration_ledger.json")
+    agent = _Agent([
+        (_turn(screen=_known_screen(), action={
+            "kind": "back", "owner_ref": "", "target": "关闭遮挡",
+        }), False),
+        (_turn(screen=_known_screen(), previous={
+            "attempt_ref": "a1", "outcome": "success",
+            "task_result": "retry", "visible_result": "遮挡已关闭",
+            "corrected_target": "", "reason": "可以继续识别目标区块",
+        }), True),
+    ])
+    runtime = ExplorationRuntime(
+        env=_Env(_png("white"), _png("gray")), app_name="clocks",
+        platform="desktop", output_root=str(tmp_path), agent=agent,
+        max_actions=1)
+    runtime.max_turns = 2
+    assert runtime.restore(str(tmp_path / "exploration_ledger.json"))
+
+    runtime.run(runtime.env._get_obs())
+
+    assert len(runtime.env.actions) == 1
+    assert runtime.ledger.attempts["a1"].outcome == "success"
+    assert runtime.pending_attempt_id == ""
+    assert runtime.resume_region_rediscovery_required is True
+
+
+def test_resume_can_route_from_partial_inventory(tmp_path):
+    ledger = _contextual_region_route_ledger()
+    ledger.states["s-unseen"].survey_complete = False
+    ledger.operations["o-duration"].status = "pending"
+    ledger.tasks["t-target"] = Task(
+        "t-target", "explore_operation", "active",
+        "s-alarm-editor", "o-duration", created_seq=1)
+    ledger.tasks["t-survey"] = Task(
+        "t-survey", "survey_page", "pending", "s-unseen", created_seq=2)
+    ledger.current_task_id = "t-target"
+    ledger.save(tmp_path / "exploration_ledger.json")
+    screen = {
+        **_known_screen(), "page_ref": "p-unseen", "state_ref": "s-unseen",
+    }
+    partial = {
+        "regions": [{
+            "region_ref": "r-nav", "name": "主导航", "summary": "当前路线起点",
+            "elements": [{
+                "element_ref": "el-unseen", "name": "Add Alarm",
+                "operations": [{
+                    "operation_ref": "co-alarm", "action": "click",
+                    "target": "Add Alarm", "handling": "record",
+                    "reason": "可从当前导航进入目标区块",
+                }],
+            }], "region_operations": [],
+        }], "survey_complete": False, "coverage_note": "其余内容仍未清点",
+    }
+    agent = _Agent([
+        (_turn(screen=screen, page_report=partial), False),
+        (_turn(screen=screen, action={
+            "kind": "click", "owner_ref": "el-unseen",
+            "point_1000": [200, 100],
+        }), False),
+    ])
+    runtime = ExplorationRuntime(
+        env=_Env(_png("white"), _png("gray")), app_name="clocks",
+        platform="desktop", output_root=str(tmp_path), agent=agent,
+        max_actions=10)
+    runtime.max_turns = 2
+    assert runtime.restore(str(tmp_path / "exploration_ledger.json"))
+
+    runtime.run(runtime.env._get_obs())
+
+    assert len(runtime.env.actions) == 1
+    assert runtime.resume_region_rediscovery_required is False
+    assert runtime.ledger.states["s-unseen"].survey_complete is False
+    assert runtime.ledger.tasks["t-survey"].status in {"pending", "active"}
+    assert agent.contexts[1]["当前任务精确卡"]["region_route"]["status"] == "ready"
+    assert runtime.ledger.attempts["a1"].action["operation_ref"] == "o-unseen"
 
 
 def test_redundant_known_report_without_action_requires_immediate_progress(

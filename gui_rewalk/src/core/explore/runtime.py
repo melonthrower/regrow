@@ -45,7 +45,6 @@ from .models import (
 from .regions import (
     merge_operation_identity,
     merge_region_identity,
-    region_card_similarity,
     shortlist_region_candidate_occurrences,
 )
 from .resume import prepare_resume_region_rediscovery
@@ -85,7 +84,6 @@ MAX_NO_EFFECT_OPERATION_ATTEMPTS = 2
 MAX_PENDING_REPORT_CORRECTIONS = 2
 UNCHANGED_FRAME_RATIO = 0.0001
 DETOUR_POINT_REPEAT_RADIUS_1000 = 25.0
-MATERIAL_REGION_MATCH_THRESHOLD = 0.72
 
 
 @dataclass(frozen=True)
@@ -163,7 +161,6 @@ class ExplorationRuntime:
         self.restarted_recovery_task_ids: set[str] = set()
         self.resume_error = ""
         self.resume_region_rediscovery_required = False
-        self.state_identity_rechecks: set[tuple[str, str]] = set()
         self.pending_report_rejection_counts: Dict[str, int] = {}
         self.pending_report_correction: Dict[str, Any] = {}
 
@@ -222,12 +219,13 @@ class ExplorationRuntime:
             result: Dict[str, Any] = {
                 "kind": "resume_region_rediscovery",
                 "instruction": (
-                    "当前是重启后的最新截图，不要根据旧 current "
-                    "Page/State 猜测位置。先报告当前语义 Page/State 并"
-                    "提交当前可见 Region 的 page_report；Page 只用于组织，"
-                    "Region 将由完整截图复核并作为后续路线起点。"
-                    "本轮不执行功能操作；若可见内容确有截断证据，"
-                    "可按普通调查合同继续 survey。"
+                    "这是重启后的最新截图，不沿用旧位置。只需在 page_report "
+                    "确认目标或路线起点的当前可交互 Region 和操作；若认为是"
+                    "已知区块，引用其 region_ref 供审核。Page/State 只作组织，"
+                    "不必重新完整清点。其余内容未清点时保持 survey_complete=false，"
+                    "提交清单时 action=null，取得当前 binding 后即可继续原任务。"
+                    "找不到目标或路线起点时，可先用空 owner 的非滚动恢复动作；"
+                    "恢复结果正常结算，之后再根据新截图确认区块。"
                 ),
             }
             if task is not None:
@@ -363,6 +361,7 @@ class ExplorationRuntime:
                     f"当前 State 已有同一稳定 Operation 的可执行 owner_ref="
                     f"{owner_ref}。只使用这个当前绑定和最新截图定位；"
                     "Page/State 只提供可见上下文，不创建新的操作身份。"
+                    "当前目标已确认，不必为执行它重新完整清点当前页面。"
                 )
             if (current_binding is None
                     and self.ledger.current_state_id not in source_states):
@@ -378,6 +377,7 @@ class ExplorationRuntime:
                         f"{first['source_region_ref']} 中的稳定 Operation "
                         f"{first['operation_ref']}（{first['target']}），当前可执行 "
                         f"owner_ref={first['owner_ref']}。"
+                        "当前路线起点已确认，不必为导航重新完整清点整个页面。"
                         "只在最新截图确认该 owner 可交互时执行；动作后必须"
                         "验证 expected_revealed_region_refs，再重新规划，不能"
                         "沿用旧坐标或用同 Region 的其他上下文按钮替代。"
@@ -446,12 +446,6 @@ class ExplorationRuntime:
             self._clear_action_rejections()
         self.last_context_task_id = task_id
         correction = self.correction
-        recheck_state_id = next((
-            state_id
-            for attempt_id, state_id in getattr(
-                self, "state_identity_rechecks", set())
-            if attempt_id == self.pending_attempt_id
-        ), "")
         needs_route = bool(
             task is not None
             and not (task.kind == "explore_operation"
@@ -506,9 +500,6 @@ class ExplorationRuntime:
         if self.pending_attempt_id:
             context["待结算动作详情"] = pending_action_record(
                 self.ledger, self.pending_attempt_id)
-        if recheck_state_id:
-            context["候选旧 State 已登记内容"] = current_page_record(
-                self.ledger, state_id=recheck_state_id)
         return context
 
     @staticmethod
@@ -1125,10 +1116,6 @@ class ExplorationRuntime:
         self._fail_repeated_no_effect_recovery(task)
         self._fail_repeated_no_effect_operation(task)
         self._fail_exhausted_task(task)
-        self.state_identity_rechecks = {
-            item for item in self.state_identity_rechecks
-            if item[0] != attempt.attempt_id
-        }
         getattr(self, "pending_report_rejection_counts", {}).pop(
             attempt.attempt_id, None)
         if (getattr(self, "pending_report_correction", {}).get(
@@ -1359,6 +1346,7 @@ class ExplorationRuntime:
         state_id: str,
         current_region_ids: Sequence[str],
         current_screenshot: bytes,
+        suggested_region_ids: Sequence[str] = (),
     ) -> tuple[Dict[str, Any], List[bytes], set[str]]:
         payload: Dict[str, Any] = {
             "current_regions": [],
@@ -1443,6 +1431,19 @@ class ExplorationRuntime:
             shortlisted = [source_candidate] + [
                 item for item in shortlisted if item[0] != source_candidate[0]
             ]
+        suggested_candidates = []
+        for region_id in dict.fromkeys(suggested_region_ids):
+            if any(item[0] == region_id for item in shortlisted):
+                continue
+            occurrence = next((
+                item for item in self.ledger.occurrences.values()
+                if item.region_id == region_id and item.state_id != state_id
+            ), None)
+            if occurrence is not None:
+                suggested_candidates.append((region_id, occurrence.occurrence_id))
+        shortlisted = suggested_candidates + shortlisted
+        payload["suggested_known_region_refs"] = list(
+            dict.fromkeys(suggested_region_ids))
         for region_id, occurrence_id in shortlisted:
             region = self.ledger.regions[region_id]
             occurrence = self.ledger.occurrences[occurrence_id]
@@ -1452,6 +1453,13 @@ class ExplorationRuntime:
                     candidate_image = self.artifacts.read(
                         candidate_state.screenshot_ref)
                 except OSError:
+                    self.ledger.event(
+                        "region_candidate_screenshot_unavailable",
+                        state_id=state_id,
+                        candidate_region_id=region_id,
+                        candidate_state_id=candidate_state.state_id,
+                        explicitly_suggested=region_id in suggested_region_ids,
+                    )
                     continue
                 screenshots.append(candidate_image)
                 state_image_number[candidate_state.state_id] = len(screenshots)
@@ -1510,133 +1518,35 @@ class ExplorationRuntime:
             candidate_state_count=len(state_image_number),
             candidate_state_limit=2,
             source_candidate_included=source_candidate is not None,
+            suggested_region_ids=list(dict.fromkeys(suggested_region_ids)),
         )
         return payload, screenshots, allowed
 
-    @staticmethod
-    def _reported_region_operations(region: Any) -> List[Dict[str, str]]:
-        operations = [{
-            "action": operation.action,
-            "target": operation.target,
-            "scope": "element",
-            "direction": operation.direction,
-        }
-            for element in region.elements
-            for operation in element.operations
-        ]
-        operations.extend({
-            "action": operation.action,
-            "target": operation.target,
-            "scope": "region",
-            "direction": operation.direction,
-        } for operation in region.region_operations)
-        return operations
+    def _current_region_route_ready(self, task: Optional[Task]) -> bool:
+        if task is None or task.kind != "explore_operation":
+            return False
+        operation = self.ledger.operations.get(task.operation_id)
+        if operation is None:
+            return False
+        if current_operation_binding(self.ledger, task.operation_id) is not None:
+            return True
+        route = plan_region_route(
+            self.ledger,
+            current_state_id=self.ledger.current_state_id,
+            target_region_id=operation.region_id,
+            target_operation_id=operation.operation_id,
+        )
+        return route["status"] == "ready"
 
-    @staticmethod
-    def _page_report_adds_known_binding(
-        ledger: ExplorationLedger,
-        *,
-        state_id: str,
-        report: PageReport,
-    ) -> bool:
-        occurrences = {
-            item.region_id: item
-            for item in ledger.state_occurrences(state_id)
-        }
-        for region in report.regions:
-            occurrence = occurrences.get(region.region_ref)
-            if occurrence is None:
-                continue
-            for element in region.elements:
-                reported_refs = {
-                    item.operation_ref for item in element.operations
-                    if item.operation_ref
-                }
-                if not reported_refs:
-                    continue
-                known_element = ledger.elements.get(element.element_ref)
-                if known_element is None:
-                    return True
-                known_refs = {
-                    operation_identity_ref(ledger, item.operation_id)
-                    for item in ledger.element_operations(
-                        known_element.element_id)
-                }
-                if not reported_refs.issubset(known_refs):
-                    return True
-            reported_region_refs = {
-                item.operation_ref for item in region.region_operations
-                if item.operation_ref
-            }
-            known_region_refs = {
-                operation_identity_ref(ledger, item.operation_id)
-                for item in ledger.occurrence_operations(
-                    occurrence.occurrence_id)
-                if item.scope == "region"
-            }
-            if not reported_region_refs.issubset(known_region_refs):
-                return True
-        return False
-
-    @classmethod
-    def _page_report_materially_differs(
-        cls,
-        ledger: ExplorationLedger,
-        *,
-        state_id: str,
-        report: PageReport,
-    ) -> bool:
-        existing = ledger.state_occurrences(state_id)
-        if not existing:
-            return bool(report.regions)
-        for proposed in report.regions:
-            exact_occurrence = next((
-                occurrence for occurrence in existing
-                if occurrence.region_id == proposed.region_ref
-            ), None) if proposed.region_ref else None
-            if exact_occurrence is not None:
-                for element in proposed.elements:
-                    known_element = ledger.elements.get(element.element_ref)
-                    if (known_element is None
-                            or known_element.variant_id
-                            != exact_occurrence.variant_id):
-                        return True
-                    known_actions = {
-                        (item.action, item.direction)
-                        for item in ledger.element_operations(
-                            known_element.element_id)
-                    }
-                    if any(
-                            (item.action, item.direction) not in known_actions
-                            for item in element.operations):
-                        return True
-                known_region_actions = {
-                    (item.action, item.direction)
-                    for item in ledger.occurrence_operations(
-                        exact_occurrence.occurrence_id)
-                    if item.scope == "region"
-                }
-                if any(
-                        (item.action, item.direction)
-                        not in known_region_actions
-                        for item in proposed.region_operations):
-                    return True
-            proposed_operations = cls._reported_region_operations(proposed)
-            best = max((
-                region_card_similarity(
-                    left_name=proposed.name,
-                    left_summary=proposed.summary,
-                    left_operations=proposed_operations,
-                    right_name=occurrence.name,
-                    right_summary=occurrence.summary,
-                    right_operations=ledger.occurrence_operations(
-                        occurrence.occurrence_id),
-                )
-                for occurrence in existing
-            ), default=0.0)
-            if best < MATERIAL_REGION_MATCH_THRESHOLD:
-                return True
-        return False
+    def _inventory_facts(self) -> Dict[str, Any]:
+        facts = current_page_record(self.ledger)
+        for region in facts.get("regions", []):
+            operations = list(region["region_operations"])
+            for element in region["elements"]:
+                operations.extend(element["operations"])
+            for operation in operations:
+                operation.pop("parameter_evidence_refs", None)
+        return facts
 
     def _verified_operation_result(
         self,
@@ -2111,6 +2021,7 @@ class ExplorationRuntime:
         state_id: str,
         current_region_ids: Sequence[str],
         screenshot: bytes,
+        suggested_region_ids: Sequence[str] = (),
     ) -> None:
         if not current_region_ids:
             return
@@ -2118,6 +2029,7 @@ class ExplorationRuntime:
             state_id=state_id,
             current_region_ids=current_region_ids,
             current_screenshot=screenshot,
+            suggested_region_ids=suggested_region_ids,
         )
         if not allowed_known:
             return
@@ -2995,70 +2907,6 @@ class ExplorationRuntime:
                 self.correction = location.issue
                 self.artifacts.checkpoint(self.ledger)
                 continue
-            if (getattr(self, "resume_region_rediscovery_required", False)
-                    and turn.page_report is None):
-                self.correction = (
-                    "重启后必须先完成当前 Region 清点；请根据"
-                    "最新完整截图提交 page_report。Page 只作语义组织，"
-                    "不需要先恢复旧 Page/State；本轮不能执行功能动作"
-                    "或结束遍历。"
-                )
-                self.ledger.event(
-                    "resume_region_rediscovery_report_required",
-                    screenshot_ref=frame_ref,
-                )
-                self.artifacts.checkpoint(self.ledger)
-                continue
-            bound_state = location.ledger.states.get(location.state_id)
-            material_known_state_conflict = bool(
-                self.pending_attempt_id
-                and turn.screen.identity == "known"
-                and turn.page_report is not None
-                and bound_state is not None
-                and bound_state.survey_complete
-                and self._page_report_materially_differs(
-                    location.ledger,
-                    state_id=location.state_id,
-                    report=turn.page_report,
-                )
-            )
-            if material_known_state_conflict:
-                recheck_key = (self.pending_attempt_id, location.state_id)
-                if recheck_key in self.state_identity_rechecks:
-                    location.ledger.event(
-                        "known_state_partition_drift_ignored",
-                        attempt_id=self.pending_attempt_id,
-                        page_id=bound_state.page_id,
-                        state_id=bound_state.state_id,
-                        reason=(
-                            "主 Agent 在一次明确 State 身份重判后仍确认 known；"
-                            "复用旧 State 的持久 Region，并忽略重复 page_report。"
-                        ),
-                    )
-                else:
-                    self.state_identity_rechecks.add(recheck_key)
-                    page = location.ledger.pages[bound_state.page_id]
-                    self.correction = (
-                        f"当前截图被报告为已知状态 {bound_state.state_id}"
-                        f"（{bound_state.name}），但重复 page_report 的 Region/Operation "
-                        "结构与该状态的持久清单不同。这只触发一次 State Identity "
-                        "重判，不表示 Region 分块不同就一定是新 State。请比较当前"
-                        "可见操作集合：若仍是同一状态，请继续使用 "
-                        f"identity=known、page_ref={page.page_id}、"
-                        f"state_ref={bound_state.state_id}，并令 page_report=null；"
-                        "若确有新的弹窗、面板或操作集合，请改用 "
-                        f"identity=new_state、page_ref={page.page_id}、"
-                        "state_ref='' 并提交完整 page_report。待结算动作保持不变。"
-                    )
-                    self.ledger.event(
-                        "known_state_material_structure_rejected",
-                        attempt_id=self.pending_attempt_id,
-                        page_id=page.page_id,
-                        state_id=bound_state.state_id,
-                        state_identity_recheck=1,
-                    )
-                    self.artifacts.checkpoint(self.ledger)
-                    continue
             previous_state = self.ledger.states.get(
                 self.ledger.current_state_id)
             created_state = location.ledger.states.get(location.state_id)
@@ -3120,16 +2968,38 @@ class ExplorationRuntime:
                 observation = self._perform_requested_restart()
                 self.artifacts.checkpoint(self.ledger)
                 continue
+            if (getattr(self, "resume_region_rediscovery_required", False)
+                    and turn.page_report is None
+                    and not (
+                        turn.action is not None
+                        and not turn.action.owner_ref
+                        and not turn.action.operation_ref
+                        and turn.action.kind != "scroll"
+                    )):
+                self.correction = (
+                    "重启后请先根据最新截图提交目标或路线起点 Region 的 "
+                    "page_report；不要求完整清点，也不要求恢复旧 Page/State。"
+                    "确认当前区块和操作前，不能沿用旧位置执行或结束遍历。"
+                )
+                self.ledger.event(
+                    "resume_region_rediscovery_report_required",
+                    screenshot_ref=frame_ref,
+                )
+                self.artifacts.checkpoint(self.ledger)
+                continue
             self.confirmed_state_id = self.ledger.current_state_id
             self.confirmed_screenshot = screenshot
 
             page_report = turn.page_report
-            redundant_page_report_ignored = False
-            current_state = self.ledger.states.get(self.ledger.current_state_id)
+            rediscovering = getattr(
+                self, "resume_region_rediscovery_required", False)
+            inventory_before = (
+                self._inventory_facts() if page_report is not None else {})
             if (page_report is not None
                     and task is not None
                     and task.kind == "survey_page"
-                    and self.ledger.current_state_id != task.state_id):
+                    and self.ledger.current_state_id != task.state_id
+                    and not rediscovering):
                 self.correction = (
                     f"当前任务要清点 {task.state_id}，但当前位置是 "
                     f"{self.ledger.current_state_id}；不能用当前位置的重复清单结算"
@@ -3144,44 +3014,6 @@ class ExplorationRuntime:
                 )
                 self.artifacts.checkpoint(self.ledger)
                 continue
-            if (page_report is not None
-                    and task is not None
-                    and task.kind == "explore_operation"
-                    and turn.screen.identity == "known"
-                    and current_state is not None
-                    and current_state.survey_complete
-                    and not self._page_report_adds_known_binding(
-                        self.ledger,
-                        state_id=current_state.state_id,
-                        report=page_report,
-                    )):
-                self.ledger.event(
-                    "redundant_page_report_ignored",
-                    state_id=current_state.state_id,
-                    task_id=task.task_id,
-                )
-                page_report = None
-                redundant_page_report_ignored = True
-
-            if (redundant_page_report_ignored
-                    and turn.previous_action is None
-                    and turn.action is None
-                    and not turn.current_task_result):
-                issue = (
-                    "当前 State 的完整清单已经保存，本轮重复 page_report 已忽略；"
-                    "不能再用 action=null 等待下一轮派发。当前 Operation 已经在"
-                    "页面卡片中，请令 page_report=null 并填写其 owner_ref 执行；"
-                    "若确有阻挡，先用空 owner_ref 的恢复动作。"
-                )
-                self.ledger.event(
-                    "redundant_page_report_without_progress_rejected",
-                    state_id=current_state.state_id,
-                    task_id=task.task_id,
-                )
-                self._record_action_rejection(task, issue)
-                self.artifacts.checkpoint(self.ledger)
-                continue
-
             first_inventory_report = bool(
                 page_report is not None
                 and not any(
@@ -3194,7 +3026,8 @@ class ExplorationRuntime:
             if (page_report is not None
                     and not page_report.survey_complete
                     and turn.action is None
-                    and not first_inventory_report):
+                    and not first_inventory_report
+                    and not rediscovering):
                 self.correction = (
                     "page_report.survey_complete=false 表示当前截图仍不足以完成"
                     "清点；Region ref 已分配，本轮必须执行一个已登记"
@@ -3212,6 +3045,14 @@ class ExplorationRuntime:
                 continue
 
             if page_report is not None:
+                current_region_ids = {
+                    item.region_id for item in self.ledger.state_occurrences(
+                        self.ledger.current_state_id)}
+                suggested_region_ids = [
+                    item.region_ref for item in page_report.regions
+                    if item.region_ref in self.ledger.regions
+                    and item.region_ref not in current_region_ids
+                ]
                 page_report = self._normalize_page_report_refs_for_state(
                     report=page_report,
                     state_id=self.ledger.current_state_id,
@@ -3245,16 +3086,19 @@ class ExplorationRuntime:
                 self.ledger = inventory.ledger
                 confirmed_state = self.ledger.states[
                     self.ledger.current_state_id]
-                if (confirmed_state.survey_complete
-                        and inventory.new_region_ids):
+                if (inventory.new_region_ids
+                        and (confirmed_state.survey_complete
+                             or rediscovering or suggested_region_ids)):
                     self._review_region_identity(
                         state_id=self.ledger.current_state_id,
                         current_region_ids=list(inventory.new_region_ids),
                         screenshot=screenshot,
+                        suggested_region_ids=suggested_region_ids,
                     )
-                if (confirmed_state.survey_complete
-                        and getattr(
-                            self, "resume_region_rediscovery_required", False)):
+                if (rediscovering and page_report.regions
+                        and (confirmed_state.survey_complete
+                             or self._current_region_route_ready(
+                                 self.ledger.current_task()))):
                     self.resume_region_rediscovery_required = False
                     self.ledger.event(
                         "resume_region_rediscovery_completed",
@@ -3312,11 +3156,35 @@ class ExplorationRuntime:
             if (current_survey is not None
                     and current_survey.status in {"pending", "active"}
                     and page_report is None
-                    and not survey_observation):
+                    and not survey_observation
+                    and not self._current_region_route_ready(
+                        self.ledger.current_task())):
                 self.correction = (
                     "页面清点尚未完成；请提交完整 page_report，或先执行一个 "
                     "survey/recover 观察动作。"
                 )
+                self.artifacts.checkpoint(self.ledger)
+                continue
+
+            if (page_report is not None
+                    and task is not None
+                    and task.kind == "explore_operation"
+                    and not rediscovering
+                    and turn.previous_action is None
+                    and turn.action is None
+                    and not turn.current_task_result
+                    and not turn.finish
+                    and self._inventory_facts() == inventory_before):
+                issue = (
+                    "本轮清单没有增加或修改已登记事实；不能再用 action=null "
+                    "等待下一轮派发。请执行当前可见目标，或先恢复到目标区块。"
+                )
+                self.ledger.event(
+                    "redundant_page_report_without_progress_rejected",
+                    state_id=self.ledger.current_state_id,
+                    task_id=task.task_id,
+                )
+                self._record_action_rejection(task, issue)
                 self.artifacts.checkpoint(self.ledger)
                 continue
 

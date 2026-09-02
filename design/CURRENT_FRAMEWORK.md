@@ -89,11 +89,10 @@ State 归属，不再调用纯文字 Page Resolver，也不因 Page 文字分歧
 同一 Reviewer 回复若把完全相同的 `current_operation_ref -> known_operation_ref` 同时报为
 `identity` 和 `result`，runtime 将它收束为一条并保留更强的 `result`；这只是去除重复表达。
 同一当前 Operation 指向两个不同旧 Operation 时仍拒绝，并把冲突编号交回 Reviewer 纠正。
-已完成 known State 若在真实动作后收到材料上不同的 Region 组合，或既有 Region 中出现空 ref 新 Element、
-新的 owner action/direction，不会直接忽略或改写 State。runtime 先拒绝该重复清单并让主 Agent
-做一次 State Identity 重判；重判上下文只在该轮附带候选旧 State 的持久 Region/Element/Operation 记录。若仍确认
-`known`，runtime 忽略新分块、复用旧 State；若确认 `new_state`，才接受完整清单。这样既不把互斥布局累积成并集，
-也不让 Region 分块漂移反向决定 State 身份。
+已知 State 的有效增量清单直接进入既有 Region/Element 审核与登记，不再用名称、摘要或操作文字的相似度要求
+主 Agent重判 State，也不因当前是操作任务而提前丢弃新事实。是否新建 State 由看图的主 Agent判断；完全没有
+事实变化、动作或结算的重复清单仍提示进展。主 Agent在新 State 清单中明确引用的旧 region_ref，连同真实来源
+Region，均不受普通候选文字筛选或数量上限过滤；引用本身不证明相同，仍由完整截图 Reviewer确认。
 Reviewer 现在先明确 `same_complete_component / reconstructing_fragment / member_or_subregion /
 trigger_or_result / different_component / uncertain` 结构关系，再决定 Region 是否复用。若当前截图把一个已知完整组件
 拆成多个区块，只有至少两个 `reconstructing_fragment` 共同指向同一 Region 才接受；runtime 随后把它们合成该
@@ -308,8 +307,10 @@ ambiguous Region路线下同一非焦点实际Operation多次no-effect/uncertain
 该任务记为 `failed` gap、继续其他任务。所有其他任务结束后以 `terminal_gaps/partial` 收尾，不调用额外 Reviewer，
 也不根据程序像素猜测界面是否已经恢复。
 模块化 resume 加载 v3/v4 账本后一律清空 checkpoint 中的旧 Page/State 位置，不再比较或读取旧 State 截图，
-也不调用 Page/State shortlist 或 Identity Reviewer。主 Agent 从当前实机 fresh screenshot 清点可见 Region；
-现有 Region Reviewer 不按同 Page 优先选候选，复核后以当前 State 的 Region/local binding 作为 Region 路线起点。Page 只作语义组织。
+也不调用 Page/State shortlist 或 Identity Reviewer。主 Agent从 fresh screenshot 只需确认目标或路线起点的
+可交互 Region 与操作；不要求重新完整清点，其他内容未检查时保持 survey_complete=false。
+现有 Region Reviewer 不按同 Page 优先选候选；不完整清单中的恢复区块也可先复核。当前目标 binding 或已验证
+Region 路线明确后即可继续原任务，剩余清点待办保留、不假记完成。Page 只作语义组织。
 账本加载成功后保留
 done/verified/recorded/failed，普通 active 退回 pending；中断时仍 pending 的 ActionAttempt 改记 uncertain。
 只有实际 `execute` 且绑定非空 `operation_ref` 的中断会把所属任务记为 failed gap，避免重复执行可能已生效的功能动作；

@@ -37,13 +37,9 @@
 也只是当前清单更新，不构成旧 State 被替代。
 操作任务期间无动作地提前报告预期 State，或无动作地报告另一个 Page，框架仍拒绝写账；精确命中已有编号的枚举误写不受影响。
 
-已完成 State 还受一条结构污染保护：若主 Agent 把动作后的截图绑定到该旧 State，但新 `page_report` 与旧 occurrence 的
-名称、摘要和 Operation target 无法达到保守的一对一材料匹配，或既有 Region 中出现空 ref 新 Element、
-新的 owner action/direction，runtime 不会把新组合加性写入旧 State，也不会仅凭 Region
-差异直接要求 `new_state`。它保留同一个待结算动作，并只让主 Agent做一次 State Identity 重判；该轮额外提供候选旧 State
-已经保存的完整 Region、Element 和 Operation 记录。若主 Agent仍确认精确 `known`，runtime 丢弃重复 `page_report`、复用
-旧 State 的持久清单并继续结算；若改报 `new_state`，才登记新结构。该检查只保护写入边界，不决定 Page 或 Region 身份，
-也不会因同一截图的不同分块措辞无限重试。
+已知 State 的有效增量清单直接进入 Region/Element 的既有审核与登记，不再用名称、摘要或操作文字的
+相似度要求主 Agent重判 State，也不因当前是操作任务而提前丢弃清单。是否需要新 State 由看图的主 Agent
+判断；框架只校验引用与归属，不用文字分数代替视觉判断。真正没有新增或修改事实的空转仍会收到进展提示。
 
 ## 当前限制
 
@@ -54,9 +50,12 @@ Page 语义仍由主 Agent 提供，可能出现误分或重复；它只用于�
 `--modular-explore --resume <exploration_ledger.json>` 不相信 checkpoint 中的
 `current_page_id/current_state_id`。旧 ledger 加载后一律清空旧位置，不比较旧 State 截图，也不要求这些截图存在。
 恢复不再先选 Page 或 State：
-主 Agent 按普通清点合同报告最新截图的当前语义 Page/State 和可见 Region。Page 只作账本组织；
-新 Region 候选不按同 Page 优先，由现有 Region Reviewer 对当前图和全局候选完整截图复核。
-清点完成后，框架以当前 State 中已复用的 Region/local Operation binding 作为 Region 路线起点。
+主 Agent 只需按最新截图报告目标或路线起点的当前可交互 Region 与操作，Page/State 仍作账本组织。
+不要求先重新完整清点；其余内容未检查时保留 survey_complete=false。新 Region 候选不按同 Page 优先，
+明确引用的旧 Region 不受文字筛选限制，由现有 Region Reviewer 对完整截图复核。
+当前目标 binding 或已验证 Region 路线已经明确时即可继续原操作任务；未清点部分保留原调查任务，不假记完成。
+没有确认可用目标或路线起点时继续补充当前区块，或通过已有恢复动作取得可用界面。
+空 owner 的非滚动恢复动作不要求先交清单；pending 结果先正常结算，再继续区块定位，避免恢复也被清点门禁卡住。
 
 上述定位只在 `ScopeGuard.check()==target` 后运行。若初始前景为 external/unknown，runtime 先调用一次现有
 `ScopeGuard.recover()` 并使用恢复后的 fresh observation；再次检查仍非 target 时返回 `resume_scope_unresolved`，不读取

@@ -41,7 +41,8 @@ screen identity 和 target 文本都不能替代 owner/action binding。
 
 ## 调度与终态
 
-页面清点优先于 Operation。当前 State 清点完成后，Scheduler 从当前 State 沿 verified Transition
+普通新 State 先清点再派发 Operation。重启后若已有活动操作任务，且当前目标 binding 或已验证 Region 路线起点
+已经确认，则不要求全屏清点完成；原调查待办保留，完成度不因此提高。当前 State 清点完成后，Scheduler 从当前 State 沿 verified Transition
 反向求祖先 frontier；存在当前/祖先来源任务时，按 `created_seq` 选择最早任务，先闭合较早来源 State，
 再深入新显露 State。没有祖先 frontier 时才按已验证有向图距离选择来源。不相关且不可达的旧 State
 不会抢占当前可达任务。当前 State 若已有同一 Region/CanonicalOperation 的可执行本地 binding，

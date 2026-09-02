@@ -49,6 +49,11 @@ Luna 仍只提交当前截图中的 `owner_ref`。当前页面、任务卡和动
 CanonicalOperation；框架执行时才把它解析到当前 Variant 的本地 Operation并保存证据。若当前 owner
 属于另一个 CanonicalOperation，回执才显示为另一功能；同一稳定 Operation 的不同本地 binding不再被误报为偏离焦点。
 
+重启时的精确任务卡只要求确认目标或路线起点的可交互 Region 和操作；主 Prompt明确允许不完整
+page_report，其他内容未检查时保留 survey_complete=false。取得当前绑定后继续原任务，不要求全屏重新调查。
+尚未找到区块时允许先做空 owner 的非滚动恢复；恢复结果先正常结算，不必为回填结果补完整清单。
+已知 State 的补充事实不再触发文字相似度重判，因而不再发送“候选旧 State 已登记内容”的额外上下文。
+
 ## 页面与 Region memory
 
 `page_report` 的Region/Element都提交ref字段。已知State/Variant中的对象复制当前页面卡稳定ref，真正新候选

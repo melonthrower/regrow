@@ -173,12 +173,15 @@ def shortlist_region_candidate_occurrences(
     max_candidate_states: int = 2,
     max_candidates_per_region: int = 2,
     minimum_score: float = 0.32,
+    prefer_same_page: bool = True,
 ) -> List[Tuple[str, str]]:
     """Return text-ranked candidates from at most two relevant States.
 
-    Graph neighbors remain the strongest prior.  Text and local Operation
-    signatures only shortlist candidates; the screenshot Reviewer still owns
-    the final identity decision.
+    Graph neighbors remain the strongest prior. Same-Page candidates are only
+    preferred during normal traversal; resume discovery sets
+    ``prefer_same_page=False``. Text and local Operation signatures only
+    shortlist candidates; the screenshot Reviewer still owns the final
+    identity decision.
     """
     current_occurrences = {
         item.region_id: item
@@ -231,7 +234,8 @@ def shortlist_region_candidate_occurrences(
             candidate_state = ledger.states[candidate_state_id]
             tier = (
                 0 if candidate_state_id in neighbor_states
-                else 1 if (current_state is not None
+                else 1 if (prefer_same_page
+                           and current_state is not None
                            and candidate_state.page_id == current_state.page_id)
                 else 2
             )

@@ -164,6 +164,7 @@ class ExplorationRuntime:
         self.restart_recovery_task_id = ""
         self.restarted_recovery_task_ids: set[str] = set()
         self.resume_error = ""
+        self.resume_region_rediscovery_required = False
         self.state_identity_rechecks: set[tuple[str, str]] = set()
         self.pending_report_rejection_counts: Dict[str, int] = {}
         self.pending_report_correction: Dict[str, Any] = {}
@@ -202,34 +203,60 @@ class ExplorationRuntime:
             ledger=candidate,
             artifacts=self.artifacts,
             live_screenshot=live_screenshot,
-            agent=self.agent,
         )
         if not located.ok:
             self.resume_error = located.reason or "resume location unresolved"
             return False
         apply_resume_location(
             candidate, page_id=located.page_id, state_id=located.state_id,
-            new_page=located.new_page)
+            rediscover_regions=located.rediscover_regions)
         candidate.event(
             "resume_started",
             ledger_path=str(path),
             page_id=located.page_id,
             state_id=located.state_id,
-            new_page=located.new_page,
+            rediscover_regions=located.rediscover_regions,
             reason=located.reason,
         )
         self.ledger = candidate
         self.actions_used = len(candidate.attempts)
         self.pending_attempt_id = ""
         self.pending_before = b""
-        self.confirmed_state_id = "" if located.new_page else located.state_id
+        self.resume_region_rediscovery_required = located.rediscover_regions
+        self.confirmed_state_id = (
+            "" if located.rediscover_regions else located.state_id)
         self.confirmed_screenshot = (
-            b"" if located.new_page else bytes(live_screenshot))
+            b"" if located.rediscover_regions else bytes(live_screenshot))
         self.artifacts.archive_completion()
         self.artifacts.checkpoint(self.ledger)
         return True
 
     def _task_view(self, task: Optional[Task]) -> Dict[str, Any]:
+        if getattr(self, "resume_region_rediscovery_required", False):
+            result: Dict[str, Any] = {
+                "kind": "resume_region_rediscovery",
+                "instruction": (
+                    "当前是重启后的最新截图，不要根据旧 current "
+                    "Page/State 猜测位置。先报告当前语义 Page/State 并"
+                    "提交当前可见 Region 的 page_report；Page 只用于组织，"
+                    "Region 将由完整截图复核并作为后续路线起点。"
+                    "本轮不执行功能操作；若可见内容确有截断证据，"
+                    "可按普通调查合同继续 survey。"
+                ),
+            }
+            if task is not None:
+                result["task_ref"] = task.task_id
+                result["resume_task_kind"] = task.kind
+                operation = self.ledger.operations.get(task.operation_id)
+                if operation is not None:
+                    result.update({
+                        "target_region_ref": operation.region_id,
+                        "target_operation_ref": operation_identity_ref(
+                            self.ledger, operation.operation_id),
+                        "target_action": operation.action,
+                        "target": operation.target,
+                    })
+            return result
         if task is None:
             if not self.ledger.current_state_id:
                 return {
@@ -1477,6 +1504,8 @@ class ExplorationRuntime:
             self.ledger,
             state_id=state_id,
             current_region_ids=current_region_ids,
+            prefer_same_page=not getattr(
+                self, "resume_region_rediscovery_required", False),
         )
         source_candidate: Optional[tuple[str, str]] = None
         for transition in reversed(self.ledger.transitions):
@@ -3361,6 +3390,18 @@ class ExplorationRuntime:
                         state_id=self.ledger.current_state_id,
                         current_region_ids=list(inventory.new_region_ids),
                         screenshot=screenshot,
+                    )
+                if (confirmed_state.survey_complete
+                        and getattr(
+                            self, "resume_region_rediscovery_required", False)):
+                    self.resume_region_rediscovery_required = False
+                    self.ledger.event(
+                        "resume_region_rediscovery_completed",
+                        state_id=self.ledger.current_state_id,
+                        region_ids=[
+                            item.region_id for item in self.ledger.state_occurrences(
+                                self.ledger.current_state_id)
+                        ],
                     )
                 if (turn.action is not None
                         and (turn.action.owner_ref

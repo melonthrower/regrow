@@ -310,21 +310,20 @@ ambiguous Region路线下同一非焦点实际Operation多次no-effect/uncertain
 同一活动任务连续两次真实 `recover` 都结算为 `no_effect` 时，不再允许第三次仅换文字或坐标继续恢复；框架把
 该任务记为 `failed` gap、继续其他任务。所有其他任务结束后以 `terminal_gaps/partial` 收尾，不调用额外 Reviewer，
 也不根据程序像素猜测界面是否已经恢复。
-模块化 resume 先加载 v3/v4 账本并用当前实机最新截图定位 Page/State：全局唯一字节命中不调用模型；否则 Page 与 State
-各先用“当前图 + 全部紧凑文字卡” shortlist 最多两个候选，再复用现有 Page-only Identity 和 Page 内 State locator 做
-视觉确认。任何视觉确认最多接收当前图加两张候选图，不回退全量截图。Page Identity 明确为 new 时保留旧账本但清空当前位置，
-由普通首帧流程登记新 Page；uncertain/unresolved 失败不改旧账本。定位成功后保留
+模块化 resume 加载 v3/v4 账本并使用当前实机最新完整截图：全局唯一字节命中已知 State 时直接绑定，不调用模型；
+其他截图不再调用 Page/State shortlist 或 Identity Reviewer。runtime 保留旧账本但清空旧位置，由主 Agent 清点当前可见 Region；
+现有 Region Reviewer 不按同 Page 优先选候选，复核后以当前 State 的 Region/local binding 作为 Region 路线起点。Page 只作语义组织。
+账本加载成功后保留
 done/verified/recorded/failed，普通 active 退回 pending；中断时仍 pending 的 ActionAttempt 改记 uncertain。
 只有实际 `execute` 且绑定非空 `operation_ref` 的中断会把所属任务记为 failed gap，避免重复执行可能已生效的功能动作；
 未绑定 Operation 的 `route/recover/survey` 中断只保留 uncertain Attempt，原任务和本地 Operation 回到 pending。
 截图编号从旧最大值继续，旧 completion 归档后再写新结果。
-任何 resume locator 调用之前，ScopeGuard 必须先把前景确认成 `target`；一次现有 focus/relaunch 恢复后仍为
-`external/unknown` 时以 `resume_scope_unresolved` 停止，不能把 Settings 等外部截图送入目标 App 的 Page shortlist。
+任何 resume 账本加载和 Region 调用之前，ScopeGuard 必须先把前景确认成 `target`；一次现有 focus/relaunch 恢复后仍为
+`external/unknown` 时以 `resume_scope_unresolved` 停止，不能把 Settings 等外部截图送入目标 App 的 Region 清点或复核。
 最近动作已经结算后若当前操作仍有阻挡，模型继续用当前可见 owner 导航或用空 owner 恢复；达到拒绝、
 恢复或 Attempt 上限后，框架自动保留 failed gap，不要求模型提交 Task 终态。
-该恢复定位当前仍是 Page shortlist -> Page identity -> State shortlist -> State identity；State绑定后才使用
-Region路线继续任务，不是直接从可见Region/RegionVariant重建当前位置。原图Clock续跑准确定位到p1/s1并继续，
-但用户要求的Region-first resume仍是待实现项。
+该 Region-first resume 已有离线合同验证：新登记 State 复用已知 Region/local binding 后可直接规划已验证 Region 路线。
+它尚未完成重启容器后的真实 Luna/API 续跑验收。
 Qwen 偶尔会把完整实际回答包在 `{"type":"object","properties":...}` 的 Schema 外壳中。适配器只取出
 `properties` 后继续执行同一套严格 AgentTurn 校验；缺字段、错误枚举、待结算编号或动作合同仍会拒绝，真正的字段定义
 Schema 不会被当成动作执行。

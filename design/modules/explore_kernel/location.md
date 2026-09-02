@@ -51,22 +51,16 @@ Page 语义仍由主 Agent 提供，可能出现误分或重复；它只用于�
 
 ## Resume 定位
 
-`--modular-explore --resume <exploration_ledger.json>` 使用当前实机最新完整截图重新绑定位置，不相信 checkpoint 中的
-`current_page_id/current_state_id`。先在全部 State screenshot 中检查唯一 byte-identical 命中；未命中时，Page candidate
-shortlist 只看当前图和全部紧凑 Page 卡，输出最多两个候选；现有 Page-only Identity specialist 再看当前图和这两个 Page
-代表截图。Page known 后，State shortlist 同样只看当前图和该 Page 的紧凑 State 卡，输出最多两个候选；
-`KnownPageStateLocator` 最后只比较这两个 State 的完整截图。shortlist 不是 identity 结论，也不存在全量截图 fallback。
-
-Page Identity 的 `uncertain`、State locator 的 unresolved、shortlist 漏掉正确候选、候选截图缺失、重复 exact frame、非法引用
-或模型异常都使 resume 以 `resume_location_unresolved` fail closed；位置确认前不修改旧 ledger。Page Identity 明确返回
-`new` 时不调用 State 阶段，旧 ledger 继续加载但当前位置留空，下一轮只允许普通流程登记真实新 Page。该截图必须是当前运行环境的真实 observation，
-脱离实机的保存图片只能用于只读定位探针，不能据此执行后续 GUI 动作。
+`--modular-explore --resume <exploration_ledger.json>` 不相信 checkpoint 中的
+`current_page_id/current_state_id`。当前实机最新完整截图若唯一 byte-identical 命中一个已知 State，
+框架直接绑定，不调模型。其他截图不再先选 Page 或 State：旧 ledger 加载后清空旧位置，
+主 Agent 按普通清点合同报告最新截图的当前语义 Page/State 和可见 Region。Page 只作账本组织；
+新 Region 候选不按同 Page 优先，由现有 Region Reviewer 对当前图和全局候选完整截图复核。
+清点完成后，框架以当前 State 中已复用的 Region/local Operation binding 作为 Region 路线起点。
 
 上述定位只在 `ScopeGuard.check()==target` 后运行。若初始前景为 external/unknown，runtime 先调用一次现有
 `ScopeGuard.recover()` 并使用恢复后的 fresh observation；再次检查仍非 target 时返回 `resume_scope_unresolved`，不读取
-ledger 候选图、不调用 Page/State shortlist，也不写 checkpoint。
+ledger 候选图、不调用 Region Reviewer，也不写 checkpoint。
 
-当前 resume 不是 Region-first：它先定位 Page，再定位该 Page 中的 State；定位完成后任务执行才使用 Region关系。
-2026-09-01 Clock 原图续跑通过该流程准确落到 p1/s1 并继续原 `r/rv/co/o`，证明现有恢复可用，但不能证明
-“在未见 Page 中仅凭已知 Region重建当前位置”。后者需要先从当前截图识别 Region/Variant，再绑定到可执行
-State occurrence，Page只作候选范围；尚未实现。
+当前 Region-first resume 只有离线合同验证。它能从一个新登记 State 的已复用 Region/local binding
+计算已验证 Region 路线，但尚未在重启容器后的真实 Luna/API 续跑中验收。

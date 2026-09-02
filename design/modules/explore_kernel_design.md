@@ -17,16 +17,16 @@ Semantic Exploration Focus 只投影全局图，不新增持久图或任务类�
 新内核位于 `gui_rewalk/src/core/explore/`，通过 `--modular-explore` 显式启用。旧的
 guided、`--autonomous-agent` 和页面会话实验均保留，便于对照和回退；新内核不导入旧遍历循环。
 模型后端默认是 `--explore-backend qwen_api`；`--explore-backend codex_cli --explore-model gpt-5.6-luna`
-通过仓库已有的 Codex CLI 结构化调用器驱动完全相同的三个模块化角色。Codex CLI 必须安装并已认证在
+通过仓库已有的 Codex CLI 结构化调用器驱动相同的模块化角色。Codex CLI 必须安装并已认证在
 实际运行主机；完整 Prompt 通过 stdin 传给 CLI，不占用 Windows 命令行参数长度。该后端不修改 Prompt、
 Region/Operation 数据模型、任务调度或 GUI 动作验证。
 
-`--explore-backend openai_api` 复用同一模块化 Agent、Page Identity 请求构造、Prompt、严格 Schema、
+`--explore-backend openai_api` 复用同一模块化 Agent、Prompt、严格 Schema、
 解析和运行时，只把 specialist 调用换成 OpenAI-compatible `POST <base_url>/responses`。用户文本与每张
 完整截图分别编码为 `input_text` 和 PNG/JPEG data URL `input_image`，Schema 放在
 `text.format={type: json_schema, strict: true}`，reasoning effort 来自本地 YAML，且 `store=false`。
 运行调试记录保存配置模型、服务端响应的 effective model、input/output/cached/reasoning token 计数，
-不保存 Authorization header 或 key。当前离线假 HTTP 边界验证只证明请求、解析、usage 和续跑 Page Identity
+不保存 Authorization header 或 key。当前离线假 HTTP 边界验证只证明请求、解析和 usage
 接线；在用户填入本地 key 前，不把它描述为智增增真实接口、图片或严格 Schema 的运行验收。
 连接在模型回复返回前异常时，transport 立即重试一次；第二次仍失败就报告环境失败。该重试发生在
 GUI action 生成/投递之前，不会重复已执行动作，也不扩展为持续重试策略。
@@ -150,8 +150,9 @@ Add/Save后 binding消失时，恢复该精确 RegionVariant本身就是后续�
 
 ## 当前已知边界
 
-- 新账本可用 `--resume <exploration_ledger.json>` 续跑；runtime 以当前实机截图重新定位已知 Page/State，定位
-  unresolved 时不修改旧账本。任意新 State 的 resume 仍不支持，必须先由普通遍历登记。
+- 新账本可用 `--resume <exploration_ledger.json>` 续跑；当前实机截图与某一已知 State 字节完全一致时直接绑定。
+  其他情况不再调用 Page/State Reviewer：加载旧账本并清空旧位置，由主 Agent 清点最新截图的可见 Region，
+  现有 Region Reviewer 全局复核后，用该新 State 的 Region/local binding 规划到目标 Region 的路线。Page 只作语义组织。
 - 完成是结构闭合：桌面有 7 个、移动有 1 个 Operation 以 `failed` 终态释放，不能把它们描述为功能验证成功。
 - 页面身份由查看最新完整截图的主 Agent 报告；runtime 只校验结构、已知引用和 State 归属。
   Page 分歧不再触发额外模型调用或阻塞待结算动作；Region 身份仍独立复核。

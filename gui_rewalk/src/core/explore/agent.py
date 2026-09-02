@@ -17,7 +17,6 @@ from .prompts import (
     schema_instruction,
 )
 from ..visual_traversal.runtime.autonomous_agent import CodexAutonomousAgent
-from ..visual_traversal.runtime.autonomous_qwen import QwenAutonomousAgent
 
 
 REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
@@ -156,46 +155,6 @@ ELEMENT_IDENTITY_PROMPT = """\
 """
 
 
-RESUME_STATE_SCHEMA: Dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "status": {"type": "string", "enum": ["known", "unresolved"]},
-        "state_ref": {"type": "string"},
-        "reason": {"type": "string", "minLength": 1},
-    },
-    "required": ["status", "state_ref", "reason"],
-    "additionalProperties": False,
-}
-
-
-RESUME_PAGE_CANDIDATES_SCHEMA: Dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "candidate_page_refs": {
-            "type": "array", "items": {"type": "string"},
-            "minItems": 1, "maxItems": 2,
-        },
-        "reason": {"type": "string", "minLength": 1},
-    },
-    "required": ["candidate_page_refs", "reason"],
-    "additionalProperties": False,
-}
-
-
-RESUME_STATE_CANDIDATES_SCHEMA: Dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "candidate_state_refs": {
-            "type": "array", "items": {"type": "string"},
-            "minItems": 1, "maxItems": 2,
-        },
-        "reason": {"type": "string", "minLength": 1},
-    },
-    "required": ["candidate_state_refs", "reason"],
-    "additionalProperties": False,
-}
-
-
 class QwenExplorerAgent:
     def __init__(
         self,
@@ -211,8 +170,6 @@ class QwenExplorerAgent:
         self.debug_path = Path(output_root) / "_modular_debug.jsonl"
         if hasattr(self.transport, "model_version"):
             self.transport.model_version = self.model
-        self._page_identity_agent = QwenAutonomousAgent(
-            self.model, output_root, self.transport, timeout=timeout)
 
     def _debug(self, payload: Mapping[str, Any]) -> None:
         self.debug_path.parent.mkdir(parents=True, exist_ok=True)
@@ -364,55 +321,6 @@ class QwenExplorerAgent:
             return dict(properties)
         return result
 
-    def resolve_resume_page(self, request: Dict[str, Any]) -> Dict[str, Any]:
-        return self._page_identity_agent.resolve_page_identity(request)
-
-    def shortlist_resume_pages(
-        self,
-        prompt: str,
-        screenshot: bytes,
-    ) -> Dict[str, Any]:
-        return self._call(
-            role="modular_resume_page_candidates",
-            system_prompt=(
-                "你只为后续 Page Identity 从已登记 Page 中选择最多两个候选；"
-                "候选不代表同页结论。"
-                + schema_instruction(RESUME_PAGE_CANDIDATES_SCHEMA)),
-            user_prompt=prompt,
-            screenshots=[screenshot],
-        )
-
-    def shortlist_resume_states(
-        self,
-        prompt: str,
-        screenshot: bytes,
-    ) -> Dict[str, Any]:
-        return self._call(
-            role="modular_resume_state_candidates",
-            system_prompt=(
-                "你只为后续 State Identity 从指定 Page 的已登记 State 中选择"
-                "最多两个候选；候选不代表 identity 结论。"
-                + schema_instruction(RESUME_STATE_CANDIDATES_SCHEMA)),
-            user_prompt=prompt,
-            screenshots=[screenshot],
-        )
-
-    def locate_resume_state(
-        self,
-        prompt: str,
-        screenshots: Sequence[bytes],
-    ) -> Dict[str, Any]:
-        return self._call(
-            role="modular_resume_state",
-            system_prompt=(
-                "你只把当前完整截图定位到指定 Page 中一个已登记 State；"
-                "不能创建或合并 State。"
-                + schema_instruction(RESUME_STATE_SCHEMA)),
-            user_prompt=prompt,
-            screenshots=screenshots,
-        )
-
-
 class CodexExplorerAgent(QwenExplorerAgent):
     """Use the existing structured Codex CLI caller for modular roles."""
 
@@ -429,7 +337,6 @@ class CodexExplorerAgent(QwenExplorerAgent):
         self.backend = "codex_cli"
         self.codex = CodexAutonomousAgent(
             self.model, output_root, timeout=self.timeout)
-        self._page_identity_agent = self.codex
 
     def _call(
         self,
@@ -444,9 +351,6 @@ class CodexExplorerAgent(QwenExplorerAgent):
             "modular_region_identity": REGION_IDENTITY_SCHEMA,
             "modular_operation_identity": OPERATION_IDENTITY_SCHEMA,
             "modular_element_identity": ELEMENT_IDENTITY_SCHEMA,
-            "modular_resume_page_candidates": RESUME_PAGE_CANDIDATES_SCHEMA,
-            "modular_resume_state_candidates": RESUME_STATE_CANDIDATES_SCHEMA,
-            "modular_resume_state": RESUME_STATE_SCHEMA,
         }
         response_schema = schemas.get(role)
         if response_schema is None:
@@ -504,12 +408,8 @@ class OpenAIAPIExplorerAgent(CodexExplorerAgent):
         self.debug_path = Path(output_root) / "_modular_debug.jsonl"
         self.backend = "openai_api"
         self.codex = self
-        self._page_identity_agent = self
         self._last_api_usage: Dict[str, Any] = {}
         self._last_effective_model = ""
-
-    def resolve_page_identity(self, request: Dict[str, Any]) -> Dict[str, Any]:
-        return CodexAutonomousAgent.resolve_page_identity(self, request)
 
     def invoke_specialist(
         self,
@@ -611,7 +511,4 @@ __all__ = [
     "OPERATION_IDENTITY_SCHEMA",
     "QwenExplorerAgent",
     "REGION_IDENTITY_SCHEMA",
-    "RESUME_PAGE_CANDIDATES_SCHEMA",
-    "RESUME_STATE_CANDIDATES_SCHEMA",
-    "RESUME_STATE_SCHEMA",
 ]

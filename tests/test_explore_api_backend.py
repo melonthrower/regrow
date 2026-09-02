@@ -346,55 +346,6 @@ def test_openai_api_agent_retries_one_connection_error(tmp_path, monkeypatch):
     assert len(calls) == 2
 
 
-def test_openai_api_resume_page_identity_uses_responses_backend(
-    tmp_path, monkeypatch,
-):
-    captured = {}
-    identity = {
-        "status": "new",
-        "page_name": "Stopwatch",
-        "matched_page_name": "",
-        "surface_kind": "page",
-        "variant_name": "初始状态",
-        "variant_identity": "new",
-        "visible_predicates": ["秒表读数为零"],
-        "summary": "秒表首页",
-        "supporting_evidence": ["标题为 Stopwatch"],
-        "conflicting_evidence": [],
-        "checked_candidates": [],
-        "reason": "当前是清晰的目标应用秒表页面。",
-    }
-
-    def _post(url, **kwargs):
-        captured.update({"url": url, **kwargs})
-        return _FakeResponse({
-            "model": "gpt-5.6-luna",
-            "output_text": json.dumps(identity, ensure_ascii=False),
-            "usage": {},
-        })
-
-    monkeypatch.setattr(
-        "gui_rewalk.src.core.explore.agent.requests.post", _post)
-    agent = OpenAIAPIExplorerAgent(
-        base_url="https://example.test/v1",
-        api_key="plain-local-key",
-        model="gpt-5.6-luna",
-        reasoning_effort="medium",
-        timeout=300,
-        output_root=str(tmp_path),
-    )
-
-    result = agent.resolve_resume_page({
-        "current_screenshot": b"\x89PNG\r\n\x1a\nresume",
-        "registered_page_count": 0,
-        "registered_pages": [],
-    })
-
-    assert result == identity
-    assert captured["json"]["text"]["format"]["name"] == "page_identity"
-    assert captured["json"]["input"][0]["content"][1]["type"] == "input_image"
-
-
 def test_modular_runtime_builds_openai_api_agent_from_validated_config(tmp_path):
     config = ExploreAPIConfig(
         base_url="https://example.test/v1",

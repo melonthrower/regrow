@@ -2,7 +2,10 @@
 
 最后更新：2026-09-01
 
-状态：2026-09-01 已实现 Transition reveal/hide、Page Region并集、上下文相关 Region BFS、精确任务卡和 `modular_region_routes.json`。新鲜 supervised Clock partial run 中出现40个 ready Region路线输入；World搜索弹窗到 Add Alarm按 `Cancel -> Alarms` 重规划，没有用上下文错误的 Add替代。运行仍有34个 ambiguous与23个 unreachable输入，并因 Timer ambiguous焦点重复同一实际播放Operation三次而被Codex停止，不是完整验收。
+状态：2026-09-02 已实现 Transition reveal/hide、Page Region并集、上下文相关 Region BFS、精确任务卡、`modular_region_routes.json`
+和 Region-first resume 离线合同。resume 的非完全相同截图不再先经 Page/State Reviewer，而是由主 Agent 清点当前 Region、
+Region Reviewer 全局复核后作为路线起点。该恢复改动尚未进行真实 Luna/API 续跑验收。先前 supervised Clock partial run
+中出现40个 ready、34个 ambiguous 与23个 unreachable Region 路线输入，不是完整验收。
 
 ## 目标
 

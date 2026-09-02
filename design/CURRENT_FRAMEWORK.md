@@ -85,6 +85,7 @@ Region 的整体能力聚合两者，不复制子操作。Region 级 `CanonicalO
 主要功能事实，不接收截图。共享应用外壳不能把新的主要功能目的地降为旧 Page 的 State；结论冲突或不确定时，
 待结算动作保持不变并要求主 Agent重报，错误身份不会先写入图。`different_page` 若错误地同时引用来源 Page，
 runtime 清空这条自相矛盾的来源引用，保留“不同页面”结论；新目的地不会因此塞回来源 Page。
+Back/Return/Close 的 target 只作动作意图，Resolver 必须优先比较当前主要内容和候选 Page，不能按动作名称猜目的地。
 Page 确定后，Region Reviewer 的候选先用文字/Operation
 结构 shortlist 到最多两个代表 State，再传完整截图确认；Reviewer 已确认 Region 相同后，仍只有其在
 `shared_operations` 中明确配对的本地 Operation 才共享 canonical 身份，框架不按 Operation 字符串自动补配。

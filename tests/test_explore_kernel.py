@@ -1917,6 +1917,9 @@ def test_page_relation_call_is_text_only():
     assert result["relation"] == "different_page"
     assert calls[0]["role"] == "modular_page_relation"
     assert calls[0]["screenshots"] == []
+    assert "opening_action 的 target 只说明动作意图" in (
+        calls[0]["system_prompt"])
+    assert "绝不能根据名称猜会回到哪个 Page" in calls[0]["system_prompt"]
 
 
 def test_resume_location_reuses_page_identity_and_adds_only_state_role():

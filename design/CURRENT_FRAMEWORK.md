@@ -103,6 +103,9 @@ State 下的一个 RegionVariant，并把其中已明确配到同一 CanonicalOp
 收束为一条。单个列表成员不能冒充完整列表，触发按钮和它打开的菜单/弹层也不能因动作结果文字而合并。
 主 Agent 和 Reviewer 现在都把 Region 理解为共享局部上下文和变化边界的功能组件，不用面积、边框或控件数量决定边界。
 单按钮主要功能表面可以是完整 Region；无独立边界的重复列表成员仍是列表 Region 的 Element。Region 名称描述跨 Variant 稳定的功能槽。Reviewer 在一次批量调用中同时报告组件关系和显露因果；
+来源 Operation 只改变同一 Region 内部 Element 集合时仍复用该 Region 并建立新 Variant，不能仅因存在
+`source_transition` 就把来源 Region 自身改判为独立结果表面；只有可与来源组件区分的菜单、对话框、面板、详情或
+编辑表面才使用 `trigger_or_result`。
 复用要求 `causal_relation=none`，触发器/结果表面必须分开并明确方向，runtime 原子校验后才落账，不再追加窄审计调用。
 当 Reviewer 明确判定进入当前 State 的真实 Operation 显露某个当前前景 Region 时，runtime 只在
 `attempt_ref + source/target State + operation_ref + source Region` 全部匹配同一真实 Transition 后，

@@ -33,6 +33,9 @@ Region 名称中的展开、折叠、选中或具体数据只描述 Variant，�
 普通展开只显示更多被动内容时遵守该原则；代表项展开若显露一组共同出现/消失、服务于该对象并可独立完成用户任务的
 完整任务上下文，即使内联显示，也属于新的结果 Region。Reviewer 应结合 `source_transition` 返回
 `separate / trigger_or_result / known_operation_reveals_current`，来源列表与结果编辑表面的 Operation 不配对。
+`source_transition` 本身不证明存在新 Region：若动作只在来源 Region 内显露、隐藏或替换一个 Element，而稳定
+功能组件和整体边界仍延续，应复用 Region并建立新 Variant，`causal_relation=none`。只有可与来源 Region 区分的
+独立菜单、对话框、面板、详情或编辑表面才报告 `trigger_or_result`。
 
 位置、形状、主题、相似布局和部分同名操作都不能单独证明相同。多个当前小区块若只是把一个已知完整组件拆开，
 只有它们合起来确实重构该完整组件时才可共同复用；单个片段不能借此复用完整组件，代码随后合并合法组的 occurrence。

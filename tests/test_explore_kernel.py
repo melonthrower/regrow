@@ -1999,6 +1999,9 @@ def test_region_identity_rules_use_static_system_prompt():
     assert "shared_operations 只作为候选" in captured["system_prompt"]
     assert "主 Agent 只列当前 Variant 中当前可见" in captured["system_prompt"]
     assert "完整 canonical Operation 目录" in captured["system_prompt"]
+    assert "source_transition 只说明进入当前 State 的真实动作" in (
+        captured["system_prompt"])
+    assert "来源 Region 自身的内部状态变化" in captured["system_prompt"]
     assert captured["user_prompt"].startswith("输入：")
     assert "共享局部上下文和变化边界" not in (
         captured["user_prompt"])

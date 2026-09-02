@@ -55,8 +55,9 @@ Region Reviewer 的 `trigger_or_result` 因果关系连接，不能把新结果 
 单个页面调查累计十二次真实观察动作仍未完成时，框架如实把该调查记为 `failed` 并继续其他任务；已经保存的区块、
 截图和动作证据保留。该终态不表示页面已经清点完整，也不把无效观察算作覆盖。
 
-主 Agent 不创造结构编号。新Page/State首帧和真正的新Region/Element候选使用空`region_ref/element_ref`；
-已知State/Variant中的对象必须复制当前页面卡已有ref。非空region_ref必须属于当前State occurrence，非空
+主 Agent 不创造结构编号。真正的新Region/Element候选使用空`region_ref/element_ref`；已知State/Variant中的
+对象必须复制当前页面卡已有ref。新Page/State若认为已有Region延续，可携带其region_ref作为复用提示；runtime
+不会直接接受，而是清空为临时Region候选并交给既有Region Reviewer，来源element_ref同时清空。非空region_ref必须属于当前State occurrence，非空
 element_ref必须属于该Region当前Variant，跨State/Variant引用fail closed。
 已知Variant中的空element_ref不直接创建：框架把本批候选与该Variant已有Element连同当前完整截图交给一次
 Element Reviewer。改名、分组方式变化或重复报告时复用旧el；真正独立的新交互落点才分配新el；证据不足

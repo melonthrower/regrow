@@ -51,8 +51,9 @@ CanonicalOperation；框架执行时才把它解析到当前 Variant 的本地 O
 
 ## 页面与 Region memory
 
-`page_report` 的Region/Element都提交ref字段。新Page/State和真正新候选填空，由框架分配ID；已知
-State/Variant中的对象复制当前页面卡稳定ref。已知Variant里的空element_ref进入一次批量Element审核，
+`page_report` 的Region/Element都提交ref字段。已知State/Variant中的对象复制当前页面卡稳定ref，真正新候选
+填空。新Page/State可引用已有region_ref作为复用提示，但来源element_ref必须为空；runtime仍通过Region Reviewer
+确认Region延续并为新Variant分配本地Element。已知Variant里的空element_ref进入一次批量Element审核，
 模型不能自行分配ID或引用其他Variant的el。每个 Region 除 `summary` 外还必须给一段
 简短 `memory`，概括：区块能做什么、当前已见状态、参数值域、已选代表、是否显露不同结构，
 以及仍缺的事实。memory 只帮助后续探索和指令生成理解界面，不授权新动作，也不替代

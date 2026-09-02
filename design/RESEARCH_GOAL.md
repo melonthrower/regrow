@@ -52,7 +52,8 @@ Region 路线只使用带真实 Transition/Attempt 证据的 reveal/hide 关系�
 
 - [x] 模块化探索账本以 `canonical Region -> Region-owned CanonicalOperation` 表达稳定功能；
   Page State 只组织可见 Region，RegionVariant/Element/local Operation 保存当前可执行绑定与证据。
-  已知State增量清点中的Region/Element使用现有ref；空Element ref只作为候选，经当前Variant内批量审核后
+  已知State增量清点中的Region/Element使用现有ref；新State的旧Region ref只作审核提示，旧Element ref不跨
+  Variant借用。空Element ref只作为候选，经当前Variant内批量审核后
   才复用旧el或分配新el。当前有本地合同、Clock故障saved-frame和26步ref门禁fresh-live证据；空ref候选
   Reviewer的live触发仍待完成。
 - [x] Region 身份、Operation 身份和 Operation 结果复用分别判断；Region 相同不自动复用

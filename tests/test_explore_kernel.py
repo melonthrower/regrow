@@ -4321,6 +4321,65 @@ def test_known_variant_uncertain_element_candidate_fails_closed():
             report=report, state_id="s1", screenshot=b"current")
 
 
+def test_new_state_old_refs_become_reviewed_candidates():
+    ledger = _seed_ledger()
+    ledger.pages["p1"].state_ids.append("s2")
+    ledger.states["s2"] = PageState(
+        "s2", "p1", "新状态", "同页新状态", "screenshots/s2.png")
+    raw = _turn(screen={
+        **_known_screen(), "state_ref": "s2", "state_name": "新状态",
+    }, page_report={
+        "regions": [{
+            "region_ref": "r1", "name": "秒表显示与控制",
+            "summary": "延续的已知Region", "elements": [{
+                "element_ref": "el1", "name": "开始按钮",
+                "operations": [{
+                    "action": "click", "target": "开始按钮",
+                    "handling": "record", "reason": "旧Variant提示。",
+                }],
+            }], "region_operations": [],
+        }],
+        "survey_complete": True, "coverage_note": "新State首帧。",
+    })
+    report = parse_turn(raw, has_pending_action=False).page_report
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+
+    normalized = runtime._normalize_page_report_refs_for_state(
+        report=report, state_id="s2", screen_identity="new_state")
+
+    assert normalized.regions[0].region_ref == ""
+    assert normalized.regions[0].elements[0].element_ref == ""
+    assert any(
+        item["kind"] == "new_state_inventory_refs_deferred"
+        and item["payload"]["suggested_region_ref"] == "r1"
+        for item in ledger.events)
+
+
+def test_known_state_wrong_refs_are_not_normalized_away():
+    ledger = _seed_ledger()
+    raw = _turn(screen=_known_screen(), page_report={
+        "regions": [{
+            "region_ref": "r-missing", "name": "错误Region",
+            "summary": "错误引用", "elements": [{
+                "element_ref": "el1", "name": "开始按钮",
+                "operations": [],
+            }], "region_operations": [],
+        }],
+        "survey_complete": True, "coverage_note": "错误引用。",
+    })
+    report = parse_turn(raw, has_pending_action=False).page_report
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+
+    normalized = runtime._normalize_page_report_refs_for_state(
+        report=report, state_id="s1", screen_identity="known")
+    applied = apply_page_report(ledger, state_id="s1", report=normalized)
+
+    assert normalized.regions[0].region_ref == "r-missing"
+    assert applied.ok is False
+
+
 def test_vertical_region_scroll_is_recorded_without_duplicate_operation_task():
     ledger = ExplorationLedger()
     screen = parse_turn(

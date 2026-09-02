@@ -153,8 +153,10 @@ fresh-live拒绝正例，也不是Luna-only完整验收。
 当前限制：已知 State 的增量 `page_report` 若新增一个与该 State 既有 Operation语义相同的本地绑定，尚不会
 触发上述批量审核。原图续跑因此留下 `co25/co167` 两个同名 `1 m 预设倒计时`，正式bundle以歧义失败；
 “返回已知页面不重审 Region”仍成立，但新增 Operation 必须进入独立去重审核，当前接线尚未覆盖。
-该故障的直接Element漂移路径现由ref合同覆盖：`page_report`中的Region/Element都携带ref字段；新Page/State
-及真正新候选填空，已知State/Variant中的对象复制当前清单已有ref。已知Variant里的空element_ref先批量审核，
+该故障的直接Element漂移路径现由ref合同覆盖：`page_report`中的Region/Element都携带ref字段；已知
+State/Variant中的对象复制当前清单已有ref，真正新候选填空。新Page/State可引用已有region_ref作为复用提示，
+runtime先降为临时空ref候选再走Region Reviewer；来源Variant的element_ref同时清空，不能跨Variant借用。
+已知Variant里的空element_ref先批量审核，
 reuse绑定旧el，new才分配，uncertain不写账；跨Variant引用fail closed。Clock同一`r8/rv45`的“按钮组”
 故障候选在保存帧上3/3复用`el157`；ref归属门禁已有下述fresh live，候选reuse/new分支仍待live触发。
 不同Element间的语义重复Operation仍需前述增量审核。

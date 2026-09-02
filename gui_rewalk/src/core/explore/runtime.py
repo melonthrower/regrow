@@ -1982,6 +1982,44 @@ class ExplorationRuntime:
         )
         return action
 
+    def _normalize_page_report_refs_for_state(
+        self,
+        *,
+        report: PageReport,
+        state_id: str,
+        screen_identity: str,
+    ) -> PageReport:
+        if screen_identity not in {"new_page", "new_state"}:
+            return report
+        visible_region_ids = {
+            item.region_id for item in self.ledger.state_occurrences(state_id)}
+        regions = []
+        for region in report.regions:
+            if region.region_ref in visible_region_ids:
+                regions.append(region)
+                continue
+            if region.region_ref and region.region_ref not in self.ledger.regions:
+                regions.append(region)
+                continue
+            elements = tuple(
+                replace(element, element_ref="")
+                if element.element_ref else element
+                for element in region.elements
+            )
+            if region.region_ref or any(
+                    element.element_ref for element in region.elements):
+                self.ledger.event(
+                    "new_state_inventory_refs_deferred",
+                    state_id=state_id,
+                    suggested_region_ref=region.region_ref,
+                    suggested_element_refs=[
+                        element.element_ref for element in region.elements
+                        if element.element_ref],
+                )
+            regions.append(replace(
+                region, region_ref="", elements=elements))
+        return replace(report, regions=tuple(regions))
+
     def _review_page_report_element_candidates(
         self,
         *,
@@ -3385,6 +3423,11 @@ class ExplorationRuntime:
                 continue
 
             if page_report is not None:
+                page_report = self._normalize_page_report_refs_for_state(
+                    report=page_report,
+                    state_id=self.ledger.current_state_id,
+                    screen_identity=turn.screen.identity,
+                )
                 try:
                     page_report = self._review_page_report_element_candidates(
                         report=page_report,

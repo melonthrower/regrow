@@ -96,8 +96,9 @@ runtime 会把它作为无进展合同拒绝并复用上述四次收束，防止
 
 状态栏中的待结算动作是框架已经真实执行的事实。主 Agent 必须比较 before/after 并只回填实际完成的
 Element/Region action 和 Region function info；不能跳过结算直接提出下一动作。框架按 owner/action 唯一映射
-Operation，并从真实绑定自动更新 Task/completion。没有 completed owner 时只保存 `no_effect/uncertain` 证据，
-不创建成功 Transition，也不让模型用自然语言批准 Task；上述 scroll mismatch quarantine 还保证这类失败结算不更新
+Operation，并从真实绑定自动更新 Task/completion。绑定 Operation 的动作没有 completed owner 时只保存
+`no_effect/uncertain` 证据，不让模型用自然语言批准 Task；空 owner 的 survey/route/recover 则丢弃误填 owner，
+按前后图位移或落地 State 记录动作 success/no_effect/uncertain，但不验证 Operation。上述 scroll mismatch quarantine 还保证这类失败结算不更新
 Region memory 或补写 State inventory。
 `completed=true` 表示 after 截图已证明 Operation 的直接可见效果，不表示 controller 仅投递了 primitive；
 落点偏移、只出现 tooltip 或界面无相应效果时必须为 false，并继续使用 fresh screenshot 重新定位。

@@ -74,8 +74,10 @@ operation/action/direction/text 且点位距离不超过 25/1000，就视为近�
 grounding、改用其他可见 owner、恢复动作或继续目标 Operation。该规则既阻止 1 像素抖动绕过，又允许
 明显改变点位的真实重新定位，并让 route/detour 进入当前 Focus 的最近动作和尝试预算。
 
-没有 completed owner 时，框架只按前后图变化记录 `no_effect` 或 `uncertain`，不猜测成功。重复
-no-effect、恢复和总尝试预算仍由框架收束为 failed gap。
+空 owner 的 survey/route/recover 动作不绑定 Operation；若模型误填 completed owner，runtime 直接丢弃并记录
+`unbound_action_completed_owners_ignored`，不再要求重报。前后图有明确位移或已绑定到另一 State 时记为动作
+`success`，无位移记为 `no_effect`，证据不足才为 `uncertain`；这些结论不验证任何 Operation。
+重复 no-effect、恢复和总尝试预算仍由框架收束为 failed gap。
 未知参数的 Operation 即使 completed owner 正确，也必须先通过参数确认再结算；报告缺失或冲突时
 保留同一 pending Attempt，下一轮只修正报告，不重新执行真实动作。
 若参数入口没有产生可见效果，模型必须填 `completed=false, parameter_info=null`；框架将 Attempt

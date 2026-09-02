@@ -93,6 +93,8 @@ v5 的每条 Operation 还必须输出 `parameter_status` 与 `parameter_summary
 调查、恢复、Back 和 Wait 使用空 owner。框架在动作执行前，以
 `current State -> source Variant -> owner/action/direction` 唯一解析本地 Operation，并把
 `operation_ref` 和内部 purpose 写入 ActionAttempt。候选不存在或不唯一时 fail closed。
+待结算卡的 `owner_ref` 为空时，模型的 completed owner 数组也必须为空；即使误填，runtime 会丢弃该项，
+仅依据前后画面与落地 State 结算调查、路线或恢复动作，不让无绑定动作验证 Region Operation。
 
 所有有视觉落点的动作仍使用最新截图的 `point_1000`；只有 Back/Wait 可为空。前景菜单或
 模态存在时，背景 owner 即使未被几何遮挡也不可执行。

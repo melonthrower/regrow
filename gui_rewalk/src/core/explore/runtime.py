@@ -893,6 +893,39 @@ class ExplorationRuntime:
             return
         attempt = self.ledger.attempts[self.pending_attempt_id]
         report = turn.previous_action
+        unbound_action = not str(
+            attempt.action.get("operation_ref") or "")
+        ignored_unbound_completed_owners = False
+        unbound_explicitly_incomplete = bool(
+            unbound_action
+            and any(
+                not item.completed
+                for item in (
+                    tuple(report.element_actions)
+                    + tuple(report.region_actions)
+                )))
+        if (unbound_action
+                and any(
+                    item.completed
+                    for item in (
+                        tuple(report.element_actions)
+                        + tuple(report.region_actions)
+                    ))):
+            ignored_unbound_completed_owners = True
+            report = replace(
+                report,
+                element_actions=(),
+                region_actions=(),
+                parameter_info=None,
+            )
+            self.ledger.event(
+                "unbound_action_completed_owners_ignored",
+                attempt_id=attempt.attempt_id,
+                purpose=attempt.purpose,
+                reason=(
+                    "该动作没有绑定 Operation；误填的 completed owner 不参与"
+                    "操作结算，保留前后截图判断动作是否产生可见变化。"),
+            )
         if (not report.outcome
                 and report.parameter_info is not None
                 and not any(
@@ -968,10 +1001,18 @@ class ExplorationRuntime:
             primary_completed = bool(
                 primary_operation_ref
                 and primary_operation_ref in settled_operation_refs)
+            unbound_visible_effect = bool(
+                unbound_action
+                and (self.ledger.current_state_id != attempt.source_state_id
+                     or ((ignored_unbound_completed_owners
+                          or not unbound_explicitly_incomplete)
+                         and change_ratio is not None
+                         and change_ratio >= 0.002)))
             report = replace(
                 report,
                 outcome=(
-                    "success" if settled_operation_refs else
+                    "success" if (
+                        settled_operation_refs or unbound_visible_effect) else
                     "no_effect" if change_ratio is not None
                     and change_ratio < 0.002 else "uncertain"
                 ),

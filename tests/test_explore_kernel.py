@@ -6933,6 +6933,65 @@ def test_runtime_rejects_no_effect_when_frames_change_strongly(tmp_path):
     assert "存在大面积可见变化" in agent.contexts[2]["状态栏"]
 
 
+def test_unbound_route_ignores_reported_operation_completion(
+        tmp_path, monkeypatch):
+    ledger = _seed_ledger()
+    task = TaskScheduler().choose(ledger)
+    attempt = ActionAttempt(
+        attempt_id="a-route", task_id=task.task_id, source_state_id="s1",
+        purpose="route", action={
+            "kind": "scroll", "purpose": "route", "owner_ref": "",
+            "operation_ref": "", "target": "查看上方分类",
+            "point_1000": [180.0, 400.0], "text": "", "direction": "up",
+            "amount": 500,
+        }, before_ref="action_attempts/a-route/before.png",
+    )
+    ledger.attempts[attempt.attempt_id] = attempt
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.scheduler = TaskScheduler()
+    runtime.artifacts = ArtifactStore(str(tmp_path))
+    runtime.pending_attempt_id = attempt.attempt_id
+    runtime.pending_before = b"before"
+    runtime.pending_action_error = ""
+    runtime.state_identity_rechecks = set()
+    runtime.page_relation_conflict_counts = {}
+    runtime.pending_report_rejection_counts = {}
+    runtime.pending_report_correction = {}
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime.visible_change_ratio",
+        lambda *_args: 0.05,
+    )
+    turn = parse_turn(
+        _turn(
+            screen=_known_screen(),
+            previous={
+                "attempt_ref": attempt.attempt_id,
+                "element_actions": [],
+                "region_actions": [{
+                    "region_ref": "r1", "action": "scroll",
+                    "direction": "up", "completed": True,
+                }],
+                "function_info": [], "parameter_info": None,
+                "reason": "列表已经向上移动。",
+            },
+        ),
+        has_pending_action=True,
+        pending_attempt_id=attempt.attempt_id,
+    )
+
+    runtime._settle_pending(
+        turn, screenshot=b"after", frame_ref="screenshots/after.png")
+
+    assert attempt.outcome == "success"
+    assert ledger.operations[task.operation_id].status == "pending"
+    assert task.status == "active"
+    assert runtime.pending_attempt_id == ""
+    assert any(
+        item["kind"] == "unbound_action_completed_owners_ignored"
+        for item in ledger.events)
+
+
 def test_runtime_rejects_android_scroll_while_soft_keyboard_visible():
     class _KeyboardEnv:
         keyboard_visible = True

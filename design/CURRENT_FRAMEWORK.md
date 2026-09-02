@@ -204,6 +204,8 @@ ActionAttempt；模型不再输出 `purpose/operation_ref`。一次动作若顺�
 保持 active，不再召回模型侧候选或接收 `satisfied_operation_refs`。同一前置 owner 在当前 Focus 中执行但
 没有 State 进展后，相同 operation/action/direction/text 且点位距离不超过 25/1000 的近重复会被拒绝；
 明显改变点位仍可真实重新定位。绕行动作继续进入当前 Focus 的最近动作与尝试预算。
+空 owner 的 survey/route/recover 没有 Operation binding；模型若误填 completed owner，runtime 直接丢弃而不重调
+Luna，并按前后图位移或落地 State 结算动作。该路径不验证任何 Element/Region Operation。
 Region 边界区分普通展示变化与独立任务表面：列表成员只增加被动信息、同质字段或原有操作时保持列表 Region Variant；
 若代表项展开后显露一组共同出现/消失、服务于该对象并可独立完成用户任务的完整编辑或详情上下文，即使内联显示在
 列表内部，也登记为独立结果 Region，触发 Element 仍属于来源列表。Region Reviewer 输入会无条件附带进入当前 State

@@ -163,6 +163,10 @@ reuse绑定旧el，new才分配，uncertain不写账；跨Variant引用fail clos
 commit `27ea3bfc` 的26步fresh live中，4 Page/12 State/26 Variant累计没有出现同Variant同target但不同canonical
 的重复组；跨State错误ref均被拒绝，新State最终用空ref完成首次分配。但该run没有自然产生“已知Variant空ref
 新Element”候选，因此Element Reviewer的reuse/new实机分支仍未直接触发，不能替代保存帧证据。
+commit `531e31ef` 放宽新State的已有Region ref为审核提示后，从同一26步账本resume到89 Attempt自然终止；
+43次旧Region ref提示被降为临时候选，来源Element ref未跨Variant写入。同Variant精确重复组仍为0，正式bundle
+成功编译并产生32个Capability，上一轮`co25/co167`歧义消失。运行仍有2个failed Operation、10个parameter
+unknown和1个parameter conflict，因此是terminal_gaps/partial，不是完整验收；Element候选Reviewer仍未在live触发。
 配对另带 `reuse_level=identity|result`：`identity` 只让两个本地 Operation 指向同一个
 Region 级 `CanonicalOperation`，各 Variant 的本地记录、状态和结果不继承。为避免同一功能被不同局部绑定重复执行，
 一旦该 canonical 身份中的任一 Operation 已有真实 `verified` 证据，调度器把其余开放任务终止为 `recorded`；

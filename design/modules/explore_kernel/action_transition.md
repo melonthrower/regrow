@@ -77,6 +77,8 @@ grounding、改用其他可见 owner、恢复动作或继续目标 Operation。�
 空 owner 的 survey/route/recover 动作不绑定 Operation；若模型误填 completed owner，runtime 直接丢弃并记录
 `unbound_action_completed_owners_ignored`，不再要求重报。前后图有明确位移或已绑定到另一 State 时记为动作
 `success`，无位移记为 `no_effect`，证据不足才为 `uncertain`；这些结论不验证任何 Operation。
+完成数组按合同为空时不进入“completed=false 但画面变化”的隔离分支；只有模型明确提交了
+`completed=false` owner 且前后图仍明显变化时，才保留原 mismatch quarantine。
 重复 no-effect、恢复和总尝试预算仍由框架收束为 failed gap。
 未知参数的 Operation 即使 completed owner 正确，也必须先通过参数确认再结算；报告缺失或冲突时
 保留同一 pending Attempt，下一轮只修正报告，不重新执行真实动作。

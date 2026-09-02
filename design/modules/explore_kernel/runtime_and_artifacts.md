@@ -60,9 +60,10 @@ Reviewer 还必须给出组件结构关系。runtime 对整批回复做原子校
 待结算动作若被报告为 `no_effect`，runtime 会对前后完整截图做一项保守的一致性检查：忽略窄系统栏后，以每像素最大
 通道差至少 16 为变化，变化像素比例达到 8% 才拒绝结算并要求重看。低于阈值或图像无法比较时仍由主 Agent判断；
 runtime 不据此创建 Page/State、认定成功或解释结果，只阻止“大面积变化却声称完全无变化”的证据矛盾。
-owner-centered live schema 不再要求模型输出 outcome。若 pending scroll 的 completed owner 全为 false、但前后图仍有
+owner-centered live schema 不再要求模型输出 outcome。若 pending scroll 明确提交了 completed=false owner、但前后图仍有
 至少 0.2% 可见变化，runtime 在 Page/State bind 前直接把 Attempt 结算为 `uncertain`，清空本轮
 `function_info/parameter_info` 并隔离 `page_report/action`；变化后的 inventory 不会进入来源 State，下一轮只能先恢复。
+空 owner 调查按合同提交空完成数组时不进入该分支，而由前后图和落地 State 正常结算。
 Android 每次 scroll 投递前另用系统 `input_method` shown flag 做只读检查；软键盘仍显示时拒绝 scroll，要求先 Back
 隐藏键盘并基于 fresh frame 从应用内容区重新定位，防止 Gboard 把滑动解释为 glide typing。
 调查滚动按“要查看的内容方向”解释 `direction`。同一调查最近三次同方向滚动若都以真实 `no_effect` 结算，第 4 次

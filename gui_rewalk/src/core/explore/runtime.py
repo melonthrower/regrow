@@ -3231,16 +3231,18 @@ class ExplorationRuntime:
                     and str(self.ledger.attempts[
                         self.pending_attempt_id].action.get("kind") or "")
                     == "scroll"):
-                completed_owner = any(
-                    item.completed
-                    for item in (
-                        tuple(turn.previous_action.element_actions)
-                        + tuple(turn.previous_action.region_actions)
-                    )
+                reported_owner_actions = (
+                    tuple(turn.previous_action.element_actions)
+                    + tuple(turn.previous_action.region_actions)
                 )
+                completed_owner = any(
+                    item.completed for item in reported_owner_actions)
+                explicitly_incomplete_owner = any(
+                    not item.completed for item in reported_owner_actions)
                 change_ratio = visible_change_ratio(
                     self.pending_before, screenshot)
                 if (not completed_owner
+                        and explicitly_incomplete_owner
                         and change_ratio is not None
                         and change_ratio >= 0.002):
                     attempt_id = self.pending_attempt_id

@@ -7092,6 +7092,45 @@ def test_runtime_quarantines_changed_inventory_after_uncompleted_owner_scroll(
     assert "隔离" in agent.contexts[2]["状态栏"]
 
 
+def test_runtime_accepts_visible_unbound_scroll_with_empty_owner_report(
+        tmp_path):
+    complete_report = _report(include_start=False)
+    incomplete_report = {**complete_report, "survey_complete": False}
+    scroll = {
+        "kind": "scroll", "purpose": "survey", "target": "页面内容",
+        "point_1000": [500, 600], "text": "", "direction": "down",
+        "amount": 500, "operation_ref": "",
+    }
+    first = _turn(
+        screen=_new_screen(), page_report=incomplete_report, action=scroll)
+    moved = _turn(
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a1", "element_actions": [],
+            "region_actions": [], "function_info": [],
+            "parameter_info": None, "reason": "页面内容已经向下移动。",
+        },
+        page_report=complete_report,
+    )
+    finish = _turn(screen=_known_screen(), finish=True)
+    runtime = ExplorationRuntime(
+        env=_Env(_png("white"), _png("black")),
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=_Agent([(first, False), (moved, True), (finish, False)]),
+        max_actions=2,
+    )
+
+    result = runtime.run(runtime.env._get_obs())
+
+    assert result.status == "complete"
+    assert runtime.ledger.attempts["a1"].outcome == "success"
+    assert not any(
+        item["kind"] == "scroll_visual_mismatch_quarantined"
+        for item in runtime.ledger.events)
+
+
 def test_runtime_quarantines_delivery_error_landing_before_state_binding(
     tmp_path,
 ):

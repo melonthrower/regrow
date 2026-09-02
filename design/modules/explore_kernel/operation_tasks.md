@@ -1,6 +1,6 @@
 # 内部 Operation Task 与探索焦点
 
-最后更新：2026-09-02
+最后更新：2026-09-03
 
 ## 层级与真值
 
@@ -71,7 +71,8 @@ Scheduler 每次选择前还会把 open Task 与其 terminal Operation 对齐：
 failed -> failed，cancelled -> cancelled，并清除指向该 Task 的 current ref。该门禁修复 Region/Variant
 合并后可能留下的“Operation 已终态、Task 仍 active”漂移，不改变 Operation 真值。
 
-普通纵向列表的 up/down RegionOperation 由 survey 证据覆盖并保存为 recorded，不在清点后逐项调度。
+普通纵向列表的 up/down RegionOperation 初始记录为 recorded；调查滚动绑定该 Region 和方向，由 Luna报告真实完成后验证，
+不在清点后逐项重复调度。
 参数值不是 Task：选择器入口是一个 Operation，值域和代表行为写 Region memory。明显不同的 Custom
 分支可形成一个额外代表入口或显露的新 Region。
 

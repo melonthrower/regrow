@@ -36,7 +36,7 @@ Operation，自动更新 Operation/Task、Attempt、Transition 和 completion。
 - 非空 `owner_ref` 必须在当前 Variant 唯一找到动作类型和方向一致的本地 Operation；框架在执行前
   把其 `operation_ref` 写入 ActionAttempt。
 - Region scroll 使用当前 Region ref 作为 owner；Element scroll 非法。
-- survey/recovery/back/wait 等非应用功能动作使用空 owner，不完成 Operation。
+- 调查滚动绑定 RegionOperation；只有非滚动 recovery/back/wait 使用空 owner，不完成 Operation。
 - `route` 仅保留为框架内部 StateGraph 规划概念，不属于 Luna 动作 Schema，也不阻止已绑定
   Operation 结算。
 

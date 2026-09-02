@@ -241,8 +241,12 @@ def test_region_action_maps_by_current_variant_and_direction():
     assert settled.operation_refs == ("o2",)
 
 
-def test_zero_movement_scroll_is_no_effect_even_when_model_marks_region_completed(
-    monkeypatch,
+@pytest.mark.parametrize(
+    ("change_ratio", "expected_outcome", "expected_operation_status"),
+    [(0.0, "no_effect", "pending"), (0.001, "success", "verified")],
+)
+def test_framework_only_vetoes_region_scroll_when_frame_is_effectively_unchanged(
+    monkeypatch, change_ratio, expected_outcome, expected_operation_status,
 ):
     class _Artifacts:
         @staticmethod
@@ -266,6 +270,7 @@ def test_zero_movement_scroll_is_no_effect_even_when_model_marks_region_complete
     ledger.attempts["a1"] = ActionAttempt(
         "a1", "t1", "s1", "survey", {
             "kind": "scroll", "direction": "down", "target": "Alarm list",
+            "owner_ref": "r1", "operation_ref": "o2",
         }, "action_attempts/a1/before.png",
     )
     ledger.current_page_id = "p1"
@@ -281,7 +286,7 @@ def test_zero_movement_scroll_is_no_effect_even_when_model_marks_region_complete
     runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
     monkeypatch.setattr(
         "gui_rewalk.src.core.explore.runtime.visible_change_ratio",
-        lambda *_args: 0.0,
+        lambda *_args: change_ratio,
     )
     report = PreviousActionReport(
         attempt_ref="a1",
@@ -299,8 +304,8 @@ def test_zero_movement_scroll_is_no_effect_even_when_model_marks_region_complete
     runtime._settle_pending(
         turn, screenshot=b"after", frame_ref="screenshots/after.png")
 
-    assert ledger.attempts["a1"].outcome == "no_effect"
-    assert ledger.operations["o2"].status == "pending"
+    assert ledger.attempts["a1"].outcome == expected_outcome
+    assert ledger.operations["o2"].status == expected_operation_status
     assert ledger.tasks["t1"].status == "active"
     assert runtime.pending_attempt_id == ""
 
@@ -1037,23 +1042,10 @@ def _same_page_duplicate_element_runtime(*, target):
     return runtime, turn
 
 
-def test_same_page_exact_element_operation_closes_duplicate_binding():
-    runtime, turn = _same_page_duplicate_element_runtime(target="日历设置")
-
-    runtime._settle_pending(
-        turn, screenshot=b"not-an-image", frame_ref="screenshots/after.png")
-
-    assert runtime.ledger.tasks["t2"].status == "done"
-    assert runtime.ledger.tasks["t1"].status == "done"
-    assert runtime.ledger.operations["o1"].status == "recorded"
-    assert runtime.ledger.current_task_id == ""
-    assert any(
-        item["kind"] == "same_page_exact_element_operation_satisfied"
-        for item in runtime.ledger.events)
-
-
-def test_same_page_generic_element_target_is_not_auto_satisfied():
-    runtime, turn = _same_page_duplicate_element_runtime(target="保存")
+@pytest.mark.parametrize("target", ["日历设置", "保存"])
+def test_same_page_text_match_does_not_settle_unreviewed_operation_identity(
+        target):
+    runtime, turn = _same_page_duplicate_element_runtime(target=target)
 
     runtime._settle_pending(
         turn, screenshot=b"not-an-image", frame_ref="screenshots/after.png")
@@ -1061,6 +1053,9 @@ def test_same_page_generic_element_target_is_not_auto_satisfied():
     assert runtime.ledger.tasks["t2"].status == "done"
     assert runtime.ledger.tasks["t1"].status == "active"
     assert runtime.ledger.operations["o1"].status == "active"
+    assert not any(
+        item["kind"] == "same_page_exact_element_operation_satisfied"
+        for item in runtime.ledger.events)
 
 
 def test_survey_return_can_use_and_complete_a_registered_navigation_owner():

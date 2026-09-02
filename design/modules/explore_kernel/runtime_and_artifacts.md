@@ -37,8 +37,8 @@ State，确认 `new_state` 时才接受新清单。这条保护只防止 State �
 Reviewer 的显式配对可用 `reuse_level=identity` 先共享 Region 级 canonical Operation，而不继承任务或结果；
 `reuse_level=result` 才要求候选本地 Operation 已是 `verified` 且 `verified_result` 非空。缺少结果时 runtime 降级为
 `identity` 并记录事件，不把结果写成已验证。
-Reviewer 已确认 Region 相同后，唯一且完全相同的非通用 Operation 签名可由 runtime 补齐 `identity` 配对；
-通用 Add/More/Save/Delete 类 target 不走该路径，避免把不同业务对象的动作合并。
+Reviewer 已确认 Region 相同后，Operation 仍只接受截图 Reviewer 的明确配对；runtime 不按名称、
+精确文本签名或特定单词补配，也不按同 Page 同名 Element 自动关闭不同 canonical 任务。
 Reviewer 还必须给出组件结构关系。runtime 对整批回复做原子校验：一个候选只能接收一个完整当前组件，或接收至少两个
 共同重构片段；触发器/结果表面和成员/完整容器不能复用。首轮不合法时恢复原账本，把具体错误交回 Reviewer 重试一次；
 第二轮仍不合法则记录 unresolved，不保留半批结果。合法的同 State 重构片段随后合成一个 RegionVariant，并收束其中
@@ -47,22 +47,16 @@ Reviewer 还必须给出组件结构关系。runtime 对整批回复做原子校
 `confirm/same_component_repartition`；`trigger_or_result`、成员关系、不同组件或不确定一律让首轮提案失败并回到原 Reviewer
 纠正。这样候选操作的 `verified_result` 可以作为“点击后才出现”的因果反证，而不会被反向当作 Region 身份证据。
 
-页面清点可以在同一轮先保存不完整清单并继续执行一个 `survey/recover` 观察动作；刚建立的当前页面调查
-任务会立即绑定该动作。观察无效后无需重复提交同一份部分清单，也可调整参数继续观察。只有没有继续观察
-动作时，runtime 才要求提交完整 `page_report`。
-不完整 `page_report` 没有同时给出观察动作时，runtime 在写入前拒绝并提示二选一：执行真实 `survey/recover`，或在后续
-仅为同质内容时将清点标为完成。这避免相同截图、相同 false 清单反复消耗模型调用。
-待结算动作若被报告为 `no_effect`，runtime 会对前后完整截图做一项保守的一致性检查：忽略窄系统栏后，以每像素最大
-通道差至少 16 为变化，变化像素比例达到 8% 才拒绝结算并要求重看。低于阈值或图像无法比较时仍由主 Agent判断；
-runtime 不据此创建 Page/State、认定成功或解释结果，只阻止“大面积变化却声称完全无变化”的证据矛盾。
-owner-centered live schema 不再要求模型输出 outcome。若 pending scroll 明确提交了 completed=false owner、但前后图仍有
-至少 0.2% 可见变化，runtime 在 Page/State bind 前直接把 Attempt 结算为 `uncertain`，清空本轮
-`function_info/parameter_info` 并隔离 `page_report/action`；变化后的 inventory 不会进入来源 State，下一轮只能先恢复。
-空 owner 调查按合同提交空完成数组时不进入该分支，而由前后图和落地 State 正常结算。
+首份不完整 page_report 允许 action=null，先分配 Region/Operation ref。后续调查滚动必须绑定当前 Region owner，
+由框架解析对应方向的 RegionOperation；同一 State 后续增量清点可继续携带已登记 Region 的调查滚动。
+已有清单后，重复不完整报告且没有观察动作会被拒绝。Luna确认覆盖充分时提交完整 page_report，不重复空转。
+整屏像素变化不能证明目标操作成功；runtime 不再因大面积变化否决主 Agent 的 no_effect 判断。
+live schema 不要求模型输出 outcome。Region scroll 的 completed 由主 Agent根据前后图报告；框架只在变化像素比例
+不超过 0.01% 时覆盖为 no_effect。原“completed=false 但画面有变化”的隔离分支已删除，其余结果和当前观察由 Luna判断。
 Android 每次 scroll 投递前另用系统 `input_method` shown flag 做只读检查；软键盘仍显示时拒绝 scroll，要求先 Back
 隐藏键盘并基于 fresh frame 从应用内容区重新定位，防止 Gboard 把滑动解释为 glide typing。
-调查滚动按“要查看的内容方向”解释 `direction`。同一调查最近三次同方向滚动若都以真实 `no_effect` 结算，第 4 次
-相同方向会在生成 ActionAttempt 前被拒绝；点位变化不绕过该限制，反方向或不同调查动作会结束这段连续计数。
+调查滚动按“要查看的内容方向”解释 `direction`。同一调查在同一 Region 最近三次同方向滚动若都为 `no_effect`，第 4 次
+会在生成 ActionAttempt 前被拒绝；点位变化不绕过该限制，反方向或不同 Region 会结束这段连续计数。
 若观察或恢复动作离开了尚未清点完成的来源 State，runtime 保留原调查任务并允许 `route` 返回；当前位置的
 `page_report` 会以具体的来源/当前位置编号拒绝，防止同一已完成清单被反复写入而原任务永远不结束。
 页面调查和操作任务各自最多使用十二次真实动作；最后一次仍先保存前后图并正常结算，任务若仍未结束才记录为
@@ -93,9 +87,8 @@ runtime 会把它作为无进展合同拒绝并复用上述四次收束，防止
 状态栏中的待结算动作是框架已经真实执行的事实。主 Agent 必须比较 before/after 并只回填实际完成的
 Element/Region action 和 Region function info；不能跳过结算直接提出下一动作。框架按 owner/action 唯一映射
 Operation，并从真实绑定自动更新 Task/completion。绑定 Operation 的动作没有 completed owner 时只保存
-`no_effect/uncertain` 证据，不让模型用自然语言批准 Task；空 owner 的 survey/route/recover 则丢弃误填 owner，
-按前后图位移或落地 State 记录动作 success/no_effect/uncertain，但不验证 Operation。上述 scroll mismatch quarantine 还保证这类失败结算不更新
-Region memory 或补写 State inventory。
+`no_effect/uncertain` 证据，不让模型用自然语言批准 Task。新 scroll 必须绑定 Region，不能再走空 owner 的像素成功路径；
+非滚动空 owner 和旧账本中的空 owner 动作仍可保守结算，但不验证 Operation。
 `completed=true` 表示 after 截图已证明 Operation 的直接可见效果，不表示 controller 仅投递了 primitive；
 落点偏移、只出现 tooltip 或界面无相应效果时必须为 false，并继续使用 fresh screenshot 重新定位。
 需要参数确认的 owner 若 `completed=false`，`parameter_info` 必须为 null；runtime 保留
@@ -107,10 +100,8 @@ Region memory 或补写 State inventory。
 合法 JSON语义报告：第一份错误产生纠正卡，第二份错误触发 `pending_report_correction_budget_exhausted`；
 Attempt仍保留唯一 before/action/after，实际 Operation成为 failed gap，pending清空。Agent内部两次
 schema解析都失败视为已耗尽该预算，不再启动额外 runtime模型轮。
-一个 verified ElementOperation 还会由框架检查同一 Page 的其他 binding：仅当 Element 名、action/target/scope/direction
-完全相同、parameter status 已确认且 target 不是 Add/Save/Delete/OK 等通用词时，重复 Operation 标为 `recorded`、
-对应 Task 置为 done。该路径不合并 Region 或 canonical ID，也不复制结果，只防止同一持久控件因 RegionVariant 分块
-差异被再次路由执行。
+框架不再按同 Page、同名 Element 或相同 target 自动结算其他 canonical Operation。重复任务关闭只依赖已经由截图 Reviewer
+确认的 CanonicalOperation 身份，不依赖操作名称词表。
 
 Android 前景归属优先比较当前 Activity 的真实包名。其他包即使由目标应用启动、仍位于目标任务栈内，也属于外部界面：
 若有待结算动作，主 Agent仍可依据前后图描述入口效果，但外部画面不能登记为目标应用 Page/State；框架随后返回目标应用，

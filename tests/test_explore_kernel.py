@@ -448,6 +448,27 @@ def _report(*, include_start=True):
     }
 
 
+def _survey_scroll_report(*, complete=False, known=False):
+    return {
+        "regions": [{
+            "region_ref": "r1" if known else "",
+            "name": "连续内容",
+            "summary": "可上下滚动的内容区域",
+            "memory": "截图中有连续内容和滚动条。",
+            "elements": [],
+            "region_operations": [{
+                "operation_ref": f"co{index}" if known else "",
+                "action": "scroll", "direction": direction,
+                "target": "查看连续内容", "handling": "record",
+                "reason": "最新截图存在滚动证据。",
+                "parameter_status": "none", "parameter_summary": "无参数",
+            } for index, direction in enumerate(("up", "down"), 1)],
+        }],
+        "survey_complete": complete,
+        "coverage_note": "调查连续内容。",
+    }
+
+
 def test_operation_report_requires_parameter_confirmation_fields():
     raw = _turn(screen=_new_screen(), page_report=_report())
     operation = raw["page_report"]["regions"][0]["elements"][0]["operations"][0]
@@ -1689,6 +1710,32 @@ def test_region_shortlist_does_not_offer_generic_main_with_different_actions():
         ledger, state_id="s2", current_region_ids=["r2"]) == []
 
 
+def test_region_shortlist_does_not_filter_candidates_by_operation_word():
+    ledger = ExplorationLedger()
+    ledger.pages["p1"] = Page("p1", "Workspace", "工作区", ["s1", "s2"])
+    for state_id, region_id, occurrence_id in (
+        ("s1", "r1", "ro1"),
+        ("s2", "r2", "ro2"),
+    ):
+        operation_id = "o" + state_id[1:]
+        ledger.states[state_id] = PageState(
+            state_id, "p1", state_id, "主内容状态",
+            f"screenshots/{state_id}.png", [occurrence_id], True, 1)
+        ledger.regions[region_id] = Region(
+            region_id, "Main Content Area", "主内容区",
+            operation_ids=[operation_id], occurrence_ids=[occurrence_id])
+        ledger.occurrences[occurrence_id] = RegionOccurrence(
+            occurrence_id, region_id, state_id,
+            "Main Content Area", "主内容区")
+        ledger.operations[operation_id] = Operation(
+            operation_id, region_id, "click", "Add", "pending",
+            source_occurrence_ids=[occurrence_id])
+
+    assert shortlist_region_candidate_occurrences(
+        ledger, state_id="s2", current_region_ids=["r2"]
+    ) == [("r1", "ro1")]
+
+
 def test_confirmed_region_does_not_infer_unreviewed_operation_identity():
     ledger = ExplorationLedger()
     ledger.regions["r1"] = Region(
@@ -1833,12 +1880,10 @@ def test_region_identity_rules_use_static_system_prompt():
     assert "owner scope + 动作 + direction" in captured["system_prompt"]
     assert "动作 + 作用对象 + 直接效果" in captured["system_prompt"]
     assert "provisional canonical_operation_ref" in captured["system_prompt"]
-    assert "依赖来源 State 或导航栈" in captured["system_prompt"]
-    assert "不同业务对象的 Add、Save、Delete" in captured["system_prompt"]
-    assert "跨 Page 共享 Operation 时，功能对象必须一致" in (
-        captured["system_prompt"])
-    assert "所有图标入口" in captured["system_prompt"]
-    assert "明确名称和固定目的地的导航标签" in (
+    assert "任何操作若依赖来源状态或导航栈" in captured["system_prompt"]
+    assert "不能按操作名称建立例外" in captured["system_prompt"]
+    assert "即使名称和图标完全相同" in captured["system_prompt"]
+    assert "跨 Page 不能单独证明相同或不同" in (
         captured["system_prompt"])
     assert "不要比较 target 的措辞是否完全相同" in (
         captured["system_prompt"])
@@ -1848,7 +1893,8 @@ def test_region_identity_rules_use_static_system_prompt():
     assert "完整 canonical Operation 目录" in captured["system_prompt"]
     assert "source_transition 只说明进入当前 State 的真实动作" in (
         captured["system_prompt"])
-    assert "来源 Region 自身的内部状态变化" in captured["system_prompt"]
+    assert "新内容与来源组件可以同时存在" in captured["system_prompt"]
+    assert "不按屏幕位置或控件类型决定" in captured["system_prompt"]
     assert captured["user_prompt"].startswith("输入：")
     assert "共享局部上下文和变化边界" not in (
         captured["user_prompt"])
@@ -1891,9 +1937,9 @@ def test_operation_identity_rules_use_one_batch_static_prompt():
     assert captured["role"] == "modular_operation_identity"
     assert captured["screenshots"] == [b"current", b"known"]
     assert "不判断 Region 身份" in captured["system_prompt"]
-    assert "适用于所有图标入口" in captured["system_prompt"]
     assert "完整截图" in captured["system_prompt"]
     assert "hint" in captured["system_prompt"]
+    assert "不能按操作名称建立例外" in captured["system_prompt"]
     assert "每个候选必须恰好返回一次" in captured["system_prompt"]
 
 
@@ -1917,7 +1963,7 @@ def test_element_identity_rules_use_current_variant_refs():
     assert "每个候选必须恰好返回一次" in captured["system_prompt"]
 
 
-def test_main_prompt_requires_semantic_subject_for_generic_buttons():
+def test_main_prompt_distinguishes_functions_data_and_parameters():
     assert "共享局部上下文和变化边界" in MAIN_SYSTEM_PROMPT
     assert "一个 Region 可以只有一个 Element" in MAIN_SYSTEM_PROMPT
     assert "单按钮的主要 Region" in MAIN_SYSTEM_PROMPT
@@ -1931,17 +1977,14 @@ def test_main_prompt_requires_semantic_subject_for_generic_buttons():
     assert "page_report.survey_complete=true 时 action 必须为 null" in MAIN_SYSTEM_PROMPT
     assert "toast、tooltip、装饰" in MAIN_SYSTEM_PROMPT
     assert "触发按钮仍是来源 Region 的 Element" in MAIN_SYSTEM_PROMPT
-    assert "重复列表或网格默认形成一个 Region" in MAIN_SYSTEM_PROMPT
-    assert "即使内联显示在列表成员内部" in MAIN_SYSTEM_PROMPT
+    assert "独立功能入口" in MAIN_SYSTEM_PROMPT
+    assert "重复数据实例" in MAIN_SYSTEM_PROMPT
+    assert "参数选项" in MAIN_SYSTEM_PROMPT
+    assert "不能把多个功能入口概括为" in MAIN_SYSTEM_PROMPT
     assert "完整任务上下文" in MAIN_SYSTEM_PROMPT
     assert "即使内联显示在列表成员内部" in REGION_IDENTITY_PROMPT
-    assert "Add、Save、Delete、OK、More" in MAIN_SYSTEM_PROMPT
     assert "控件名称 + 必要功能对象" in MAIN_SYSTEM_PROMPT
-    assert "视觉相同也必须按当前 Page 或选中标签重新判断功能对象" \
-        in MAIN_SYSTEM_PROMPT
-    assert "无文字图标不能从其他 Variant 复制" in MAIN_SYSTEM_PROMPT
-    assert "明确名称和固定目的地的导航标签" in MAIN_SYSTEM_PROMPT
-    assert "无文字图标优先使用同屏当前页面的显式文字或对象" \
+    assert "所有图标和文字控件都必须结合整屏上下文" \
         in MAIN_SYSTEM_PROMPT
     assert "没有当前截图证据时保持功能对象未知" in MAIN_SYSTEM_PROMPT
     assert "不能借用其他 Page 的对象" in MAIN_SYSTEM_PROMPT
@@ -2767,8 +2810,13 @@ def test_region_merge_rewrites_revealed_region_reference():
     ledger.occurrences["ro2"] = RegionOccurrence(
         "ro2", "r2", "s1", "结果区块副本", "稍后确认与 r1 相同")
     ledger.states["s1"].region_occurrence_ids.append("ro2")
+    ledger.attempts["a1"] = ActionAttempt(
+        "a1", "t1", "s1", "survey",
+        {"kind": "scroll", "owner_ref": "r2", "direction": "down"},
+        "before.png", outcome="success", target_state_id="s1")
     ledger.transitions.append(Transition(
-        "e1", "s1", "s1", "a1", {"kind": "click"},
+        "e1", "s1", "s1", "a1",
+        {"kind": "scroll", "owner_ref": "r2", "direction": "down"},
         "结果区块已显示。", revealed_region_ids=["r2"],
         hidden_region_ids=["r2"]))
 
@@ -2782,6 +2830,8 @@ def test_region_merge_rewrites_revealed_region_reference():
 
     assert merged.transitions[0].revealed_region_ids == ["r1"]
     assert merged.transitions[0].hidden_region_ids == ["r1"]
+    assert merged.attempts["a1"].action["owner_ref"] == "r1"
+    assert merged.transitions[0].action["owner_ref"] == "r1"
 
 
 def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
@@ -2896,8 +2946,8 @@ def test_survey_task_routes_back_to_its_source_state():
         },
     ), has_pending_action=False).action
     issue = runtime._validate_action(survey, wrong_survey)
-    assert "当前调查任务属于 s1" in issue
-    assert "当前可见且已登记的 owner" in issue
+    assert "scroll 必须绑定当前可见 Region" in issue
+    assert "不允许空 owner 滚动" in issue
 
 
 def test_page_state_mismatch_names_the_correct_owner():
@@ -3097,9 +3147,7 @@ def test_page_survey_rejects_navigation_with_completion_instruction():
         },
     ), has_pending_action=False).action
     stale_issue = runtime._validate_action(task, stale_operation)
-    assert "页面清点任务" in stale_issue
-    assert "operation_ref 必须留空" in stale_issue
-    assert "不能使用 o16" in stale_issue
+    assert "scroll 必须绑定当前可见 Region" in stale_issue
 
 
 def test_bundle_projects_shared_operation_once_per_page():
@@ -3678,7 +3726,8 @@ def test_contract_allows_empty_input_text():
     assert "仅翻页、切换显示方式、选择同质值" in MAIN_SYSTEM_PROMPT
     assert "只有最新截图出现内容截断、滚动条" in MAIN_SYSTEM_PROMPT
     assert "普通选项本身仍应 record" in MAIN_SYSTEM_PROMPT
-    assert "调查、恢复、返回和等待填空字符串" in MAIN_SYSTEM_PROMPT
+    assert "任何 scroll 都必须填可见且已登记的 region_ref" \
+        in MAIN_SYSTEM_PROMPT
     assert "不要输出 Operation/Task 编号或动作 purpose" in MAIN_SYSTEM_PROMPT
     assert "即使控件未被几何遮挡" in MAIN_SYSTEM_PROMPT
     assert "hover 和 scroll 都必须填写当前截图中的 point_1000" in MAIN_SYSTEM_PROMPT
@@ -4018,9 +4067,9 @@ def test_single_element_region_and_region_operation_stay_distinct():
     issue = runtime._validate_action(task, ActionRequest(
         kind="scroll", purpose="execute", target="横向计时卡片",
         point_1000=None, text="", direction="right", amount=650,
-        operation_ref=region_operation.operation_id,
+        operation_ref=region_operation.operation_id, owner_ref="r1",
     ))
-    assert "direction=left" in issue
+    assert "RegionOperation 方向不一致" in issue
 
     incremental_report = parse_turn(_turn(
         screen=_known_screen(), page_report={
@@ -6561,45 +6610,37 @@ def test_runtime_accepts_natural_same_page_state_after_survey(tmp_path):
 
 
 def test_runtime_allows_repeated_survey_actions_before_complete_report(tmp_path):
-    empty_report = _report(include_start=False)
-    incomplete = {**empty_report, "survey_complete": False}
     scroll = {
-        "kind": "scroll", "purpose": "survey", "target": "页面内容区",
-        "point_1000": [500, 700], "text": "", "direction": "up",
-        "amount": 300, "operation_ref": "",
+        "kind": "scroll", "purpose": "", "owner_ref": "r1",
+        "target": "页面内容区", "point_1000": [500, 700],
+        "text": "", "direction": "up", "amount": 300, "operation_ref": "",
     }
-    first = _turn(
-        screen=_new_screen(), page_report=incomplete, action=scroll)
-    second = _turn(
-        screen=_known_screen(),
-        previous={
-            "attempt_ref": "a1",
-            "outcome": "no_effect", "task_result": "retry",
-            "visible_result": "页面没有滚动。",
-            "reason": "需要换一个位置继续观察。",
-        },
-        action={**scroll, "point_1000": [500, 500]},
-    )
+    first = _turn(screen=_new_screen(), page_report=_survey_scroll_report())
+    second = _turn(screen=_known_screen(), action=scroll)
     third = _turn(
         screen=_known_screen(),
         previous={
-            "attempt_ref": "a2",
-            "outcome": "no_effect", "task_result": "retry",
-            "visible_result": "页面仍没有滚动。",
-            "reason": "已确认当前方向到达边界。",
+            "attempt_ref": "a1", "outcome": "no_effect", "task_result": "retry",
+            "visible_result": "页面没有滚动。", "reason": "换一个位置继续观察。",
         },
-        page_report=empty_report,
+        action={**scroll, "point_1000": [500, 500]},
     )
     fourth = _turn(
-        screen=_known_screen(), page_report=empty_report, finish=True)
+        screen=_known_screen(),
+        previous={
+            "attempt_ref": "a2", "outcome": "no_effect", "task_result": "retry",
+            "visible_result": "页面仍没有滚动。", "reason": "已确认当前方向到达边界。",
+        },
+        page_report=_survey_scroll_report(complete=True, known=True),
+    )
+    fifth = _turn(screen=_known_screen(), finish=True)
     env = _Env(_png("white"), _png("white"))
     runtime = ExplorationRuntime(
-        env=env,
-        app_name="clocks",
-        platform="desktop",
+        env=env, app_name="clocks", platform="desktop",
         output_root=str(tmp_path),
         agent=_Agent([
-            (first, False), (second, True), (third, True), (fourth, False),
+            (first, False), (second, False), (third, True),
+            (fourth, True), (fifth, False),
         ]),
         max_actions=3,
     )
@@ -6610,46 +6651,33 @@ def test_runtime_allows_repeated_survey_actions_before_complete_report(tmp_path)
     assert result.actions_used == 2
     assert len(env.actions) == 2
     assert runtime.ledger.states["s1"].survey_complete is True
-    assert not [
-        item for item in runtime.ledger.events
-        if item["kind"] == "survey_superseded_by_natural_state"
-    ]
 
 
-def test_runtime_rejects_no_effect_when_frames_change_strongly(tmp_path):
-    complete_report = _report(include_start=False)
-    incomplete_report = {**complete_report, "survey_complete": False}
+def test_runtime_does_not_override_no_effect_from_global_pixel_change(tmp_path):
+    complete_report = _survey_scroll_report(complete=True, known=True)
+    incomplete_report = _survey_scroll_report()
     scroll = {
-        "kind": "scroll", "purpose": "survey", "target": "页面内容区",
+        "kind": "scroll", "purpose": "", "owner_ref": "r1",
+        "target": "页面内容区",
         "point_1000": [500, 700], "text": "", "direction": "down",
         "amount": 300, "operation_ref": "",
     }
-    first = _turn(
-        screen=_new_screen(), page_report=incomplete_report, action=scroll)
-    wrong_no_effect = _turn(
+    first = _turn(screen=_new_screen(), page_report=incomplete_report)
+    execute = _turn(screen=_known_screen(), action=scroll)
+    no_effect = _turn(
         screen=_known_screen(),
         previous={
             "attempt_ref": "a1",
             "outcome": "no_effect", "task_result": "retry",
-            "visible_result": "页面完全没有变化。",
-            "reason": "误判为滚动未生效。",
-        },
-    )
-    corrected = _turn(
-        screen=_known_screen(),
-        previous={
-            "attempt_ref": "a1",
-            "outcome": "success", "task_result": "retry",
-            "visible_result": "页面已滚动并显示下方内容。",
-            "reason": "重新比较前后图后确认大面积内容变化。",
+            "visible_result": "页面异步更新，但目标 Region 没有滚动。",
+            "reason": "全局像素变化不是该 Region 滚动成功的证据。",
         },
         page_report=complete_report,
     )
     finish = _turn(
         screen=_known_screen(), page_report=complete_report, finish=True)
     agent = _Agent([
-        (first, False), (wrong_no_effect, True),
-        (corrected, True), (finish, False),
+        (first, False), (execute, False), (no_effect, True), (finish, False),
     ])
     env = _Env(_png("white"), _png("black"))
     runtime = ExplorationRuntime(
@@ -6665,14 +6693,12 @@ def test_runtime_rejects_no_effect_when_frames_change_strongly(tmp_path):
 
     assert result.status == "complete"
     assert result.actions_used == 1
-    assert runtime.ledger.attempts["a1"].outcome == "success"
+    assert runtime.ledger.attempts["a1"].outcome == "no_effect"
     rejected = [
         item for item in runtime.ledger.events
         if item["kind"] == "no_effect_visual_change_rejected"
     ]
-    assert len(rejected) == 1
-    assert rejected[0]["payload"]["changed_pixel_ratio"] > 0.90
-    assert "存在大面积可见变化" in agent.contexts[2]["状态栏"]
+    assert rejected == []
 
 
 def test_unbound_route_ignores_reported_operation_completion(
@@ -6744,11 +6770,19 @@ def test_runtime_rejects_android_scroll_while_soft_keyboard_visible():
     runtime.platform = "android"
     runtime.env = _KeyboardEnv()
     runtime.ledger = _seed_ledger()
+    runtime.ledger.operations["o-scroll"] = Operation(
+        "o-scroll", "r1", "scroll", "搜索结果列表", "recorded",
+        source_occurrence_ids=["ro1"], variant_id="rv1",
+        canonical_operation_id="co-scroll", scope="region",
+        direction="down", parameter_status="none", parameter_summary="无参数",
+    )
+    runtime.ledger.regions["r1"].operation_ids.append("o-scroll")
+    runtime.ledger.region_variants["rv1"].operation_ids.append("o-scroll")
     task = Task("t-keyboard", "survey_page", "active", "s1")
     action = ActionRequest(
         kind="scroll", purpose="survey", target="搜索结果列表",
         point_1000=[500, 500], text="", direction="down", amount=500,
-        operation_ref="",
+        operation_ref="o-scroll", owner_ref="r1",
     )
 
     issue = runtime._validate_action(task, action)
@@ -6758,58 +6792,41 @@ def test_runtime_rejects_android_scroll_while_soft_keyboard_visible():
     assert runtime._validate_action(task, action) == ""
 
 
-def test_runtime_quarantines_changed_inventory_after_uncompleted_owner_scroll(
+def test_runtime_keeps_main_agent_observation_after_incomplete_region_scroll(
     tmp_path,
 ):
-    complete_report = _report(include_start=False)
-    incomplete_report = {**complete_report, "survey_complete": False}
-    scroll = {
-        "kind": "scroll", "purpose": "survey", "target": "搜索结果列表",
-        "point_1000": [500, 600], "text": "", "direction": "down",
-        "amount": 500, "operation_ref": "",
-    }
-    first = _turn(
-        screen=_new_screen(), page_report=incomplete_report, action=scroll)
-    contaminated_report = {
-        "regions": [{
-            "name": "空搜索结果",
-            "summary": "No items found",
-            "memory": "不应合并到原搜索结果 State。",
-            "operations": [],
-        }],
-        "survey_complete": True,
-        "coverage_note": "错误滚动后出现互斥内容。",
-    }
-    mismatched = _turn(
+    complete_report = _survey_scroll_report(complete=True, known=True)
+    complete_report["regions"][0]["memory"] = "滚动未成功，当前显示异步更新后的内容。"
+    first = _turn(screen=_new_screen(), page_report=_survey_scroll_report())
+    execute = _turn(
+        screen=_known_screen(),
+        action={
+            "kind": "scroll", "purpose": "", "owner_ref": "r1",
+            "target": "连续内容", "point_1000": [500, 600],
+            "text": "", "direction": "down", "amount": 500, "operation_ref": "",
+        },
+    )
+    observed = _turn(
         screen=_known_screen(),
         previous={
-            "attempt_ref": "a1",
-            "element_actions": [],
+            "attempt_ref": "a1", "element_actions": [],
             "region_actions": [{
                 "region_ref": "r1", "action": "scroll",
                 "direction": "down", "completed": False,
             }],
-            "function_info": [{
-                "region_ref": "r1",
-                "memory": "错误落点改变了输入值，不应持久化。",
-            }],
-            "parameter_info": None,
-            "reason": "列表没有位移，但当前画面内容已改变。",
+            "function_info": [], "parameter_info": None,
+            "reason": "列表没有位移，但当前画面内容已异步更新。",
         },
-        page_report=contaminated_report,
+        page_report=complete_report,
     )
-    finish = _turn(
-        screen=_known_screen(), page_report=complete_report, finish=True)
-    agent = _Agent([
-        (first, False), (mismatched, True), (finish, False),
-    ])
+    finish = _turn(screen=_known_screen(), finish=True)
     env = _Env(_png("white"), _png("black"))
     runtime = ExplorationRuntime(
-        env=env,
-        app_name="clocks",
-        platform="desktop",
+        env=env, app_name="clocks", platform="desktop",
         output_root=str(tmp_path),
-        agent=agent,
+        agent=_Agent([
+            (first, False), (execute, False), (observed, True), (finish, False),
+        ]),
         max_actions=2,
     )
 
@@ -6818,58 +6835,24 @@ def test_runtime_quarantines_changed_inventory_after_uncompleted_owner_scroll(
     assert result.status == "complete"
     assert result.actions_used == 1
     assert runtime.ledger.attempts["a1"].outcome == "uncertain"
-    assert not any(
-        region.name == "空搜索结果"
-        for region in runtime.ledger.regions.values())
-    assert not any(
-        "错误落点" in region.memory
-        for region in runtime.ledger.regions.values())
-    quarantined = [
-        item for item in runtime.ledger.events
-        if item["kind"] == "scroll_visual_mismatch_quarantined"
-    ]
-    assert len(quarantined) == 1
-    assert quarantined[0]["payload"]["inventory_quarantined"] is True
-    assert "隔离" in agent.contexts[2]["状态栏"]
-
-
-def test_runtime_accepts_visible_unbound_scroll_with_empty_owner_report(
-        tmp_path):
-    complete_report = _report(include_start=False)
-    incomplete_report = {**complete_report, "survey_complete": False}
-    scroll = {
-        "kind": "scroll", "purpose": "survey", "target": "页面内容",
-        "point_1000": [500, 600], "text": "", "direction": "down",
-        "amount": 500, "operation_ref": "",
-    }
-    first = _turn(
-        screen=_new_screen(), page_report=incomplete_report, action=scroll)
-    moved = _turn(
-        screen=_known_screen(),
-        previous={
-            "attempt_ref": "a1", "element_actions": [],
-            "region_actions": [], "function_info": [],
-            "parameter_info": None, "reason": "页面内容已经向下移动。",
-        },
-        page_report=complete_report,
-    )
-    finish = _turn(screen=_known_screen(), finish=True)
-    runtime = ExplorationRuntime(
-        env=_Env(_png("white"), _png("black")),
-        app_name="clocks",
-        platform="desktop",
-        output_root=str(tmp_path),
-        agent=_Agent([(first, False), (moved, True), (finish, False)]),
-        max_actions=2,
-    )
-
-    result = runtime.run(runtime.env._get_obs())
-
-    assert result.status == "complete"
-    assert runtime.ledger.attempts["a1"].outcome == "success"
+    assert "异步更新" in runtime.ledger.regions["r1"].memory
     assert not any(
         item["kind"] == "scroll_visual_mismatch_quarantined"
         for item in runtime.ledger.events)
+
+
+def test_runtime_rejects_scroll_without_region_owner_before_dispatch():
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.platform = "desktop"
+    runtime.ledger = _seed_ledger()
+    task = Task("t-survey", "survey_page", "active", "s1")
+    action = ActionRequest(
+        kind="scroll", purpose="survey", target="页面内容",
+        point_1000=[500, 600], text="", direction="down", amount=500,
+        operation_ref="", owner_ref="",
+    )
+
+    assert "不允许空 owner 滚动" in runtime._validate_action(task, action)
 
 
 def test_runtime_quarantines_delivery_error_landing_before_state_binding(
@@ -6973,10 +6956,11 @@ def test_runtime_quarantines_delivery_error_landing_before_state_binding(
 
 
 def test_runtime_rejects_fourth_no_effect_survey_in_same_direction(tmp_path):
-    empty_report = _report(include_start=False)
-    incomplete = {**empty_report, "survey_complete": False}
+    incomplete = _survey_scroll_report()
+    complete_report = _survey_scroll_report(complete=True, known=True)
     scroll_up = {
-        "kind": "scroll", "purpose": "survey", "target": "页面内容区",
+        "kind": "scroll", "purpose": "", "owner_ref": "r1",
+        "target": "页面内容区",
         "point_1000": [500, 700], "text": "", "direction": "up",
         "amount": 300, "operation_ref": "",
     }
@@ -6986,22 +6970,19 @@ def test_runtime_rejects_fourth_no_effect_survey_in_same_direction(tmp_path):
         "visible_result": "页面没有滚动。",
         "reason": "需要改变调查参数。",
     }
-    first = _turn(
-        screen=_new_screen(), page_report=incomplete, action=scroll_up)
+    first = _turn(screen=_new_screen(), page_report=incomplete)
+    execute = _turn(screen=_known_screen(), action=scroll_up)
     second = _turn(
         screen=_known_screen(), previous=no_effect("a1"),
-        page_report=incomplete,
         action={**scroll_up, "point_1000": [500, 650]})
     third = _turn(
         screen=_known_screen(), previous=no_effect("a2"),
-        page_report=incomplete,
         action={**scroll_up, "point_1000": [500, 800]})
     rejected = _turn(
         screen=_known_screen(), previous=no_effect("a3"),
-        page_report=incomplete,
         action={**scroll_up, "point_1000": [500, 850]})
     corrected = _turn(
-        screen=_known_screen(), page_report=incomplete,
+        screen=_known_screen(),
         action={**scroll_up, "direction": "down"})
     complete = _turn(
         screen=_known_screen(),
@@ -7011,12 +6992,12 @@ def test_runtime_rejects_fourth_no_effect_survey_in_same_direction(tmp_path):
             "visible_result": "已显示视口下方的同质内容。",
             "reason": "已有足够证据完成清点。",
         },
-        page_report=empty_report,
+        page_report=complete_report,
     )
-    finish = _turn(
-        screen=_known_screen(), page_report=empty_report, finish=True)
+    finish = _turn(screen=_known_screen(), finish=True)
     agent = _Agent([
-        (first, False), (second, True), (third, True), (rejected, True),
+        (first, False), (execute, False), (second, True),
+        (third, True), (rejected, True),
         (corrected, False), (complete, True), (finish, False),
     ])
     env = _Env(_png("white"), _png("white"))
@@ -7037,7 +7018,7 @@ def test_runtime_rejects_fourth_no_effect_survey_in_same_direction(tmp_path):
     assert [
         action["parameters"]["dy"] for action in env.actions
     ] == [2, 2, 2, -2]
-    assert "查看视口下方用 down" in agent.contexts[4]["状态栏"]
+    assert "查看视口下方用 down" in agent.contexts[5]["状态栏"]
     rejected_events = [
         item for item in runtime.ledger.events
         if item["kind"] == "action_rejected"
@@ -7046,33 +7027,68 @@ def test_runtime_rejects_fourth_no_effect_survey_in_same_direction(tmp_path):
     assert rejected_events[0]["payload"]["task_id"] == "t1"
 
 
-def test_runtime_rejects_incomplete_report_without_observation_action(tmp_path):
-    empty_report = _report(include_start=False)
-    incomplete = {**empty_report, "survey_complete": False}
-    scroll = {
-        "kind": "scroll", "purpose": "survey", "target": "页面内容区",
-        "point_1000": [500, 700], "text": "", "direction": "up",
-        "amount": 300, "operation_ref": "",
+def test_runtime_registers_region_before_region_owned_survey_scroll(tmp_path):
+    region = {
+        "region_ref": "",
+        "name": "可滚动内容",
+        "summary": "包含被截断的连续内容",
+        "memory": "当前只看到顶部，需要向下调查。",
+        "elements": [],
+        "region_operations": [{
+            "operation_ref": "",
+            "action": "scroll",
+            "target": "查看下方内容",
+            "direction": "down",
+            "handling": "record",
+            "reason": "截图显示下方还有连续内容。",
+            "parameter_status": "none",
+            "parameter_summary": "无参数",
+        }],
+    }
+    incomplete = {
+        "regions": [region],
+        "survey_complete": False,
+        "coverage_note": "先登记 Region，再执行调查滚动。",
+    }
+    complete = {
+        "regions": [{
+            **region,
+            "region_ref": "r1",
+            "region_operations": [{
+                **region["region_operations"][0],
+                "operation_ref": "co1",
+            }],
+        }],
+        "survey_complete": True,
+        "coverage_note": "已看到下方代表内容。",
     }
     first = _turn(screen=_new_screen(), page_report=incomplete)
     second = _turn(
-        screen=_known_screen(), page_report=incomplete, action=scroll)
+        screen=_known_screen(),
+        action={
+            "kind": "scroll", "purpose": "", "owner_ref": "r1",
+            "target": "查看下方内容", "point_1000": [500, 700],
+            "text": "", "direction": "down", "amount": 300,
+            "operation_ref": "",
+        },
+    )
     third = _turn(
         screen=_known_screen(),
         previous={
             "attempt_ref": "a1",
-            "outcome": "success", "task_result": "retry",
-            "visible_result": "页面向下滚动，后续只出现同质内容。",
-            "reason": "已有足够证据完成清点。",
+            "element_actions": [],
+            "region_actions": [{
+                "region_ref": "r1", "action": "scroll",
+                "direction": "down", "completed": True,
+            }],
+            "function_info": [], "parameter_info": None,
+            "reason": "内容已向上移动，并显示下方代表内容。",
         },
-        page_report=empty_report,
+        page_report=complete,
+        finish=True,
     )
-    fourth = _turn(
-        screen=_known_screen(), page_report=empty_report, finish=True)
-    agent = _Agent([
-        (first, False), (second, False), (third, True), (fourth, False),
-    ])
-    env = _Env(_png("white"), _png("white"))
+    agent = _Agent([(first, False), (second, False), (third, True)])
+    env = _Env(_png("white"), _png("black"))
     runtime = ExplorationRuntime(
         env=env,
         app_name="clocks",
@@ -7088,12 +7104,11 @@ def test_runtime_rejects_incomplete_report_without_observation_action(tmp_path):
     assert result.actions_used == 1
     assert len(env.actions) == 1
     assert runtime.ledger.states["s1"].survey_complete is True
-    assert "本轮必须同时执行一个 owner_ref 为空的调查或恢复" in (
-        agent.contexts[1]["状态栏"])
-    assert [
-        item for item in runtime.ledger.events
-        if item["kind"] == "incomplete_survey_without_observation_rejected"
-    ]
+    attempt = runtime.ledger.attempts["a1"]
+    assert attempt.action["owner_ref"] == "r1"
+    assert attempt.action["operation_ref"] == "o1"
+    assert attempt.purpose == "survey"
+    assert runtime.ledger.operations["o1"].status == "verified"
 
 
 def test_incomplete_report_correction_does_not_promise_operation_dispatch(tmp_path):

@@ -1,6 +1,6 @@
 # 模块化探索内核索引
 
-最后更新：2026-09-02
+最后更新：2026-09-03
 
 状态：2026-08-29 已在 owner-centered 合同上增加 Operation 参数确认：Luna 只选当前
 Element/Region owner、回填 completed owner action、Region memory 与本轮参数信息；框架绑定本地
@@ -118,7 +118,8 @@ Add/Save后 binding消失时，恢复该精确 RegionVariant本身就是后续�
 - `defer`：当前禁用、遮挡或缺少具体前置。
 
 模型动作不再携带 purpose 或 Operation ID。非空 `owner_ref` 由框架在当前 Variant 中按 action/direction
-唯一解析；空 owner 表示调查、恢复、Back 或 Wait。参数实例不逐值建立 Operation，同质值只选一个代表。
+唯一解析；所有 scroll 都绑定当前 Region，空 owner 只用于非滚动恢复、Back 或 Wait。首次不完整清单可先 action=null 取得 ref。
+独立功能入口逐项登记，重复数据实例才选代表，参数选项只写参数信息。
 页面清单中的 Operation 另带 `operation_ref`：已知当前绑定复制稳定 `co`，真正新功能留空；已知 State
 遗漏的当前 Element 可用任务卡 `co` 建立新本地 binding，不复用其他 Variant 的旧 `el`。
 动作后新 Region 尚无正式编号，因此主 Agent 不提前猜 `region_ref`。页面清点分配编号后，现有 Region Reviewer

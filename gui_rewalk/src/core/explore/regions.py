@@ -49,37 +49,6 @@ def _operation_similarity(left: Any, right: Any) -> float:
     return similarity
 
 
-_GENERIC_OPERATION_TARGETS = {
-    "add", "add button", "apply", "create", "delete", "done", "more",
-    "more options", "ok", "save", "添加", "添加按钮", "应用", "创建",
-    "删除", "完成", "更多", "更多选项", "确定", "保存",
-}
-
-_GENERIC_COMMAND_MARKERS = (
-    "add", "apply", "create", "delete", "done", "more", "ok", "save",
-    "新增", "添加", "应用", "创建", "删除", "完成", "更多", "确定", "保存",
-)
-
-_GENERIC_TARGET_TOKENS = {
-    "add", "apply", "button", "control", "create", "delete", "done",
-    "entry", "icon", "more", "new", "ok", "options", "top", "save",
-    "上", "入", "创", "删", "加", "口", "图", "增", "多", "完", "定",
-    "应", "建", "成", "按", "新", "更", "标", "添", "用", "确", "保",
-    "存", "钮", "部", "除", "顶",
-}
-
-
-def is_generic_operation_target(value: str) -> bool:
-    key = _key(value)
-    if key in _GENERIC_OPERATION_TARGETS or key in {"+", "＋"}:
-        return True
-    if not any(marker in key for marker in _GENERIC_COMMAND_MARKERS):
-        return False
-    tokens = _text_tokens(key)
-    return bool(tokens) and not any(
-        token not in _GENERIC_TARGET_TOKENS for token in tokens)
-
-
 def _operation_signature(item: Any) -> Tuple[str, str, str, str]:
     return (
         _key(_value(item, "action")),
@@ -95,11 +64,9 @@ def _has_exact_operation_overlap(
 ) -> bool:
     left = {
         _operation_signature(item) for item in left_operations
-        if not is_generic_operation_target(_operation_signature(item)[3])
     }
     right = {
         _operation_signature(item) for item in right_operations
-        if not is_generic_operation_target(_operation_signature(item)[3])
     }
     return bool(left & right)
 
@@ -611,7 +578,12 @@ def merge_region_identity(
                 known.occurrence_ids.append(occurrence_id)
         staged.regions.pop(current_region_id, None)
     merged_region_ids = set(current_region_ids)
+    for attempt in staged.attempts.values():
+        if attempt.action.get("owner_ref") in merged_region_ids:
+            attempt.action["owner_ref"] = known_region_id
     for transition in staged.transitions:
+        if transition.action.get("owner_ref") in merged_region_ids:
+            transition.action["owner_ref"] = known_region_id
         for field_name in ("revealed_region_ids", "hidden_region_ids"):
             rewritten: List[str] = []
             for region_id in getattr(transition, field_name):
@@ -622,6 +594,11 @@ def merge_region_identity(
                 if resolved not in rewritten:
                     rewritten.append(resolved)
             setattr(transition, field_name, rewritten)
+    for item in staged.history:
+        parameters = item.get("parameters")
+        if (isinstance(parameters, dict)
+                and parameters.get("owner_ref") in merged_region_ids):
+            parameters["owner_ref"] = known_region_id
     _coalesce_region_variants_by_state(
         staged,
         region_id=known_region_id,
@@ -696,7 +673,6 @@ def merge_operation_identity(
 
 
 __all__ = [
-    "is_generic_operation_target",
     "merge_operation_identity",
     "merge_region_identity",
     "neighboring_region_candidates",

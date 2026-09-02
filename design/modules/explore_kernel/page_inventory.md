@@ -24,20 +24,20 @@ Region。toast、tooltip、一次性提示和装饰不登记。Region 名称描�
 共同出现/消失、服务于该对象并可独立完成用户任务的完整编辑或详情上下文，即使它内联显示在列表成员内部，也必须
 登记为独立结果 Region。触发展开的 Element 继续属于来源列表 Region，两者通过真实 ActionAttempt/Transition 和
 Region Reviewer 的 `trigger_or_result` 因果关系连接，不能把新结果 Region 的内部 Operation 挂回来源列表。
-若屏幕底边仍截断应用内容，必须保持 `survey_complete=false` 并用空 `owner_ref` 调查滚动；继续滚动只再出现同质结构和操作时，
-可停止而不必到达数据末尾。
-`survey_complete=false` 表示当前证据仍不够，因此同一轮必须带一个空 `owner_ref` 的调查或恢复动作；只重复提交
-相同不完整清单会被 runtime 拒绝。若模型已根据一次滚动确认后续只有同质内容，应提交 `survey_complete=true` 和
-`action=null`，而不是继续用 false 等待框架替它决定。
+若屏幕底边仍截断应用内容，保持 `survey_complete=false`。首份不完整清单允许 `action=null`，先由框架分配 Region/Operation ref；
+之后用当前可见 Region 的 `region_ref` 作为 owner 调查滚动。只有重复数据实例的后续结构和操作同质时，才可代表停止；
+不同功能入口必须继续逐项登记，不能因列表样式相同而省略。
+已有清单后，重复提交相同不完整清单且没有调查或恢复动作会被拒绝。确认覆盖充分时提交 `survey_complete=true` 和
+`action=null`，不等待框架替 Luna判断。
 滚动 `direction` 描述希望查看的内容方向：`down` 查看视口下方内容，`up` 查看上方内容，与触摸手势方向相反。
-同一调查连续三次向同一方向滚动都没有可见效果时，runtime 拒绝第 4 次同方向动作，并要求换方向、换区域或完成清点；
+同一调查在同一 Region 连续三次向同一方向滚动都没有可见效果时，runtime 拒绝第 4 次同方向动作，并要求换方向、换区域或完成清点；
 改变坐标但保持同一无效方向不算新调查策略。
 单次滚动的结算与继续调查理由分开：before/after 没有内容位移、新内容或滚动条变化时，本次 Attempt
 必须为 `no_effect`，不能因为仍有截断而记 success；截断或延伸证据仍可支持换可靠落点或幅度做 bounded retry。
 提交完整清单的同一轮不执行功能操作；框架写账并在下一轮派发精确 Operation。
 若主 Agent 仍夹带非空 `owner_ref` 的功能动作，清单保留，动作被拒绝并收到具体纠正。
 纠正会按已保存清单的真实状态区分：已清点完整时等待下一轮精确 Operation；仍为
-`survey_complete=false` 时框架不会派发功能操作，只能继续空 owner 的调查/恢复，或在确认完整后提交
+`survey_complete=false` 时框架不会派发功能操作，只能继续已登记 Region owner 的调查滚动或非滚动恢复，或在确认完整后提交
 `survey_complete=true` 且 `action=null`。这样不会把“先完成清单”误解成下一轮已经可以执行功能。
 清点完成只指当前可见区块和操作已经列全，不要求先点击清单中的 `explore` 操作；若模型已经列全清单却把
 “下一步想点击某项”当成缺失证据，动态纠正会明确要求先关闭清点，再由下一轮 Operation 任务执行。
@@ -69,14 +69,14 @@ Element 时，Element ref 留空而 Operation 复制任务卡 `co`，runtime 校
 scope/action/direction 一致后建立本地 binding。真正新功能和新 Page/State 首帧的 operation ref 留空。
 `elements[].operations` 保存必须从具体 Element 发起的 `click/input_text/hover/long_press/double_click/right_click`；
 `region_operations` 保存直接作用于 Region 整体、没有唯一离散控件落点的 `scroll`，并强制携带 `up/down/left/right`。
-普通纵向列表的 `up/down` scroll 以 `recorded` 能力写账，清点所需的真实滚动以空
-`owner_ref` 执行，不在清点完成后再建立一条相同的 Operation 任务。横向翻卡/分页若会改变可见功能结构，仍可作为
+普通纵向列表的 `up/down` scroll 先以 `recorded` 能力写账；实际调查滚动绑定当前 Region 和方向，
+Luna用 `region_actions` 报告真实完成后可验证该 RegionOperation，不在清点完成后重复派发。横向翻卡/分页若会改变可见功能结构，仍可作为
 `explore` RegionOperation 单独调度；`defer` 的当前阻挡语义也保留。
 若模型在普通纵向 Region scroll 上写出 `handling=survey`，解析器将其归一为 `record`；该归一只兼容
 旧保存输入，不表示当前模型动作还输出 purpose。left/right 和其他非法 handling 仍拒绝。
 登记或真实执行 survey scroll 都必须由最新截图中的内容截断、滚动条、连续内容延伸或部分相邻内容支持；完整静态视图
-不登记猜测性的隐藏 scroll，并在首帧完成清点。`survey_complete=true` 的报告同轮不带动作；未完成报告只允许带
-空 owner 的调查/恢复动作。
+不登记猜测性的隐藏 scroll，并在首帧完成清点。`survey_complete=true` 的报告同轮不带动作；首次不完整报告先分配 ref，
+后续未完成报告可带已登记 Region owner 的调查滚动或非滚动恢复动作。
 适配器对完整清点报告上残留的同轮动作做安全归零，原始模型输出仍保存在调试记录中；清单事实继续正常入账，动作不执行。
 ElementOperation 不复制到 `region_operations`；Region 的整体能力由框架聚合其子 ElementOperation 和 RegionOperation。跨 Page/State 的共享 Region 只有经过区块身份调用明确配对后，
 才让两个本地 Operation 指向同一个 Region 级 `CanonicalOperation`；不会因为另一页面存在同名控件就自动共享身份或结果。
@@ -96,12 +96,12 @@ Operation；重复登记会被框架拒绝并要求把值域写入 memory。
 同一状态中多个独立控件若已有可见证据证明通往同一功能表面，全部保留，但只选一个代表 `explore`，其余
 `record` 并注明代表；证据不足时不猜测等价。
 
-Operation 的 target 必须保留区分命令身份所需的最小功能对象。`Add / Create / Done / Save / Delete / Apply / More / OK`
-等通用控件名不能单独作为 target；业务动作应写成“创建对象甲”“保存记录乙”等“动作 + 作用对象”，不能只写成
-“确认”或“提交”。这让后续 Region Reviewer 即使复用外层组件，也能保持不同对象的业务 Operation 分离。
+Operation 的 target 保留区分命令身份所需的最小功能对象。所有图标和文字控件都结合整屏上下文判断；
+操作名称、相同位置或图标不决定共享。只有截图 Reviewer 确认功能对象、当前职责和直接效果一致，才共享 canonical 身份。
 
-列表、网格或分组中的重复内容按一种代表操作记录，即使各项的标题、时间、联系人或内容值不同。例如相册不逐张登记照片，
-邮件不逐封登记邮件，声音列表不逐个改变值。代表 target 应写稳定角色而不是本轮样本值，其余同质项不逐个登记为 `defer`。
+列表、网格或分组先区分独立功能入口、重复数据实例和参数选项。独立功能入口必须逐项登记，不能概括成“其他”；
+同一操作模式下的重复数据实例才使用代表 Element；参数选项只写参数信息，不逐项创建 Operation。
+代表 target 写稳定角色而不是本轮样本值，其余同质数据项不逐个登记为 `defer`。
 只在部分项出现且效果不同的操作仍单独登记；不同动作也仍分开，例如同一对象的点击和长按。
 同一可见控件在状态推进后承担不同下一步时，不属于重复内容。例如分步选择器的同一网格
 先选开始值、再选结束值，两个 State 应分别使用带当前角色的 target。这两条本地 Operation 和 canonical 身份都保持独立，

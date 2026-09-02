@@ -16,7 +16,6 @@ from .agent import (
 )
 from .api_config import ExploreAPIConfig
 from .anchors import (
-    STRONG_VISIBLE_CHANGE_RATIO,
     capture_click_anchor,
     compare_action_effects,
     relocate_click_anchor,
@@ -44,7 +43,6 @@ from .models import (
     Transition,
 )
 from .regions import (
-    is_generic_operation_target,
     merge_operation_identity,
     merge_region_identity,
     region_card_similarity,
@@ -85,7 +83,7 @@ MAX_EXTERNAL_RECOVERY_ATTEMPTS = 3
 MAX_NO_EFFECT_RECOVERY_ATTEMPTS = 2
 MAX_NO_EFFECT_OPERATION_ATTEMPTS = 2
 MAX_PENDING_REPORT_CORRECTIONS = 2
-UNCHANGED_CLICK_RATIO = 0.0001
+UNCHANGED_FRAME_RATIO = 0.0001
 DETOUR_POINT_REPEAT_RADIUS_1000 = 25.0
 MATERIAL_REGION_MATCH_THRESHOLD = 0.72
 
@@ -289,16 +287,17 @@ class ExplorationRuntime:
                 "RegionOperation，不执行功能。首帧登记全部可见结构；滚动后只"
                 "补报新发现或变化内容，已登记但离屏的内容无需复制。"
                 "普通纵向 Region scroll 用 handling=record 登记能力，"
-                "handling=survey 不是合法值；调查动作"
-                "本身用 purpose=survey、空 operation_ref，不能留下重复 Operation 任务。"
+                "handling=survey 不是合法值；实际滚动必须使用已登记"
+                "Region 的 owner_ref，框架绑定对应方向的 RegionOperation。"
                 "只有最新截图有内容截断、滚动条、连续内容延伸或部分相邻内容"
                 "时才执行 survey scroll；完整静态视图直接 survey_complete=true，"
                 "不能用动作试探隐藏交互。"
-                "survey_complete=true 时 action 必须为 null；若仍为 false，"
-                "只能同时执行有截图证据的 survey/recover。"
+                "survey_complete=true 时 action 必须为 null；首份不完整清单"
+                "可先 action=null 取得 ref，后续仍为 false 时必须执行"
+                "有截图证据的 Region 滚动或非滚动恢复。"
                 "若这是动作后出现的菜单、弹层、面板、展开区或选择模式，"
                 "它是当前待清点结构；先完整登记，不能沿用旧 State 或先关闭。"
-                "survey/recover 动作的 operation_ref 留空。"
+                "不需要输出内部 purpose 或 Operation 编号。"
             )
         if task.kind == "explore_operation":
             source_operation = self.ledger.operations.get(task.operation_id)
@@ -810,95 +809,6 @@ class ExplorationRuntime:
                 operation_refs=[task.operation_id for task in satisfied_tasks],
                 reason=report.reason,
             )
-        self._settle_same_page_exact_element_operations(
-            report,
-            attempt=attempt,
-        )
-
-    def _settle_same_page_exact_element_operations(
-        self,
-        report: Any,
-        *,
-        attempt: ActionAttempt,
-    ) -> None:
-        primary_ref = str(attempt.action.get("operation_ref") or "")
-        primary = self.ledger.operations.get(primary_ref)
-        primary_element = self.ledger.elements.get(
-            primary.element_id if primary is not None else "")
-        if (report.outcome != "success"
-                or attempt.purpose != "execute"
-                or primary is None
-                or primary.status != "verified"
-                or primary.scope != "element"
-                or primary_element is None
-                or primary.parameter_status == "unknown"
-                or is_generic_operation_target(primary.target)):
-            return
-
-        def page_ids(operation: Operation) -> set[str]:
-            result = set()
-            for occurrence_id in operation.source_occurrence_ids:
-                occurrence = self.ledger.occurrences.get(occurrence_id)
-                state = self.ledger.states.get(
-                    occurrence.state_id if occurrence is not None else "")
-                if state is not None:
-                    result.add(state.page_id)
-            return result
-
-        primary_pages = page_ids(primary)
-        primary_signature = tuple(self._operation_match_key(value) for value in (
-            primary.action,
-            primary.scope,
-            primary.direction,
-            primary.target,
-            primary_element.name,
-        ))
-        if not primary_pages:
-            return
-        satisfied_tasks = []
-        for task in self.ledger.tasks.values():
-            if (task.kind != "explore_operation"
-                    or task.operation_id == primary.operation_id
-                    or task.status not in {"pending", "active", "deferred"}):
-                continue
-            operation = self.ledger.operations.get(task.operation_id)
-            element = self.ledger.elements.get(
-                operation.element_id if operation is not None else "")
-            if (operation is None
-                    or operation.operation_id == primary.operation_id
-                    or operation.status not in {"pending", "active", "deferred"}
-                    or operation.scope != "element"
-                    or element is None
-                    or operation.parameter_status != primary.parameter_status
-                    or not (page_ids(operation) & primary_pages)):
-                continue
-            signature = tuple(self._operation_match_key(value) for value in (
-                operation.action,
-                operation.scope,
-                operation.direction,
-                operation.target,
-                element.name,
-            ))
-            if signature != primary_signature:
-                continue
-            operation.status = "recorded"
-            operation.reason = (
-                "同一 Page 的同名 Element 已有完全相同 Operation 的真实完成证据。")
-            task.status = "done"
-            task.reason = operation.reason
-            if self.ledger.current_task_id == task.task_id:
-                self.ledger.current_task_id = ""
-            satisfied_tasks.append(task)
-        if not satisfied_tasks:
-            return
-        self.ledger.event(
-            "same_page_exact_element_operation_satisfied",
-            attempt_ref=attempt.attempt_id,
-            verified_operation_ref=primary.operation_id,
-            task_refs=[task.task_id for task in satisfied_tasks],
-            operation_refs=[task.operation_id for task in satisfied_tasks],
-            reason=report.reason,
-        )
 
     def _settle_pending(
         self,
@@ -971,12 +881,12 @@ class ExplorationRuntime:
         zero_movement_scroll = bool(
             str(attempt.action.get("kind") or "") == "scroll"
             and change_ratio is not None
-            and change_ratio < 0.002
+            and change_ratio <= UNCHANGED_FRAME_RATIO
         )
         unchanged_click = bool(
             str(attempt.action.get("kind") or "") == "click"
             and change_ratio is not None
-            and change_ratio <= UNCHANGED_CLICK_RATIO
+            and change_ratio <= UNCHANGED_FRAME_RATIO
         )
         if delivery_error:
             report = replace(
@@ -2559,8 +2469,17 @@ class ExplorationRuntime:
                 action=action.kind,
                 direction=action.direction,
             )
+            purpose = "execute"
+            operation = self.ledger.operations.get(operation_ref)
+            if (task is not None
+                    and task.kind == "survey_page"
+                    and task.state_id == self.ledger.current_state_id
+                    and operation is not None
+                    and operation.scope == "region"
+                    and operation.action == "scroll"):
+                purpose = "survey"
             return replace(
-                action, purpose="execute", operation_ref=operation_ref)
+                action, purpose=purpose, operation_ref=operation_ref)
         if task is not None and task.kind == "survey_page":
             purpose = (
                 "survey" if self.ledger.current_state_id == task.state_id
@@ -2616,6 +2535,12 @@ class ExplorationRuntime:
                     )
         if task is None:
             return "当前没有可运行任务，不能执行新动作"
+        if (action.kind == "scroll"
+                and (not action.owner_ref or not action.operation_ref)):
+            return (
+                "scroll 必须绑定当前可见 Region 的 region_ref 和"
+                "对应方向 RegionOperation；不允许空 owner 滚动。"
+            )
         if task.kind == "explore_operation":
             requested = action_dict(action)
             repeated = 0
@@ -2640,6 +2565,7 @@ class ExplorationRuntime:
                         continue
                     if (attempt.outcome != "no_effect"
                             or attempt.action.get("kind") != "scroll"
+                            or attempt.action.get("owner_ref") != action.owner_ref
                             or attempt.action.get("direction")
                             != action.direction):
                         break
@@ -2675,13 +2601,14 @@ class ExplorationRuntime:
                     "页面清点任务不能执行功能或导航操作。若当前页面已经清点完整，"
                     "请提交 page_report.survey_complete=true 且 action=null；框架保存"
                     "清单后会在下一轮派发已登记操作。若仍未完整，只能执行 "
-                    "owner_ref 为空的调查或恢复动作。"
+                    "已登记 Region owner 的调查滚动或非滚动恢复。"
                 )
-            if action.operation_ref:
+            if (action.operation_ref
+                    and not (action.kind == "scroll"
+                             and action.owner_ref in self.ledger.regions)):
                 return (
-                    f"页面清点任务 {task.task_id} 不绑定 Operation；"
-                    f"purpose={action.purpose} 的 operation_ref 必须留空，"
-                    f"不能使用 {action.operation_ref}。"
+                    f"页面清点任务 {task.task_id} 只能绑定调查滚动的 "
+                    f"RegionOperation，不能使用 {action.operation_ref} 执行功能。"
                 )
         if task.kind == "explore_operation":
             if action.owner_ref and action.purpose == "execute":
@@ -3059,85 +2986,6 @@ class ExplorationRuntime:
                 observation = self.env._get_obs() or observation
                 continue
 
-            if (self.pending_attempt_id
-                    and turn.previous_action is not None
-                    and not turn.previous_action.outcome
-                    and str(self.ledger.attempts[
-                        self.pending_attempt_id].action.get("kind") or "")
-                    == "scroll"):
-                reported_owner_actions = (
-                    tuple(turn.previous_action.element_actions)
-                    + tuple(turn.previous_action.region_actions)
-                )
-                completed_owner = any(
-                    item.completed for item in reported_owner_actions)
-                explicitly_incomplete_owner = any(
-                    not item.completed for item in reported_owner_actions)
-                change_ratio = visible_change_ratio(
-                    self.pending_before, screenshot)
-                if (not completed_owner
-                        and explicitly_incomplete_owner
-                        and change_ratio is not None
-                        and change_ratio >= 0.002):
-                    attempt_id = self.pending_attempt_id
-                    safe_report = replace(
-                        turn.previous_action,
-                        function_info=(),
-                        parameter_info=None,
-                    )
-                    safe_turn = replace(
-                        turn,
-                        previous_action=safe_report,
-                        page_report=None,
-                        action=None,
-                        current_task_result="",
-                        finish=False,
-                    )
-                    self._settle_pending(
-                        safe_turn,
-                        screenshot=screenshot,
-                        frame_ref=frame_ref,
-                    )
-                    self.ledger.event(
-                        "scroll_visual_mismatch_quarantined",
-                        attempt_id=attempt_id,
-                        changed_pixel_ratio=round(change_ratio, 7),
-                        inventory_quarantined=True,
-                        function_info_quarantined=True,
-                    )
-                    self.correction = (
-                        "滚动被报告为 completed=false，但前后截图仍有可见变化。"
-                        "框架已把本次结算为 uncertain，并隔离本轮 function_info "
-                        "和 page_report，未将最新画面合并到来源 State。请先根据 "
-                        "fresh screenshot 恢复：若键盘或输入法接收了手势，先用 "
-                        "back 隐藏键盘并恢复原参数；恢复前不得把当前画面复用为"
-                        "旧 State 或登记新 inventory。"
-                    )
-                    self.artifacts.checkpoint(self.ledger)
-                    observation = self.env._get_obs() or observation
-                    continue
-
-            if (self.pending_attempt_id
-                    and turn.previous_action is not None
-                    and turn.previous_action.outcome == "no_effect"):
-                change_ratio = visible_change_ratio(
-                    self.pending_before, screenshot)
-                if (change_ratio is not None
-                        and change_ratio >= STRONG_VISIBLE_CHANGE_RATIO):
-                    self.correction = (
-                        "待结算动作的前后截图存在大面积可见变化，不能填写 "
-                        "no_effect。请重新比较图1和图2，并按真实变化填写 "
-                        "success、failed 或 uncertain；不要根据预期猜测。"
-                    )
-                    self.ledger.event(
-                        "no_effect_visual_change_rejected",
-                        attempt_id=self.pending_attempt_id,
-                        changed_pixel_ratio=round(change_ratio, 4),
-                        threshold=STRONG_VISIBLE_CHANGE_RATIO,
-                    )
-                    self.artifacts.checkpoint(self.ledger)
-                    continue
-
             location = bind_screen(
                 self.ledger,
                 turn.screen,
@@ -3334,13 +3182,24 @@ class ExplorationRuntime:
                 self.artifacts.checkpoint(self.ledger)
                 continue
 
+            first_inventory_report = bool(
+                page_report is not None
+                and not any(
+                    event["kind"] == "page_inventory_recorded"
+                    and event["payload"].get("state_id")
+                    == self.ledger.current_state_id
+                    for event in self.ledger.events
+                )
+            )
             if (page_report is not None
                     and not page_report.survey_complete
-                    and turn.action is None):
+                    and turn.action is None
+                    and not first_inventory_report):
                 self.correction = (
                     "page_report.survey_complete=false 表示当前截图仍不足以完成"
-                    "清点；本轮必须同时执行一个 owner_ref 为空的调查或恢复"
-                    "动作，不能只重复提交相同的不完整清单。若后续只会出现"
+                    "清点；Region ref 已分配，本轮必须执行一个已登记"
+                    "Region owner 的调查滚动，或一个非滚动恢复动作，"
+                    "不能只重复提交相同的不完整清单。若后续只会出现"
                     "同质内容，说明已足以完成清点，应改为提交 "
                     "survey_complete=true 且 action=null。"
                 )
@@ -3405,7 +3264,15 @@ class ExplorationRuntime:
                                 self.ledger.current_state_id)
                         ],
                     )
+                region_survey_scroll = bool(
+                    turn.action is not None
+                    and turn.action.kind == "scroll"
+                    and turn.action.owner_ref in self.ledger.regions
+                    and not confirmed_state.survey_complete
+                    and not first_inventory_report
+                )
                 if (turn.action is not None
+                        and not region_survey_scroll
                         and (turn.action.owner_ref
                              or turn.action.purpose == "execute")):
                     if confirmed_state.survey_complete:
@@ -3417,7 +3284,7 @@ class ExplorationRuntime:
                         self.correction = (
                             "本轮 page_report 仍标记 survey_complete=false，"
                             "页面调查尚未完成，框架不会派发功能操作。请继续使用 "
-                            "空 owner_ref 的调查或恢复动作取得缺失证据；确认清单"
+                            "已登记 Region owner 滚动或非滚动恢复取得缺失证据；确认清单"
                             "完整时提交 "
                             "survey_complete=true 且 action=null。清点完成只表示可见"
                             "区块和操作已经列全，不要求先点击已列操作；若你只是想"
@@ -3433,9 +3300,14 @@ class ExplorationRuntime:
             current_survey = self.ledger.survey_task(self.ledger.current_state_id)
             survey_observation = bool(
                 turn.action is not None
-                and not turn.action.owner_ref
                 and (not turn.action.purpose
                      or turn.action.purpose in {"survey", "recover"})
+                and (
+                    (turn.action.kind == "scroll"
+                     and bool(turn.action.owner_ref))
+                    or (turn.action.kind != "scroll"
+                        and not turn.action.owner_ref)
+                )
             )
             if (current_survey is not None
                     and current_survey.status in {"pending", "active"}

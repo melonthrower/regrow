@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-09-02
+最后更新：2026-09-03
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -69,14 +69,15 @@ Codex CLI 结构化多模态调用器，可用 `--explore-model gpt-5.6-luna` �
 代表值都隐藏的安全入口由 Luna
 显式使用 `handling=explore + unknown` 执行一次，`record + unknown` 不扩大动作授权但形成
 `parameter_unknown` completion gap。ElementOperation 属于具体 Element，RegionOperation 属于 Region 整体并保存滚动方向；
-普通纵向列表的 up/down RegionOperation 由页面 survey 动作覆盖并记为 `recorded` 能力，不在清点后重复调度；会改变功能结构的横向翻卡/分页仍可建立独立探索任务。
+普通纵向列表的 up/down RegionOperation 初始记为 `recorded`；真实调查滚动绑定 Region，由 Luna报告完成后验证该 Operation，不在清点后重复调度；会改变功能结构的横向翻卡/分页仍可建立独立探索任务。
 模型若把普通纵向 Region scroll 的 `handling` 误写为动作目的 `survey`，合同层窄归一为 `record`；横向 RegionOperation 与其他非法 handling 仍拒绝。
 主 Agent 的 `handling=explore` 只用于发现、启用或验证能够完成用户任务的应用功能表面及必要前置；新的视觉结构本身不再
 自动成为任务。菜单容器可打开一次清点入口，但帮助、快捷键文档、About/版本、许可证、Credits/致谢及其内部搜索、筛选、
 展开一律 `record`。设置、偏好、账户、权限、同步等会改变应用行为的配置表面仍属任务功能；同质数据筛选只有在解锁提交、
 开始、继续等新任务控件时才 `explore`。该边界复用现有 `explore/record/defer`，不增加页面或任务类型。
 survey scroll 必须有最新截图中的截断、滚动条、连续内容延伸或部分相邻内容证据；完整静态视图直接完成首帧清点，不用动作试探未知隐藏交互。
-清点报告标记 `survey_complete=true` 时同轮 `action=null`；未完成时只允许附带有截图证据且 `owner_ref` 为空的调查/恢复动作。
+清点报告标记 `survey_complete=true` 时同轮 `action=null`；首份不完整清单可先 action=null 取得 ref，后续调查滚动必须绑定当前 Region owner，
+非滚动恢复才使用空 owner。独立功能入口逐项登记，重复数据实例才选代表，参数选项只记录值域和代表值。
 同一 State 的 `survey_complete` 单调；完成后的增量报告即使误写 `false` 也只补事实，不会重新开启 survey 任务。
 主 Agent 若仍在完整清点报告上附带动作，适配器保留原始回复但在解析前确定性丢弃动作，不为这个互斥分支重调模型，也不执行猜测动作。
 Region 的整体能力聚合两者，不复制子操作。Region 级 `CanonicalOperation` 是主 Agent唯一看到的稳定命令身份；每个 Variant 仍在框架内部保留自己的本地 Element、Operation、任务、状态和结果绑定。常规额外视觉角色只批量判断跨页区块
@@ -100,9 +101,8 @@ State 下的一个 RegionVariant，并把其中已明确配到同一 CanonicalOp
 收束为一条。单个列表成员不能冒充完整列表，触发按钮和它打开的菜单/弹层也不能因动作结果文字而合并。
 主 Agent 和 Reviewer 现在都把 Region 理解为共享局部上下文和变化边界的功能组件，不用面积、边框或控件数量决定边界。
 单按钮主要功能表面可以是完整 Region；无独立边界的重复列表成员仍是列表 Region 的 Element。Region 名称描述跨 Variant 稳定的功能槽。Reviewer 在一次批量调用中同时报告组件关系和显露因果；
-来源 Operation 只改变同一 Region 内部 Element 集合时仍复用该 Region 并建立新 Variant，不能仅因存在
-`source_transition` 就把来源 Region 自身改判为独立结果表面；只有可与来源组件区分的菜单、对话框、面板、详情或
-编辑表面才使用 `trigger_or_result`。
+来源动作不直接决定 Region 边界。新内容与来源组件可以同时存在；新内容有独立交互上下文和可见性边界时单独登记，
+只有同一组件边界内的成员或状态变化才复用 Variant，不按位置、控件类型或动作名称决定。
 复用要求 `causal_relation=none`，触发器/结果表面必须分开并明确方向，runtime 原子校验后才落账，不再追加窄审计调用。
 当 Reviewer 明确判定进入当前 State 的真实 Operation 显露某个当前前景 Region 时，runtime 只在
 `attempt_ref + source/target State + operation_ref + source Region` 全部匹配同一真实 Transition 后，
@@ -203,18 +203,17 @@ ActionAttempt；模型不再输出 `purpose/operation_ref`。一次动作若顺�
 明显改变点位仍可真实重新定位。绕行动作继续进入当前 Focus 的最近动作与尝试预算。
 操作任务不在准确来源 State、且当前没有尚待执行的本地 binding 时，任务卡的 `element_ref` 为空，不再暴露
 其他 Variant 的旧 `el`。Luna可用增量 `page_report` 为当前可见的新 Element 引用焦点 `co`，或导航回来源 State。
-空 owner 的 survey/route/recover 没有 Operation binding；模型若误填 completed owner，runtime 直接丢弃而不重调
-Luna，并按前后图位移或落地 State 结算动作。该路径不验证任何 Element/Region Operation。
+新 scroll 必须绑定当前 Region 和对应方向的 RegionOperation；非滚动空 owner route/recover 及旧账本已有空 owner 动作
+仍可保守结算，误填 completed owner 会丢弃，但不能借此验证任何 Element/Region Operation。
 Region 边界区分普通展示变化与独立任务表面：列表成员只增加被动信息、同质字段或原有操作时保持列表 Region Variant；
 若代表项展开后显露一组共同出现/消失、服务于该对象并可独立完成用户任务的完整编辑或详情上下文，即使内联显示在
 列表内部，也登记为独立结果 Region，触发 Element 仍属于来源列表。Region Reviewer 输入会无条件附带进入当前 State
 的真实来源 Region、Operation 和 visible result，作为 `source_transition` 判断
 `separate / trigger_or_result`，不受常规两个候选 State 上限约束。2026-08-22 把展开条目与折叠列表共同重构为单一
 Alarm List Variant 的旧试跑只保留为历史证据，不再代表当前边界。
-Operation 身份使用完整截图中的“动作 + 作用对象 + 直接效果”。创建、提交、保存、删除或应用业务变更的通用按钮必须把
-对象类型或主要目的地计入 target 和 Reviewer 判断，不能把不同对象的 Add/Done/Save/Delete 抽象成同一个“确认”；
-只控制当前同层表面的 Cancel/Close/Back 在直接效果一致时可以共享。桌面 Clock 保存截图的三次正式 Qwen 重放均复用了
-New Alarm/New Timer 的 Dialog Header、只配对 Cancel、拒绝配对两个 Add；这只是截图合同验证，修改后 live run 另行记录。
+Operation 身份使用完整截图中的“动作 + 作用对象 + 直接效果”。所有图标和文字控件均按当前上下文判断，
+不按操作名称建立例外；候选检索不再过滤特定操作词，框架也不按同 Page、同名 Element 或相同文本自动关闭不同 canonical 任务。
+已有桌面 Clock 保存帧反例只作为历史截图合同验证，通用规则修改后的 live run 另行报告。
 每次有坐标的点击还会保存局部 `anchor.png`。当当前位置完整截图与上一轮 VLM 已确认帧字节完全相同、图中存在通往任务
 来源 State 的已验证有向路线、首跳来自成功点击且锚点的灰度和边缘匹配都唯一时，runtime 可直接重放该首跳，省去这一轮
 主 Agent 的入口定位；动作后的页面身份和可见结果仍由下一轮 VLM 用前后图确认。锚点不决定 Page/Region 身份，重复图标、
@@ -237,10 +236,9 @@ Element/Operation 在当前最新截图真实可见，不能把其他 Page/State
 Operation 保持 `unknown` 并按 no-effect/retry 结算，不能卡在同一 pending Attempt 上反复改报告。
 若模型仍在全部 `completed=false` 时误填参数，runtime 确定性丢弃该 `parameter_info` 并记录事件，
 不进入模型纠正循环。
-没有 completed owner 时只保存 no-effect/uncertain Attempt，不根据自然语言理由猜测 Task 完成。scroll
-前后无可见位移时，即使模型报告 completed owner 也由 runtime 覆盖为 `no_effect`，Operation 保持开放；
-仍有截断可支持换落点或幅度的 bounded retry。owner-centered scroll 若全部 completed=false 但截图仍变化，runtime
-在身份绑定前将其结算为 `uncertain` 并隔离 function info/page report，不能把异常 landing 合并到来源 State。
+没有 completed owner 时只保存 no-effect/uncertain Attempt，不根据自然语言理由猜测 Task 完成。scroll 由主 Agent比较前后图判断，
+框架仅在变化像素比例不超过 0.01% 时覆盖为 `no_effect`；其余变化不被自动视为成功，也不因 Luna报告 false 而隔离当前观察。
+仍有截断可支持换落点或幅度的 bounded retry。
 Android scroll 前还会读取系统 IME shown flag；软键盘可见时要求 Back 后 fresh-frame 重定位，避免滑动落入
 Gboard 被解释为输入。named-snapshot overlay 还会校验、安装并选择 pinned Appium Settings v7.1.3
 `UnicodeIME`；它是 Apache-2.0 的无输入视图 helper，APK hash 固定且只存在于 run-local overlay。Android
@@ -252,11 +250,10 @@ completion 为 `no_effect/retry`；避免只输入 ASCII 前缀却把 Operation 
 任何 `execute/route/survey/recover` 成功动作只要落到不同且已接受的目标 State，都保存关联该
 `attempt_ref` 的 Transition；内部 purpose 不再让 survey/recover 产生断链。来源与目标 State 都完成
 Region 清点后，Transition 同时保存规范 Region 集合的 `revealed_region_ids/hidden_region_ids`；
-Region 后续合并会同步改写两组引用。
+Region 后续合并会同步改写两组引用及 ActionAttempt/Transition/History 中的 Region owner_ref。
 pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 source Region refs；Luna 必须复制 ref，
 不能用控件名称、结果区名称或 after 新对象替代，function info 也只能更新卡中列出的 Region。
-同一 Page 中若两个 ElementOperation 的 Element 名、非通用 target、action/scope/direction 和已确认参数状态完全一致，
-任一 binding verified 后框架自动把另一 binding 记为 recorded 并关闭其 Task；不同 Region/Canonical ID 和原始证据不合并。
+只有已经由截图 Reviewer 确认共享 CanonicalOperation 的 binding 才按既有规则关闭重复任务；相同 Page、名称和 target 不自动结算。
 待结算动作的 Page/State 由主 Agent 根据最新截图报告；Page 不再有第二个纯文字门禁。
 动作完成、Transition 和 Region 可见变化仍分别由 owner 引用、before/action/after 和 Region Reviewer 校验。
 
@@ -334,10 +331,10 @@ Schema 不会被当成动作执行。
 执行页面卡中的目标 owner，或先以当前可见 owner 导航/空 owner 恢复；连续同错沿用四次拒绝预算，避免空耗模型轮数。
 相同预算覆盖所有活动 Operation 的零进展轮：若没有前一动作结算、账本新增、GUI 动作或任务结算，即使换了自然语言理由
 也会被拒绝，因此守卫不依赖某个页面、控件名或固定回复文本。
-`page_report.survey_complete=false` 若没有同时给出空 `owner_ref` 的真实调查/恢复动作会被拒绝；若模型已经确认
-后续只剩同质内容，应改为 `survey_complete=true` 结束清点，不能重复提交同一份不完整清单空转。
+首份 `page_report.survey_complete=false` 可 action=null 取得 Region ref；已有清单后必须使用已登记 Region owner 调查滚动或非滚动恢复。
+后续只剩重复数据实例的同质内容时可结束清点，独立功能入口不能用代表项省略。
 滚动 `direction` 统一表示要查看的内容方向：`down` 查看当前视口下方、`up` 查看上方，不表示手指或滚轮的物理方向。
-同一页面调查若同方向连续三次真实滚动均为 `no_effect`，第 4 次会在执行前被拒绝；只改变点位不能继续消耗调查预算，
+同一页面调查在同一 Region 若同方向连续三次真实滚动均为 `no_effect`，第 4 次会在执行前被拒绝；只改变点位不能继续消耗调查预算，
 主 Agent 必须换方向、换调查区域，或依据已有证据结束清点。
 待结算回复没有 completed owner 时，runtime 只用保守前后图差异把 Attempt 记为 `no_effect` 或
 `uncertain`；它不据此完成 Task、创建 Page/State 或解释业务结果。completed owner 仍必须通过实际 primitive 和

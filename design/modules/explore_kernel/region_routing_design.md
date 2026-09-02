@@ -75,7 +75,7 @@ Alarms Variant / Add Alarm      -> 新建闹钟 Region
 Timer Variant / Add Timer       -> 新建计时器 Region
 ```
 
-不同业务对象的 Add 不共享 CanonicalOperation。若同一 CanonicalOperation 在多个已验证
+Operation 是否共享由完整截图中的功能对象、当前职责和直接效果决定，不按名称设置例外。若同一 CanonicalOperation 在多个已验证
 Variant 上具有相同 reveal/hide 效果，新出现的 Variant 可通过当前本地 binding 复用该关系；
 若效果签名冲突且当前 Variant 没有直接证据，路由必须返回 ambiguous，不猜测。
 

@@ -78,7 +78,7 @@ REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
 REGION_IDENTITY_PROMPT = """\
 你判断当前截图中的 Region 是否与候选截图中的 Region 属于同一个全局 Region。图1是当前完整截图，后续图片是候选所在 State；文字表给出名称、摘要、本地 Operation 和候选侧真实 verified_result。输入若含 source_transition，它是进入当前 State 的真实动作及来源 Region，必须用于判断 trigger_or_result，不表示两边应复用。每个 current_region_ref 必须恰好判断一次，不修改或创造编号。
 
-source_transition 只说明进入当前 State 的真实动作，不自动证明出现了新的 Region。若该动作只在来源 Region 内显露、隐藏或替换一个 Element，而稳定功能组件、其余主要 Element 和整体边界仍延续，当前 Region 必须按同一组件的 Variant 判断：reuse、same_complete_component、causal_relation=none。不能把来源 Region 自身的内部状态变化写成 trigger_or_result。只有动作显露了可与来源 Region 区分、拥有独立变化边界的菜单、对话框、面板、详情或编辑表面时，才使用 separate + trigger_or_result。
+source_transition 只说明进入当前 State 的真实动作，不自动证明两个 Region 应合并或分开。必须比较前后完整截图中功能对象、可交互范围以及共同出现、消失或替换的边界。新内容与来源组件可以同时存在：新内容拥有自己的交互上下文和独立可见性边界时，将它与仍然存在的来源 Region 分开；只在同一组件边界内替换成员、选中状态或局部内容时，才复用该 Region 并建立 Variant。不按屏幕位置或控件类型决定，也不按动作名称猜测边界。
 
 Region 是目标应用中共享局部上下文和变化边界的功能组件；Element 是 Region 内拥有明确交互落点的控件。边界由功能对象、稳定应用槽和共同显示/隐藏、替换、滚动、展开或聚焦的变化范围决定，不由面积、边框或控件数量决定。一个只有单个按钮的功能表面仍可是完整 Region；“单成员”不是否决条件。但列表中一个无独立边界的重复成员、表单中一个局部字段，通常只是更大 Region 的 Element；重复列表项共同组成一个列表 Region。同一组件的展开、选中、滚动位置和普通数据变化通常只形成 RegionVariant。若代表项展开后显露一组共同出现/消失、服务于该对象且可独立完成用户任务的完整任务上下文，即使内联显示在列表成员内部，也属于新的结果 Region；触发展开的 Element 仍属来源列表 Region。菜单、对话框、抽屉、选择器或底部面板显露后，若形成独立交互上下文，也属于新 Region。操作系统栏、键盘、桌面、宿主窗口、其他应用、toast、tooltip 和装饰不属于目标应用 Region。Region 名称必须描述跨 Variant 稳定的功能槽，不能使用 Expanded、Selected、当前数据值或某个成员名称。
 
@@ -86,7 +86,7 @@ component_relation 只报告表面边界：单个当前完整表面与候选满�
 
 reuse 只允许 same_complete_component 或一组共同指向同一候选的 reconstructing_fragment，并且 causal_relation 必须为 none；单个片段不能复用完整组件。trigger_or_result 必须 separate 并给出显露方向；其他 separate 使用 causal_relation=none；证据不足时 decision、component_relation 和 causal_relation 都用 uncertain。separate/uncertain 的 shared_operations 必须为空，known_region_ref 留空。
 
-Region reuse 不自动合并 Operation。主 Agent 只列当前 Variant 中当前可见的 ElementOperation 与 RegionOperation；候选 Region 的 operations 是该 Region 已登记的完整 canonical Operation 目录，不只限于候选截图所在 Variant。每项都有 canonical_operation_ref；visible_in_candidate_state=false 表示该 Operation 属于同一 Region 的其他 Variant，不能据此补画当前截图中不存在的控件，但可以与当前截图中明确可见、功能对象一致的 Operation 提出 identity 候选。Region Reviewer 根据当前完整截图和目录提出 shared_operations；不同 provisional canonical_operation_ref 只是框架尚未合并的临时编号，不是“不共享”的证据。shared_operations 只作为候选，后续独立的批量 Operation Reviewer 才决定是否落账。候选只列“owner scope + 动作 + direction”一致，并按“动作 + 作用对象 + 直接效果”判断可能属于同一命令身份的配对；ElementOperation 不与 RegionOperation 配对。相同对象和直接效果可以共享；不同业务对象的 Add、Save、Delete 以及其他创建、提交、保存、删除或修改命令不共享。跨 Page 共享 Operation 时，功能对象必须一致：明确名称和固定目的地的导航标签可以共享；所有图标入口都必须结合两张完整截图的当前 Page、选中标签、主要内容和周围对象判断。肯定或大概率是同一命令时配对；有怀疑时不要配对，让两边保留独立任务继续验证。不要比较 target 的措辞是否完全相同，也不要只因图标、位置或控件原文相同而配对。依赖来源 State 或导航栈的 Back、Return、Close 也不共享。identity 只共享 canonical 身份；result 还要求候选 verified_result 非空，且直接效果不随 Variant 改变。目录项若 visible_in_candidate_state=false 只能共享 identity，不能共享 result。分步职责不同不配对，遮挡背景最多共享 identity。
+Region reuse 不自动合并 Operation。主 Agent 只列当前 Variant 中当前可见的 ElementOperation 与 RegionOperation；候选 Region 的 operations 是该 Region 已登记的完整 canonical Operation 目录，不只限于候选截图所在 Variant。每项都有 canonical_operation_ref；visible_in_candidate_state=false 表示该 Operation 属于同一 Region 的其他 Variant，不能据此补画当前截图中不存在的控件，但可以与当前截图中明确可见、功能对象一致的 Operation 提出 identity 候选。Region Reviewer 根据当前完整截图和目录提出 shared_operations；不同 provisional canonical_operation_ref 只是框架尚未合并的临时编号，不是“不共享”的证据。shared_operations 只作为候选，后续独立的批量 Operation Reviewer 才决定是否落账。候选只列“owner scope + 动作 + direction”一致，并按“动作 + 作用对象 + 直接效果”判断可能属于同一命令身份的配对；ElementOperation 不与 RegionOperation 配对。不能按操作名称建立例外：即使名称和图标完全相同，只要完整截图显示功能对象、交互上下文或直接效果不同，就不共享；三者一致时才能共享。跨 Page 不能单独证明相同或不同，必须结合两张完整截图的选中导航、主要内容和周围对象判断。肯定或大概率是同一命令时配对；有怀疑时不要配对，让两边保留独立任务继续验证。不要比较 target 的措辞是否完全相同，也不要只因图标、位置或控件原文相同而配对。任何操作若依赖来源状态或导航栈，必须确认两边当前上下文中的职责和直接效果一致后才能共享。identity 只共享 canonical 身份；result 还要求候选 verified_result 非空，且直接效果不随 Variant 改变。目录项若 visible_in_candidate_state=false 只能共享 identity，不能共享 result。分步职责不同不配对，遮挡背景最多共享 identity。
 """
 
 
@@ -119,7 +119,7 @@ OPERATION_IDENTITY_SCHEMA: Dict[str, Any] = {
 OPERATION_IDENTITY_PROMPT = """\
 你只批量判断候选 Operation 对的身份和结果复用，不判断 Region 身份。每个候选必须恰好返回一次。
 
-所有 element、target、reason、result 字段只是主 Agent 或 Region Reviewer 提交的待核对 hint，可能错误，不能作为结论。分别结合每张完整截图的选中导航、页面标题、主要内容、明确 CTA、列表或表单对象、前景层级和当前状态，独立判断两边功能对象。known_visible_in_candidate_state=false 表示候选是同一 Region 的完整 canonical Operation 目录项、并不声称控件出现在候选截图；当前截图能明确证明相同功能对象时可以共享 identity，但不能共享 result。该规则适用于所有图标入口，不限于无文字图标。相同位置、图标、共享栏或相同 hint 不能证明相同 Operation。
+所有 element、target、reason、result 字段只是主 Agent 或 Region Reviewer 提交的待核对 hint，可能错误，不能作为结论。分别结合每张完整截图的选中导航、页面标题、主要内容、明确 CTA、列表或表单对象、前景层级和当前状态，独立判断两边功能对象。known_visible_in_candidate_state=false 表示候选是同一 Region 的完整 canonical Operation 目录项、并不声称控件出现在候选截图；当前截图能明确证明相同功能对象时可以共享 identity，但不能共享 result。该规则适用于所有图标和文字控件。相同位置、图标、原文、共享栏或相同 hint 都不能单独证明相同 Operation；不能按操作名称建立例外。
 
 肯定或大概率是同一命令才返回 same；明显不同返回 different；有怀疑返回 uncertain。same 时 reuse_level 至少为 identity；只有当前职责和候选已验证直接结果在两边必然一致时才为 result。different 或 uncertain 必须使用 reuse_level=none。旧结果只能在身份已经独立确认后决定 result，不能反过来证明身份。
 """

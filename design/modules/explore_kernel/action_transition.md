@@ -1,6 +1,6 @@
 # 动作、自动结算与连接
 
-最后更新：2026-09-01
+最后更新：2026-09-03
 
 ## 模型动作与内部动作
 
@@ -18,11 +18,12 @@ named-snapshot overlay 会安装并选择仓库锁定的 Appium Settings `Unicod
 
 - ElementOperation：当前卡片中的 `element_ref`；
 - RegionOperation scroll：当前卡片中的 `region_ref` 和登记方向；
-- survey、恢复、Back、Wait：空 owner。
+- 调查和路线中的 scroll 同样使用当前 Region 的 owner；
+- 非滚动恢复、Back、Wait：空 owner。
 
-runtime 在投递前用当前 State 的 Variant 唯一解析 `owner + action + direction`。成功后把本地
-`operation_ref` 与内部 `execute` purpose 写入 ActionAttempt；空 owner 根据当前内部 survey/route/
-recover 状态分类。`route` 因而只是一种框架连接语义，不是 Luna 可选择的免结算标签。
+runtime 在投递前用当前 State 的 Variant 唯一解析 `owner + action + direction`，把本地 Operation
+与内部 purpose 写入 ActionAttempt；当前 State 调查中的 Region scroll 使用 `survey`，仍有精确 Operation binding。
+非滚动空 owner 根据内部 route/recover 状态分类。`route` 不是 Luna 可选择的免结算标签。
 
 ## before / action / after
 
@@ -44,9 +45,9 @@ recover 状态分类。`route` 因而只是一种框架连接语义，不是 Lun
 仍填 false。候选外 owner、错误 action、方向冲突和歧义都 fail closed。模型不报告 Task 是否完成。映射成功即由框架
 把本地 Operation 标为 verified、关闭其派生 Task；CanonicalOperation 已有真实证据时，继续使用
 现有合同关闭重复 binding 并保留原始证据。
-scroll 另有动作效果门禁：before/after 没有可见位移时，即使模型把 Region scroll 报为
-`completed=true`，runtime 也先将该 Attempt 结算为 `no_effect`，不验证 Operation。当前仍有截断只
-支持后续换落点或幅度的 bounded retry，不能倒推本次 success。
+scroll 是否完成由主 Agent比较 before/after 判断。框架只在变化像素比例不超过保守的 0.01% 门限时，
+覆盖为 `no_effect`；其余变化不由框架判为成功，也不因 Luna填写 false 而隔离新观察。
+当前仍有截断只支持后续换落点或幅度的 bounded retry，不能倒推本次 success。
 click 的完成报告也不能覆盖完全相同的应用内容证据：变化比例不超过保守门限时，runtime 清空本轮
 completed owner，把 Attempt 记为 `no_effect`，Operation 保持 active。下一次必须使用 fresh screenshot
 重新定位并显著改变点位。动态状态栏明确回显已结算的 Attempt、`previous_action=null` 和上次真实
@@ -65,20 +66,17 @@ ASCII 代表值重做；第二次同 Operation 仍失败沿用 no-effect gap 上
 `action.operation_ref` 保存；实际 Operation 可被顺手结算，原 Focus Task 保持 active。正式 bundle
 从 operation_ref 反查实际 Operation Task 作为 probe owner。若派发 Timer 但实际打开 Menu，只能完成
 Menu 的已登记 click，Timer 不会因为自然语言理由被关闭。
-同一 Page 内若两个不同 Region/Variant 各自登记了同名 Element 和完全相同的非通用 Operation，任一 binding
-真实 verified 后，框架会把另一 binding 记为 recorded 并关闭其 Task。Region/CanonicalOperation 仍各自保留，
-因此该自动去重只影响调度，不把两个不同区块强行合并。
+相同 Page、Element 名或 Operation 文本不自动关闭其他操作。只有已经由截图 Reviewer 确认共享
+CanonicalOperation 的 binding，才沿既有 canonical 结算规则关闭重复任务。
 
 同一 Focus 中某个前置 owner 已执行、但 `source_state == target_state` 时，若下一次仍是相同
 operation/action/direction/text 且点位距离不超过 25/1000，就视为近重复并拒绝；模型必须显著改变
 grounding、改用其他可见 owner、恢复动作或继续目标 Operation。该规则既阻止 1 像素抖动绕过，又允许
 明显改变点位的真实重新定位，并让 route/detour 进入当前 Focus 的最近动作和尝试预算。
 
-空 owner 的 survey/route/recover 动作不绑定 Operation；若模型误填 completed owner，runtime 直接丢弃并记录
-`unbound_action_completed_owners_ignored`，不再要求重报。前后图有明确位移或已绑定到另一 State 时记为动作
-`success`，无位移记为 `no_effect`，证据不足才为 `uncertain`；这些结论不验证任何 Operation。
-完成数组按合同为空时不进入“completed=false 但画面变化”的隔离分支；只有模型明确提交了
-`completed=false` owner 且前后图仍明显变化时，才保留原 mismatch quarantine。
+非滚动的空 owner route/recover 不绑定 Operation；旧账本中已有的空 owner survey 记录仍可保守结算，
+但新 scroll 在投递前必须绑定 Region。误填 completed owner 会被丢弃并记录
+`unbound_action_completed_owners_ignored`，这些结论不验证任何 Operation。原 scroll mismatch quarantine 已删除。
 重复 no-effect、恢复和总尝试预算仍由框架收束为 failed gap。
 未知参数的 Operation 即使 completed owner 正确，也必须先通过参数确认再结算；报告缺失或冲突时
 保留同一 pending Attempt，下一轮只修正报告，不重新执行真实动作。
@@ -112,7 +110,7 @@ Transition 的 action 使用 ActionAttempt 中的真实本地 Operation binding�
 `attempt_ref/source_state/target_state/operation_ref/source Region` 全部一致，且目标 Region 确实属于
 目标 State 时，才追加到该 Transition 的 `revealed_region_ids`。来源与目标清点完成后，runtime 还用
 规范 Region 集合补齐 `target-source` 的 revealed 和 `source-target` 的 `hidden_region_ids`；未完成清点
-时不猜测。Region 后续确认复用时同步改写两组引用。正式 bundle 把它投影为原
+时不猜测。Region 后续确认复用时同步改写两组引用，以及 ActionAttempt/Transition/History 中的 Region owner_ref。正式 bundle 把它投影为原
 action attempt 的 `evidence.revealed_region_refs`，来源仍由 Operation owner 反查，所以没有第二套动作边或图真值。
 
 待结算动作的 Page/State 由查看最新完整截图的主 Agent 报告。runtime 不再调用纯文字

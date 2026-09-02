@@ -1,6 +1,6 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
-最后更新：2026-09-02
+最后更新：2026-09-03
 
 ## 当前原则
 
@@ -59,11 +59,9 @@ CanonicalOperation；框架执行时才把它解析到当前 Variant 的本地 O
 以及仍缺的事实。memory 只帮助后续探索和指令生成理解界面，不授权新动作，也不替代
 Capability 的前置条件、effect、对象 binding 或成功谓词。
 
-无文字图标和 `Add/More` 等泛化按钮必须按当前截图重新判断功能对象，优先使用选中标签、同屏主要
-文字、列表对象或 CTA；不能把其他 Page/Variant 的对象复制过来。没有当前截图证据时保持未知。
-明确名称且固定目的地的导航标签可以使用该目的地作为稳定 target。Region Reviewer 从完整截图判断操作是否
-共享，不比较 target 的自由文本；肯定或大概率相同时配对，有怀疑时保留两边任务分别探索。这样跨页面
-可以复用四个明确导航标签，而不同页面里外观相同但功能不同的 `+` 应保持分开。
+所有图标和文字控件都结合整屏上下文判断功能对象、当前职责和直接效果；不能按操作名称设置共享例外，
+也不能把其他 Page/Variant 的对象复制过来。Region Reviewer 从完整截图提出候选，Operation Reviewer明确确认后才共享。
+列表成员先区分独立功能入口、重复数据实例和参数选项：功能入口逐项登记，数据实例才选代表，参数值只写参数信息。
 
 参数值不是独立 Operation。选择器入口只登记一个 Operation；普通同质值只选一个代表，
 `Custom...` 等明显不同分支可另选一个。框架拒绝同一 Variant 中同一
@@ -89,12 +87,12 @@ v5 的每条 Operation 还必须输出 `parameter_status` 与 `parameter_summary
 }
 ```
 
-执行已登记 ElementOperation 时 `owner_ref=element_ref`；Region scroll 使用 `region_ref`。
-调查、恢复、Back 和 Wait 使用空 owner。框架在动作执行前，以
+执行已登记 ElementOperation 时 `owner_ref=element_ref`；所有 Region scroll，包括调查和路线滚动，都使用 `region_ref`。
+首次不完整清单可先 action=null 取得 ref；非滚动恢复、Back 和 Wait 才使用空 owner。框架在动作执行前，以
 `current State -> source Variant -> owner/action/direction` 唯一解析本地 Operation，并把
 `operation_ref` 和内部 purpose 写入 ActionAttempt。候选不存在或不唯一时 fail closed。
-待结算卡的 `owner_ref` 为空时，模型的 completed owner 数组也必须为空；即使误填，runtime 会丢弃该项，
-仅依据前后画面与落地 State 结算调查、路线或恢复动作，不让无绑定动作验证 Region Operation。
+待结算卡的 `owner_ref` 为空时，模型的 completed owner 数组也必须为空；即使误填，runtime 会丢弃该项。
+新 scroll 不能进入空 owner 路径；Luna必须用 region_actions 回填实际 Region 和方向的完成情况。
 
 所有有视觉落点的动作仍使用最新截图的 `point_1000`；只有 Back/Wait 可为空。前景菜单或
 模态存在时，背景 owner 即使未被几何遮挡也不可执行。

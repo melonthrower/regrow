@@ -9,8 +9,8 @@
 页面清点完成后，对本状态中新出现的区块做一次批量视觉判断：
 
 1. 先按已验证图邻居、同一 Page 早期 State、其余全局 State 建立召回顺序，再用 Region 名称、摘要和本地 Operation
-   的精确结构做文字 shortlist。每个当前 Region 最多保留两个候选，整轮候选最多来自两个代表 State；通用
-   `Main Content` 名称若没有相同的非通用操作，不进入候选，避免把不同主要功能对象的内容区误合并。
+   的精确结构做文字 shortlist。每个当前 Region 最多保留两个候选，整轮候选最多来自两个代表 State；
+   操作名称只用于候选排序，不再按特定操作词过滤。候选入选不代表 Region 或 Operation 相同。
    同一个 canonical Region 若在多个候选 State 都有 occurrence，最终只发送一个 Variant，并按已选 State 的
    邻居/同 Page 优先级选择，而不让编号更早的跨 Page Variant 在同分时覆盖它。
    当前 State 若由一条带本地 Operation 的真实 Transition 到达，该 Operation 的来源 Region/Occurrence 不受上述
@@ -26,6 +26,8 @@
    Operation 配对，并为每对选择 `reuse_level=identity|result`。
 4. 只有模型明确 `reuse` 才复用既有 `region_ref`；证据不足保持独立。区块复用本身不自动复用其中的操作。
 
+Region 合并会同步改写 ActionAttempt、Transition 和派生 History 参数中的 Region owner_ref，避免先调查滚动、后复用 Region 时留下临时编号；原始截图与原始模型日志不改写。
+
 上述稳定判断原则与输出合同放在该角色的系统提示中；每轮用户消息只携带本次区块表和截图，避免重复静态规则。
 Reviewer 与主 Agent 都把 Region 定义为共享局部上下文和变化边界的功能组件。控件数量、面积、边框和留白都不是硬判据；
 单按钮功能表面可以是完整 Region。“成员”只在它确实依属更大可见组件且没有独立变化边界时才否决；例如无独立边界的重复列表项仍只是列表 Region 的 Element。
@@ -33,9 +35,9 @@ Region 名称中的展开、折叠、选中或具体数据只描述 Variant，�
 普通展开只显示更多被动内容时遵守该原则；代表项展开若显露一组共同出现/消失、服务于该对象并可独立完成用户任务的
 完整任务上下文，即使内联显示，也属于新的结果 Region。Reviewer 应结合 `source_transition` 返回
 `separate / trigger_or_result / known_operation_reveals_current`，来源列表与结果编辑表面的 Operation 不配对。
-`source_transition` 本身不证明存在新 Region：若动作只在来源 Region 内显露、隐藏或替换一个 Element，而稳定
-功能组件和整体边界仍延续，应复用 Region并建立新 Variant，`causal_relation=none`。只有可与来源 Region 区分的
-独立菜单、对话框、面板、详情或编辑表面才报告 `trigger_or_result`。
+`source_transition` 本身不决定合并或分开。新内容可与来源组件同时存在：新内容有独立交互上下文和可见性边界时，
+登记独立结果 Region，同时保留仍存在的来源 Region；只有同一组件边界内的成员或状态变化才复用 Variant。
+不按屏幕位置、控件类型或动作名称决定边界。
 
 位置、形状、主题、相似布局和部分同名操作都不能单独证明相同。多个当前小区块若只是把一个已知完整组件拆开，
 只有它们合起来确实重构该完整组件时才可共同复用；单个片段不能借此复用完整组件，代码随后合并合法组的 occurrence。
@@ -71,13 +73,13 @@ Transition 与当前前景 Region 集合，再把该 Region 记到 Transition；
 
 Reviewer 配对跨不同 Page 的操作时，从两张完整截图、选中标签、周围对象、动作和直接效果判断功能是否相同，
 不比较 target 的自由文本是否完全一致。肯定或大概率相同时配对；有怀疑时不配对，让两边本地任务分别探索。
-明确名称和固定目的地的导航标签可以共享；`Add World Clock` 与 `Add Alarm` 等不同对象保持分开。
+相同名称或图标不证明共享；不同名称也不自动证明不同。所有操作都从完整截图判断功能对象、当前职责和直接效果。
 runtime 只校验 Reviewer 给出的引用、owner scope、动作和 direction，不再用名称字符串覆盖语义结论。
 Region reuse 与同一 Page 中的 Variant binding 不受影响；Page只提供当前功能对象的上下文，不成为 Operation owner。
 
 主 Agent 只提交当前 Variant 的本地 Operation 事实；两边不同的 provisional `canonical_operation_ref` 只表示框架
 尚未合并，不能作为拒绝共享的理由。Region Reviewer 按动作、作用对象和直接效果填写 `shared_operations` 候选；
-不同业务对象的 Add/Save/Delete 不应成为候选，依赖来源 State 或导航栈的 Back/Return/Close 也不共享。
+不按操作名称建立候选例外；效果依赖来源状态或导航栈时，必须确认两边当前职责和直接效果一致。
 若本批至少有一个候选，独立 Operation Reviewer用同一组完整截图一次批量复核所有复用 Region 的候选；它不判断
 Region身份，逐对输出same/different/uncertain。只有same落账，其他结论保留本地Operation；整批无候选则不调用。
 runtime只校验明确配对和结构引用，不再按singleton或精确字符串签名自动补配。
@@ -95,11 +97,9 @@ State 的同一个 RegionVariant。两个片段里的本地 Operation 若已由 
 同时不把另一 Variant 的直接效果伪装成已验证。若 canonical 中还没有任何真实验证，各局部任务仍保持原状态；先失败或延期
 不会关闭其他入口。
 
-命令身份按完整截图中的“动作 + 作用对象 + 直接效果”判断，不按控件原文或通用交互模板判断。创建、提交、保存、删除、
-应用变更等业务操作必须把对象类型或主要目的地计入身份；不同对象上的 `Add / Create / Done / Save / Delete / Apply`
-不能继续抽象成同一个“确认”命令。只控制当前表面、不提交业务对象的 `Cancel / Close / Back`，若直接效果都是关闭或
-离开同层表面，仍可跨对象表面共享。因此两个不同对象的创建对话框可以复用 Dialog Header Region 和 Cancel，创建对象
-各异的 Add 则保持两个 CanonicalOperation。
+命令身份按完整截图中的“动作 + 作用对象 + 直接效果”判断，不按控件原文、通用交互模板或操作词表判断。
+框架不按相同 Page、Element 名或 Operation 文本自动关闭不同 canonical 的任务；只有已确认共享的 canonical binding
+才按既有结算规则关闭重复任务。
 
 `reuse_level=result` 允许当前本地 Operation 直接继承候选 Variant 的已验证结果并关闭本地任务。它要求候选
 `verified_result` 非空，而且 Reviewer 必须从两张完整截图、控件职责、选中状态、当前步骤和前景层级确认直接效果不可能因

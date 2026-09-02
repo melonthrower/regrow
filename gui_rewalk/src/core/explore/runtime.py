@@ -1813,6 +1813,37 @@ class ExplorationRuntime:
         if not existing:
             return bool(report.regions)
         for proposed in report.regions:
+            exact_occurrence = next((
+                occurrence for occurrence in existing
+                if occurrence.region_id == proposed.region_ref
+            ), None) if proposed.region_ref else None
+            if exact_occurrence is not None:
+                for element in proposed.elements:
+                    known_element = ledger.elements.get(element.element_ref)
+                    if (known_element is None
+                            or known_element.variant_id
+                            != exact_occurrence.variant_id):
+                        return True
+                    known_actions = {
+                        (item.action, item.direction)
+                        for item in ledger.element_operations(
+                            known_element.element_id)
+                    }
+                    if any(
+                            (item.action, item.direction) not in known_actions
+                            for item in element.operations):
+                        return True
+                known_region_actions = {
+                    (item.action, item.direction)
+                    for item in ledger.occurrence_operations(
+                        exact_occurrence.occurrence_id)
+                    if item.scope == "region"
+                }
+                if any(
+                        (item.action, item.direction)
+                        not in known_region_actions
+                        for item in proposed.region_operations):
+                    return True
             proposed_operations = cls._reported_region_operations(proposed)
             best = max((
                 region_card_similarity(

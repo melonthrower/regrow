@@ -6390,6 +6390,49 @@ def test_known_state_partition_drift_is_rechecked_once_then_ignored(tmp_path):
         for item in runtime.ledger.events)
 
 
+def test_known_state_recheck_detects_a_new_element_in_an_existing_region():
+    ledger = _seed_ledger()
+    report = parse_turn(
+        _turn(
+            screen=_known_screen(),
+            page_report={
+                "regions": [{
+                    "region_ref": "r1",
+                    "name": "秒表显示与控制",
+                    "summary": "显示计时并提供主要控制",
+                    "memory": "开始按钮之外，动作后又显示搜索输入框。",
+                    "elements": [{
+                        "element_ref": "el1",
+                        "name": "秒表显示与控制交互控件",
+                        "operations": [{
+                            "action": "click", "target": "开始按钮",
+                            "handling": "record", "reason": "原有操作。",
+                            "parameter_status": "none",
+                            "parameter_summary": "无参数",
+                        }],
+                    }, {
+                        "element_ref": "",
+                        "name": "搜索输入框",
+                        "operations": [{
+                            "action": "input_text", "target": "搜索文本",
+                            "handling": "explore", "reason": "新出现的输入操作。",
+                            "parameter_status": "observed",
+                            "parameter_summary": "文本代表值",
+                        }],
+                    }],
+                    "region_operations": [],
+                }],
+                "survey_complete": True,
+                "coverage_note": "当前结构已清点。",
+            },
+        ),
+        has_pending_action=False,
+    ).page_report
+
+    assert ExplorationRuntime._page_report_materially_differs(
+        ledger, state_id="s1", report=report) is True
+
+
 def test_pending_new_state_is_rejected_when_text_resolver_finds_new_page(
         tmp_path):
     records_report = {

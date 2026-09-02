@@ -46,7 +46,8 @@ runtime 直接继续 State 绑定和动作结算；只有匹配结果与主 Agen
 操作任务期间无动作地提前报告预期 State，或无动作地报告另一个 Page，框架仍拒绝写账；精确命中已有编号的枚举误写不受影响。
 
 已完成 State 还受一条结构污染保护：若主 Agent 把动作后的截图绑定到该旧 State，但新 `page_report` 与旧 occurrence 的
-名称、摘要和 Operation target 无法达到保守的一对一材料匹配，runtime 不会把新组合加性写入旧 State，也不会仅凭 Region
+名称、摘要和 Operation target 无法达到保守的一对一材料匹配，或既有 Region 中出现空 ref 新 Element、
+新的 owner action/direction，runtime 不会把新组合加性写入旧 State，也不会仅凭 Region
 差异直接要求 `new_state`。它保留同一个待结算动作，并只让主 Agent做一次 State Identity 重判；该轮额外提供候选旧 State
 已经保存的完整 Region、Element 和 Operation 记录。若主 Agent仍确认精确 `known`，runtime 丢弃重复 `page_report`、复用
 旧 State 的持久清单并继续结算；若改报 `new_state`，才登记新结构。该检查只保护写入边界，不决定 Page 或 Region 身份，

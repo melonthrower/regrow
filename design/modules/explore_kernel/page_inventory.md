@@ -52,6 +52,8 @@ Region Reviewer 的 `trigger_or_result` 因果关系连接，不能把新结果 
 后续真实动作或异步加载显露新结构时，再按新 State 补清单。已完成 State 若因新的可见证据重报，仍只能补充遗漏事实，
 不能在尚未执行时静默降级已有 Operation，也不能把 `survey_complete` 改回 false 重新开启调查。框架将这类报告按增量事实
 合并，保持原调查任务 `done` 并记录 `survey_completion_preserved` 事件。
+若重报发生在真实动作待结算时，既有 Region 中出现空 ref 新 Element 或新的 owner action/direction 会先触发一次
+State Identity 重判，不能作为普通重复清单直接忽略；确认 `new_state` 后才写入该动作显露的新结构。
 单个页面调查累计十二次真实观察动作仍未完成时，框架如实把该调查记为 `failed` 并继续其他任务；已经保存的区块、
 截图和动作证据保留。该终态不表示页面已经清点完整，也不把无效观察算作覆盖。
 

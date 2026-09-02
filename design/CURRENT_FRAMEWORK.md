@@ -91,7 +91,8 @@ Page 确定后，Region Reviewer 的候选先用文字/Operation
 同一 Reviewer 回复若把完全相同的 `current_operation_ref -> known_operation_ref` 同时报为
 `identity` 和 `result`，runtime 将它收束为一条并保留更强的 `result`；这只是去除重复表达。
 同一当前 Operation 指向两个不同旧 Operation 时仍拒绝，并把冲突编号交回 Reviewer 纠正。
-已完成 known State 若收到材料上不同的 Region 组合，不会据此直接改判 State。runtime 先拒绝该重复清单并让主 Agent
+已完成 known State 若在真实动作后收到材料上不同的 Region 组合，或既有 Region 中出现空 ref 新 Element、
+新的 owner action/direction，不会直接忽略或改写 State。runtime 先拒绝该重复清单并让主 Agent
 做一次 State Identity 重判；重判上下文只在该轮附带候选旧 State 的持久 Region/Element/Operation 记录。若仍确认
 `known`，runtime 忽略新分块、复用旧 State；若确认 `new_state`，才接受完整清单。这样既不把互斥布局累积成并集，
 也不让 Region 分块漂移反向决定 State 身份。

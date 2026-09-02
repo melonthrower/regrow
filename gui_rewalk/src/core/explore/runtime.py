@@ -289,6 +289,7 @@ class ExplorationRuntime:
             )
         if task.kind == "explore_operation":
             source_operation = self.ledger.operations.get(task.operation_id)
+            source_states = sorted(task_source_states(self.ledger, task))
             current_binding = current_operation_binding(
                 self.ledger, task.operation_id)
             operation = current_binding or source_operation
@@ -303,7 +304,12 @@ class ExplorationRuntime:
                     self.ledger, task.operation_id),
                 "region_ref": (
                     source_operation.region_id if source_operation else ""),
-                "element_ref": operation.element_id if operation else "",
+                "element_ref": (
+                    operation.element_id
+                    if operation is not None
+                    and (current_binding is not None
+                         or self.ledger.current_state_id in source_states)
+                    else ""),
                 "region": region.name if region else "",
                 "scope": operation.scope if operation else "",
                 "element": element.name if element else "",
@@ -319,7 +325,6 @@ class ExplorationRuntime:
                     operation is not None
                     and operation.parameter_status == "unknown"),
             })
-            source_states = sorted(task_source_states(self.ledger, task))
             result["source_state_refs"] = source_states
             result["required_region_ref"] = (
                 source_operation.region_id if source_operation else "")
@@ -1842,6 +1847,52 @@ class ExplorationRuntime:
         } for operation in region.region_operations)
         return operations
 
+    @staticmethod
+    def _page_report_adds_known_binding(
+        ledger: ExplorationLedger,
+        *,
+        state_id: str,
+        report: PageReport,
+    ) -> bool:
+        occurrences = {
+            item.region_id: item
+            for item in ledger.state_occurrences(state_id)
+        }
+        for region in report.regions:
+            occurrence = occurrences.get(region.region_ref)
+            if occurrence is None:
+                continue
+            for element in region.elements:
+                reported_refs = {
+                    item.operation_ref for item in element.operations
+                    if item.operation_ref
+                }
+                if not reported_refs:
+                    continue
+                known_element = ledger.elements.get(element.element_ref)
+                if known_element is None:
+                    return True
+                known_refs = {
+                    operation_identity_ref(ledger, item.operation_id)
+                    for item in ledger.element_operations(
+                        known_element.element_id)
+                }
+                if not reported_refs.issubset(known_refs):
+                    return True
+            reported_region_refs = {
+                item.operation_ref for item in region.region_operations
+                if item.operation_ref
+            }
+            known_region_refs = {
+                operation_identity_ref(ledger, item.operation_id)
+                for item in ledger.occurrence_operations(
+                    occurrence.occurrence_id)
+                if item.scope == "region"
+            }
+            if not reported_region_refs.issubset(known_region_refs):
+                return True
+        return False
+
     @classmethod
     def _page_report_materially_differs(
         cls,
@@ -2086,11 +2137,13 @@ class ExplorationRuntime:
             if region.region_ref and region.region_ref not in self.ledger.regions:
                 regions.append(region)
                 continue
-            elements = tuple(
-                replace(element, element_ref="")
-                if element.element_ref else element
-                for element in region.elements
-            )
+            elements = tuple(replace(
+                element,
+                element_ref="",
+                operations=tuple(
+                    replace(operation, operation_ref="")
+                    for operation in element.operations),
+            ) for element in region.elements)
             if region.region_ref or any(
                     element.element_ref for element in region.elements):
                 self.ledger.event(
@@ -2102,7 +2155,13 @@ class ExplorationRuntime:
                         if element.element_ref],
                 )
             regions.append(replace(
-                region, region_ref="", elements=elements))
+                region,
+                region_ref="",
+                elements=elements,
+                region_operations=tuple(
+                    replace(operation, operation_ref="")
+                    for operation in region.region_operations),
+            ))
         return replace(report, regions=tuple(regions))
 
     def _review_page_report_element_candidates(
@@ -3489,7 +3548,12 @@ class ExplorationRuntime:
                     and task.kind == "explore_operation"
                     and turn.screen.identity == "known"
                     and current_state is not None
-                    and current_state.survey_complete):
+                    and current_state.survey_complete
+                    and not self._page_report_adds_known_binding(
+                        self.ledger,
+                        state_id=current_state.state_id,
+                        report=page_report,
+                    )):
                 self.ledger.event(
                     "redundant_page_report_ignored",
                     state_id=current_state.state_id,
@@ -3569,13 +3633,11 @@ class ExplorationRuntime:
                 self.ledger = inventory.ledger
                 confirmed_state = self.ledger.states[
                     self.ledger.current_state_id]
-                if confirmed_state.survey_complete:
+                if (confirmed_state.survey_complete
+                        and inventory.new_region_ids):
                     self._review_region_identity(
                         state_id=self.ledger.current_state_id,
-                        current_region_ids=[
-                            item.region_id for item in self.ledger.state_occurrences(
-                                self.ledger.current_state_id)
-                        ],
+                        current_region_ids=list(inventory.new_region_ids),
                         screenshot=screenshot,
                     )
                 if (turn.action is not None

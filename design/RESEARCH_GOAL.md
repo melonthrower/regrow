@@ -191,7 +191,9 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
   2026-09-01 主 Agent 输入已进一步收束为 Region-owned CanonicalOperation：当前页面、任务卡、路线和
   动作回执只显示稳定 `co`，不同 State 的本地 `o` 只供 runtime 在 before Variant 按当前
   `element_ref/region_ref` 唯一执行和保存证据；新对象仍只由 `page_report` 提交无编号
-  候选并由框架分配 ID。同一 `owner + action + direction` 多 Operation 会被拒绝，参数值域写
+  候选并由框架分配 ID。已知 State 漏掉的当前 Element 可在增量清单中引用 Region 已有 `co` 建立本地
+  binding，runtime 校验 Region/scope/action/direction；真正新功能仍提交空 operation ref。
+  同一 `owner + action + direction` 多 Operation 会被拒绝，参数值域写
   Region memory。该实现有本地测试，仍需固定 Prompt 的 Luna-only live 验收。
 - [ ] 验证 Operation 参数确认合同：新 v5 run 的每个 Operation 必须显式为
   `none/observed/unknown`；直接可见的无参数、参数形式、当前值或代表值不执行，安全且连参数形式与

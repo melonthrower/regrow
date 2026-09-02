@@ -168,6 +168,30 @@ def _accept_operation(
         scope=scope,
         direction=report.direction,
     )
+    reported_identity = None
+    if report.operation_ref:
+        reported_identity = ledger.canonical_operations.get(
+            report.operation_ref)
+        if reported_identity is None:
+            raise ValueError(
+                f"operation_ref {report.operation_ref} 不存在。")
+        if reported_identity.region_id != occurrence.region_id:
+            raise ValueError(
+                f"operation_ref {report.operation_ref} 不属于当前 Region "
+                f"{occurrence.region_id}。")
+        if (_key(reported_identity.action) != _key(report.action)
+                or reported_identity.scope != scope
+                or _key(reported_identity.direction)
+                != _key(report.direction)):
+            raise ValueError(
+                f"operation_ref {report.operation_ref} 的 owner/action/direction "
+                "与当前报告不一致。")
+        if (operation is not None
+                and operation.canonical_operation_id
+                != reported_identity.canonical_operation_id):
+            raise ValueError(
+                f"operation_ref {report.operation_ref} 与当前本地 Operation "
+                f"{operation.operation_id} 不一致。")
     parameter_evidence_ref = (
         screenshot_ref or ledger.states[state_id].screenshot_ref
         if report.parameter_status in {"none", "observed"} else ""
@@ -195,20 +219,25 @@ def _accept_operation(
         variant.operation_ids.append(operation_id)
         if element is not None:
             element.operation_ids.append(operation_id)
-        canonical_operation_id = ledger.mint("canonical_operation")
-        identity = CanonicalOperation(
-            canonical_operation_id=canonical_operation_id,
-            region_id=occurrence.region_id,
-            action=operation.action,
-            target=operation.target,
-            operation_ids=[operation_id],
-            scope=operation.scope,
-            direction=operation.direction,
-        )
-        ledger.canonical_operations[canonical_operation_id] = identity
-        ledger.regions[occurrence.region_id].canonical_operation_ids.append(
-            canonical_operation_id)
-        operation.canonical_operation_id = canonical_operation_id
+        if reported_identity is not None:
+            operation.canonical_operation_id = (
+                reported_identity.canonical_operation_id)
+            reported_identity.operation_ids.append(operation_id)
+        else:
+            canonical_operation_id = ledger.mint("canonical_operation")
+            identity = CanonicalOperation(
+                canonical_operation_id=canonical_operation_id,
+                region_id=occurrence.region_id,
+                action=operation.action,
+                target=operation.target,
+                operation_ids=[operation_id],
+                scope=operation.scope,
+                direction=operation.direction,
+            )
+            ledger.canonical_operations[canonical_operation_id] = identity
+            ledger.regions[occurrence.region_id].canonical_operation_ids.append(
+                canonical_operation_id)
+            operation.canonical_operation_id = canonical_operation_id
     else:
         operation.reason = report.reason
         previous_parameter_status = operation.parameter_status

@@ -55,6 +55,7 @@ class OperationReport:
     direction: str = ""
     parameter_status: str = "unknown"
     parameter_summary: str = ""
+    operation_ref: str = ""
 
 
 @dataclass(frozen=True)
@@ -191,6 +192,8 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
         ) -> OperationReport:
             if not isinstance(operation_raw, Mapping):
                 raise ValueError("each operation must be an object")
+            if "operation_ref" not in operation_raw:
+                raise ValueError("operation.operation_ref is required")
             action = _text(
                 operation_raw.get("action"), required=True, limit=30,
             ).casefold()
@@ -240,6 +243,8 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
                     operation_raw.get("parameter_summary"),
                     required=True,
                 ),
+                operation_ref=_text(
+                    operation_raw.get("operation_ref"), limit=40),
             )
 
         elements: List[ElementReport] = []

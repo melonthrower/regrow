@@ -64,6 +64,9 @@ element_ref必须属于该Region当前Variant，跨State/Variant引用fail close
 已知Variant中的空element_ref不直接创建：框架把本批候选与该Variant已有Element连同当前完整截图交给一次
 Element Reviewer。改名、分组方式变化或重复报告时复用旧el；真正独立的新交互落点才分配新el；证据不足
 保持unresolved。多个Region候选合并为同一批，不按按钮逐次调用。
+每条 Operation 同时带 `operation_ref`：当前卡片已有操作复制稳定 `co`；已知 State 当前 Variant 漏掉焦点
+Element 时，Element ref 留空而 Operation 复制任务卡 `co`，runtime 校验该 `co` 属于当前 Region 且
+scope/action/direction 一致后建立本地 binding。真正新功能和新 Page/State 首帧的 operation ref 留空。
 `elements[].operations` 保存必须从具体 Element 发起的 `click/input_text/hover/long_press/double_click/right_click`；
 `region_operations` 保存直接作用于 Region 整体、没有唯一离散控件落点的 `scroll`，并强制携带 `up/down/left/right`。
 普通纵向列表的 `up/down` scroll 以 `recorded` 能力写账，清点所需的真实滚动以空
@@ -117,6 +120,8 @@ Operation 的 target 必须保留区分命令身份所需的最小功能对象�
 ## 写入规则
 
 同一 State 的后续调查帧只做加性合并：本轮未重报的旧 Region、Element 或 Operation 保留；结构真的物质变化仍由位置模块登记新 State。
+操作任务期间的已知 State 通常忽略重复清单；但清单若用非空 `operation_ref` 为当前 Variant 补充缺失 binding，
+则允许这份增量进入 Element 审核与加性合并，不要求先失败四次或返回旧 State。
 若某 owner 在旧、新报告中都只有一条同动作与同方向操作，允许同质代表 target 更新。同一 owner
 不再接受多个同动作 target；语义不同的可点击目标必须登记为不同 Element，参数实例则写入 Region memory。
 同一Variant内已知控件通过element_ref绑定；只改写名称不会创建新Element。空ref候选只有审核为new才进入

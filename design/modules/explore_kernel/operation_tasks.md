@@ -53,6 +53,8 @@ Luna根据精确任务卡探索 Back、Cancel、Delete、导航或环境恢复�
 恢复动作照常进入 Attempt/Transition，不能用相似 Operation反复替代焦点。
 同一 canonical Operation 若在当前 State 另有尚未结束的本地 Task，Scheduler 可以切换到该任务；已经
 `recorded/verified/failed` 的本地 binding 不能替代来源任务，也不能因当前 Region 可见就跳过返回来源 State。
+当前 State 没有开放本地 binding 时，任务卡不显示来源 Variant 的旧 `element_ref`。若截图中目标控件实际可见但
+当前 Variant 漏报，Luna可提交空 Element ref 并引用任务卡稳定 `co`，框架补建当前本地 binding 后再切换任务。
 
 若当前不在来源，任务卡从 Region可见性关系规划到目标 Region与目标 canonical binding。精确来源
 Variant证据优先；此前未见 State中的新 Variant只有在当前本地 Operation共享 canonical identity，

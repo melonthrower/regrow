@@ -494,6 +494,7 @@ def _turn(
     if page_report is not None:
         def parameterized(operation):
             return {
+                "operation_ref": "",
                 "parameter_status": "none",
                 "parameter_summary": "无参数",
                 **operation,
@@ -615,6 +616,21 @@ def test_operation_report_requires_parameter_confirmation_fields():
         parse_turn(raw, has_pending_action=False)
 
 
+def test_operation_report_requires_and_parses_stable_operation_ref():
+    raw = _turn(screen=_new_screen(), page_report=_report())
+    operation = raw["page_report"]["regions"][0]["elements"][0][
+        "operations"][0]
+    operation["operation_ref"] = "co7"
+
+    parsed = parse_turn(raw, has_pending_action=False)
+    assert parsed.page_report.regions[0].elements[0].operations[
+        0].operation_ref == "co7"
+
+    operation.pop("operation_ref")
+    with pytest.raises(ValueError, match="operation_ref"):
+        parse_turn(raw, has_pending_action=False)
+
+
 def test_operation_report_parses_observed_parameter_summary():
     raw = _turn(screen=_new_screen(), page_report=_report())
     operation = raw["page_report"]["regions"][0]["elements"][0]["operations"][0]
@@ -628,6 +644,49 @@ def test_operation_report_parses_observed_parameter_summary():
 
     assert report.parameter_status == "observed"
     assert report.parameter_summary == "可选 Digital、Analog；未逐项执行"
+
+
+def test_incremental_element_can_bind_an_existing_region_operation():
+    ledger = _seed_ledger()
+    report = parse_turn(
+        _turn(
+            screen=_known_screen(),
+            page_report={
+                "regions": [{
+                    "region_ref": "r1",
+                    "name": "秒表显示与控制",
+                    "summary": "显示计时并提供主要控制",
+                    "memory": "当前又看见同一开始功能的本地入口。",
+                    "elements": [{
+                        "element_ref": "",
+                        "name": "当前可见开始入口",
+                        "operations": [{
+                            "operation_ref": "co1",
+                            "action": "click", "target": "开始当前秒表",
+                            "handling": "explore", "reason": "绑定已有功能。",
+                            "parameter_status": "none",
+                            "parameter_summary": "无参数",
+                        }],
+                    }],
+                    "region_operations": [],
+                }],
+                "survey_complete": True,
+                "coverage_note": "补充当前可见入口。",
+            },
+        ),
+        has_pending_action=False,
+    ).page_report
+
+    applied = apply_page_report(ledger, state_id="s1", report=report)
+
+    assert applied.ok is True
+    added = next(
+        item for item in applied.ledger.operations.values()
+        if item.operation_id != "o1")
+    assert added.canonical_operation_id == "co1"
+    assert applied.ledger.canonical_operations["co1"].operation_ids == [
+        "o1", added.operation_id]
+    assert len(applied.ledger.canonical_operations) == 1
 
 
 def test_previous_action_parses_owner_bound_parameter_info():
@@ -984,8 +1043,10 @@ def test_response_schema_requires_operation_and_pending_parameter_fields():
 
     assert "parameter_status" in element_operation["required"]
     assert "parameter_summary" in element_operation["required"]
+    assert "operation_ref" in element_operation["required"]
     assert "parameter_status" in region_operation["required"]
     assert "parameter_summary" in region_operation["required"]
+    assert "operation_ref" in region_operation["required"]
     assert "parameter_info" in previous["required"]
     assert previous["properties"]["parameter_info"]["anyOf"][0][
         "properties"]["status"]["enum"] == ["none", "observed"]
@@ -3483,7 +3544,7 @@ def test_recorded_current_binding_cannot_replace_task_source():
     bound = runtime._bind_action(focus, requested)
 
     assert card["required_source_state_ref"] == "s1"
-    assert card["element_ref"] == "el1"
+    assert card["element_ref"] == ""
     assert "当前 State 不能完成这个操作任务" in card["instruction"]
     assert "不能完成当前焦点" in runtime._validate_action(focus, bound)
 
@@ -3504,7 +3565,7 @@ def test_agent_context_keeps_context_specific_region_operations_separate():
         "elements"][0]["operations"][0]
 
     assert card["operation_ref"] == "co1"
-    assert card["element_ref"] == "el1"
+    assert card["element_ref"] == ""
     assert current_operation["operation_ref"] == "co2"
 
 

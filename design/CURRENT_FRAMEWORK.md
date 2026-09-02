@@ -160,9 +160,9 @@ Page 在这里只提供当前功能对象的上下文，不成为 Operation owne
 Operation批量调用，分别对应首次Alarms/Stopwatch/Timer复用；Timer返回已知World时为0次。错误`+`候选在
 同一错误双帧的正式批量Prompt重放中3/3拒绝，但live本轮Alarms漏报了顶部`+`，因此尚未形成该错误候选的
 fresh-live拒绝正例，也不是Luna-only完整验收。
-当前限制：已知 State 的增量 `page_report` 若新增一个与该 State 既有 Operation语义相同的本地绑定，尚不会
-触发上述批量审核。原图续跑因此留下 `co25/co167` 两个同名 `1 m 预设倒计时`，正式bundle以歧义失败；
-“返回已知页面不重审 Region”仍成立，但新增 Operation 必须进入独立去重审核，当前接线尚未覆盖。
+已知 State 的增量 `page_report` 若补充当前 Variant 漏掉的 Element，可在 Operation 上引用任务卡或当前 Region
+已有的稳定 `co`，由 runtime 校验 Region、owner scope、action 和 direction 后建立本地 binding；不重审 Region，
+也不按 target 文字匹配。真正的新功能仍用空 `operation_ref`，不会借旧 `co`。
 该故障的直接Element漂移路径现由ref合同覆盖：`page_report`中的Region/Element都携带ref字段；已知
 State/Variant中的对象复制当前清单已有ref，真正新候选填空。新Page/State可引用已有region_ref作为复用提示，
 runtime先降为临时空ref候选再走Region Reviewer；来源Variant的element_ref同时清空，不能跨Variant借用。
@@ -205,6 +205,8 @@ ActionAttempt；模型不再输出 `purpose/operation_ref`。一次动作若顺�
 保持 active，不再召回模型侧候选或接收 `satisfied_operation_refs`。同一前置 owner 在当前 Focus 中执行但
 没有 State 进展后，相同 operation/action/direction/text 且点位距离不超过 25/1000 的近重复会被拒绝；
 明显改变点位仍可真实重新定位。绕行动作继续进入当前 Focus 的最近动作与尝试预算。
+操作任务不在准确来源 State、且当前没有尚待执行的本地 binding 时，任务卡的 `element_ref` 为空，不再暴露
+其他 Variant 的旧 `el`。Luna可用增量 `page_report` 为当前可见的新 Element 引用焦点 `co`，或导航回来源 State。
 空 owner 的 survey/route/recover 没有 Operation binding；模型若误填 completed owner，runtime 直接丢弃而不重调
 Luna，并按前后图位移或落地 State 结算动作。该路径不验证任何 Element/Region Operation。
 Region 边界区分普通展示变化与独立任务表面：列表成员只增加被动信息、同质字段或原有操作时保持列表 Region Variant；

@@ -118,6 +118,8 @@ Add/Save后 binding消失时，恢复该精确 RegionVariant本身就是后续�
 
 模型动作不再携带 purpose 或 Operation ID。非空 `owner_ref` 由框架在当前 Variant 中按 action/direction
 唯一解析；空 owner 表示调查、恢复、Back 或 Wait。参数实例不逐值建立 Operation，同质值只选一个代表。
+页面清单中的 Operation 另带 `operation_ref`：已知当前绑定复制稳定 `co`，真正新功能留空；已知 State
+遗漏的当前 Element 可用任务卡 `co` 建立新本地 binding，不复用其他 Variant 的旧 `el`。
 动作后新 Region 尚无正式编号，因此主 Agent 不提前猜 `region_ref`。页面清点分配编号后，现有 Region Reviewer
 在同一次身份调用中判断来源 Operation 是否显露当前前景 Region；框架把通过精确 Transition 校验的结果保存，
 不增加一轮模型调用。

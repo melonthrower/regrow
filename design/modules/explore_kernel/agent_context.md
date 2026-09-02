@@ -152,6 +152,9 @@ Focus Task，实际 owner 由 `action.operation_ref` 保存并关闭它自己的
 重新规划。相同 Region中若 canonical effect因 Variant冲突，路线状态为 ambiguous，不允许用同形按钮替代。
 当前 State 只有已经结束的同 canonical binding 时，不把它投影成可执行当前 binding；任务卡继续给出
 准确来源 State。这样目标页面中已经选中的导航按钮不会被再次点击并误记为 no-effect failure。
+当前没有可执行 binding 时，任务卡的 `element_ref` 为空，不泄露其他 Variant 的旧 Element 编号；若目标控件
+确实出现在最新截图但当前 Variant 漏报，Luna用增量 `page_report` 提交空 `element_ref` 并复制任务卡的稳定
+`operation_ref=co...`，由框架建立本地 binding。
 
 Region identity、Operation identity 和 Operation result 仍分别审核。Region memory 和模型理由
 都不能更改 owner/action 真值，也不能把遮挡背景、外部应用或未登记候选写成已验证功能。

@@ -156,32 +156,6 @@ ELEMENT_IDENTITY_PROMPT = """\
 """
 
 
-PAGE_RELATION_SCHEMA: Dict[str, Any] = {
-    "type": "object",
-    "properties": {
-        "relation": {"type": "string", "enum": [
-            "same_page", "different_page", "uncertain"]},
-        "matched_page_ref": {"type": "string"},
-        "proposed_page_name": {"type": "string"},
-        "reason": {"type": "string", "minLength": 1},
-    },
-    "required": [
-        "relation", "matched_page_ref", "proposed_page_name", "reason"],
-    "additionalProperties": False,
-}
-
-
-PAGE_RELATION_PROMPT = """\
-你只根据结构化文字事实判断当前真实动作落地后，主要功能目的地是否仍属于候选 Page。你不判断坐标、Region 身份或动作成功。
-
-Page 以主要功能目的地为边界。顶层导航选中项、主要内容的功能对象和用户当前完成的核心工作共同决定 Page；相同应用外壳、Toolbar、Sidebar、Library 或 Inspector 不能单独证明 same_page。菜单、对话框、Sheet、局部展开、选择模式和状态控件变化通常仍属于来源 Page 的新 State。different_page 的 matched_page_ref 只能引用来源以外的另一个已知 Page；若目标是尚未登记的新 Page，matched_page_ref 必须为空，不能同时引用 source.page_ref。
-
-opening_action 的 target 只说明动作意图，不能证明真实目的地。Back、Return、Close、返回上级等动作依赖当前导航栈，绝不能根据名称猜会回到哪个 Page。必须先比较 current_proposal 的主要内容、当前核心工作和候选 Page 的 Region/Operation；若当前主要内容明确匹配某个候选，就返回该候选。侧栏、标题或父级导航变化不能覆盖仍然清楚可见的主要内容证据。
-
-优先检查 source/neighbor 候选，再检查 global 候选。若当前主要目的与一个候选一致，返回 same_page 和该 page_ref；若与另一个已知候选一致，返回 different_page 和该 page_ref；若所有候选都不一致且当前主要目的清楚，返回 different_page、matched_page_ref 为空并给出简短 proposed_page_name。证据冲突时返回 uncertain。不要仅因布局位置、通用 Main Content 名称或共享 Region 相同而合并 Page。
-"""
-
-
 RESUME_STATE_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -346,23 +320,6 @@ class QwenExplorerAgent:
             return dict(properties)
         return result
 
-    def resolve_page(self, *, payload: Dict[str, Any]) -> Dict[str, Any]:
-        result = self._call(
-            role="modular_page_relation",
-            system_prompt=(PAGE_RELATION_PROMPT
-                           + schema_instruction(PAGE_RELATION_SCHEMA)),
-            user_prompt="输入：\n" + json.dumps(
-                payload, ensure_ascii=False, indent=2),
-            screenshots=[],
-        )
-        properties = result.get("properties")
-        if (not isinstance(result.get("relation"), str)
-                and result.get("type") == "object"
-                and isinstance(properties, Mapping)
-                and isinstance(properties.get("relation"), str)):
-            return dict(properties)
-        return result
-
     def review_operation_identities(
         self,
         *,
@@ -487,7 +444,6 @@ class CodexExplorerAgent(QwenExplorerAgent):
             "modular_region_identity": REGION_IDENTITY_SCHEMA,
             "modular_operation_identity": OPERATION_IDENTITY_SCHEMA,
             "modular_element_identity": ELEMENT_IDENTITY_SCHEMA,
-            "modular_page_relation": PAGE_RELATION_SCHEMA,
             "modular_resume_page_candidates": RESUME_PAGE_CANDIDATES_SCHEMA,
             "modular_resume_state_candidates": RESUME_STATE_CANDIDATES_SCHEMA,
             "modular_resume_state": RESUME_STATE_SCHEMA,
@@ -653,7 +609,6 @@ __all__ = [
     "ELEMENT_IDENTITY_SCHEMA",
     "OpenAIAPIExplorerAgent",
     "OPERATION_IDENTITY_SCHEMA",
-    "PAGE_RELATION_SCHEMA",
     "QwenExplorerAgent",
     "REGION_IDENTITY_SCHEMA",
     "RESUME_PAGE_CANDIDATES_SCHEMA",

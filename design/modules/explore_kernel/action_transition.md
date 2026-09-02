@@ -115,9 +115,9 @@ Transition 的 action 使用 ActionAttempt 中的真实本地 Operation binding�
 时不猜测。Region 后续确认复用时同步改写两组引用。正式 bundle 把它投影为原
 action attempt 的 `evidence.revealed_region_refs`，来源仍由 Operation owner 反查，所以没有第二套动作边或图真值。
 
-同一 pending Attempt 的主 Agent Page 提案若连续四次仍与 Page Resolver 冲突，runtime 按
-`false_arrival/uncertain` 收束：丢弃该轮 completed owner，不验证 Operation、不建 Transition，保留
-来源位置并清空 confirmed frame，下一轮只根据最新截图重新识别。该上限只解决纠正循环，不替代 Page identity。
+待结算动作的 Page/State 由查看最新完整截图的主 Agent 报告。runtime 不再调用纯文字
+Page Resolver，因此 Page 文字分歧不会丢弃 completed owner、阻止 Operation 验证或中断 Transition 写入。
+结构、引用归属、Region 身份和真实前后图证据的原有校验仍保留。
 
 ## 已验证点击锚点
 

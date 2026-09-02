@@ -1955,34 +1955,6 @@ def test_agent_still_rejects_incomplete_schema_envelope():
     assert "只修正这个具体问题" in prompts[1]
 
 
-def test_page_relation_call_is_text_only():
-    agent = object.__new__(QwenExplorerAgent)
-    calls = []
-
-    def _call(**kwargs):
-        calls.append(kwargs)
-        return {
-            "relation": "different_page",
-            "matched_page_ref": "",
-            "proposed_page_name": "Records",
-            "reason": "顶层目的和主内容均已改变。",
-        }
-
-    agent._call = _call
-    result = agent.resolve_page(payload={
-        "source": {"page_ref": "p1"},
-        "current_proposal": {"page_name": "Records"},
-        "candidate_pages": [],
-    })
-
-    assert result["relation"] == "different_page"
-    assert calls[0]["role"] == "modular_page_relation"
-    assert calls[0]["screenshots"] == []
-    assert "opening_action 的 target 只说明动作意图" in (
-        calls[0]["system_prompt"])
-    assert "绝不能根据名称猜会回到哪个 Page" in calls[0]["system_prompt"]
-
-
 def test_resume_location_reuses_page_identity_and_adds_only_state_role():
     agent = object.__new__(QwenExplorerAgent)
     calls = []
@@ -5731,25 +5703,6 @@ class _Agent:
             for item in _kwargs["payload"]["current_regions"]
         ]}
 
-    @staticmethod
-    def resolve_page(*, payload):
-        proposal = payload["current_proposal"]
-        source_ref = payload["source"]["page_ref"]
-        if proposal["identity"] == "new_page":
-            return {
-                "relation": "different_page",
-                "matched_page_ref": "",
-                "proposed_page_name": proposal["page_name"],
-                "reason": "测试中的新主要功能页面。",
-            }
-        return {
-            "relation": "same_page",
-            "matched_page_ref": proposal["page_ref"] or source_ref,
-            "proposed_page_name": "",
-            "reason": "测试中的同一主要功能页面。",
-        }
-
-
 class _Env:
     vm_platform = "desktop"
 
@@ -5765,6 +5718,50 @@ class _Env:
         self.actions.append(action)
         self.observation = {"screenshot": self.after}
         return self.observation
+
+
+def test_runtime_settles_pending_report_without_page_resolver(tmp_path):
+    first = _turn(screen=_new_screen(), page_report=_report())
+    execute = _turn(
+        screen=_known_screen(),
+        action={
+            "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "point_1000": [500, 700], "text": "", "direction": "",
+            "amount": 650, "operation_ref": "o1",
+        },
+    )
+    settle = _turn(
+        screen=_known_screen(),
+        page_report=_report(),
+        previous={
+            "attempt_ref": "a1", "outcome": "success",
+            "task_result": "completed", "visible_result": "秒表已开始计时。",
+            "corrected_target": "", "reason": "前后图显示开始操作生效。",
+        },
+        finish=True,
+    )
+
+    class _NoPageResolverAgent(_Agent):
+        @staticmethod
+        def resolve_page(*, payload):
+            pytest.fail(f"Page Resolver must not be called: {payload}")
+
+    env = _Env(_png("white"), _png("gray"))
+    runtime = ExplorationRuntime(
+        env=env,
+        app_name="clocks",
+        platform="desktop",
+        output_root=str(tmp_path),
+        agent=_NoPageResolverAgent([
+            (first, False), (execute, False), (settle, True),
+        ]),
+        max_actions=2,
+    )
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == "complete"
+    assert runtime.ledger.attempts["a1"].outcome == "success"
 
 
 def test_runtime_finishes_partial_when_only_failed_gaps_remain(tmp_path):
@@ -6500,204 +6497,6 @@ def test_known_state_recheck_detects_a_new_element_in_an_existing_region():
         ledger, state_id="s1", report=report) is True
 
 
-def test_pending_new_state_is_rejected_when_text_resolver_finds_new_page(
-        tmp_path):
-    records_report = {
-        "regions": [{
-            "name": "Records Main Content",
-            "summary": "项目记录的主要功能内容",
-            "operations": [{
-                "action": "click",
-                "target": "Open record details",
-                "handling": "record",
-                "reason": "当前页面的记录入口。",
-            }],
-        }],
-        "survey_complete": True,
-        "coverage_note": "Records 页面结构已完整清点。",
-    }
-    previous = {
-        "attempt_ref": "a1",
-        "outcome": "success",
-        "task_result": "completed",
-        "visible_result": "顶层目的切换到 Records，主内容显示项目记录。",
-        "corrected_target": "",
-        "reason": "前后图显示进入 Records 主要页面。",
-    }
-    wrong_state = {
-        "identity": "new_state",
-        "page_ref": "p1",
-        "page_name": "Stopwatch",
-        "page_summary": "秒表功能页面",
-        "state_ref": "",
-        "state_name": "Records View",
-        "state_summary": "主要内容已切换为项目记录",
-    }
-    corrected_page = {
-        **wrong_state,
-        "identity": "new_page",
-        "page_ref": "",
-        "page_name": "Records",
-        "page_summary": "项目记录主要页面",
-        "state_name": "Default Records View",
-    }
-
-    class _PageAgent(_Agent):
-        @staticmethod
-        def resolve_page(*, payload):
-            return {
-                "relation": "different_page",
-                "matched_page_ref": "",
-                "proposed_page_name": "Records",
-                "reason": "主要内容和当前目的均从秒表切换为项目记录。",
-            }
-
-    agent = _PageAgent([
-        (_turn(screen=_new_screen(), page_report=_report()), False),
-        (_turn(screen=_known_screen(), action={
-            "kind": "click", "purpose": "execute", "target": "开始按钮",
-            "point_1000": [500, 700], "text": "", "direction": "",
-            "amount": 650, "operation_ref": "o1",
-        }), False),
-        (_turn(
-            screen=wrong_state, page_report=records_report,
-            previous=previous), True),
-        (_turn(
-            screen=corrected_page, page_report=records_report,
-            previous=previous), True),
-        (_turn(screen={
-            **corrected_page,
-            "identity": "known",
-            "page_ref": "p2",
-            "state_ref": "s2",
-        }, finish=True), False),
-    ])
-    env = _Env(_png("white"), _png("gray"))
-    runtime = ExplorationRuntime(
-        env=env,
-        app_name="workspace",
-        platform="desktop",
-        output_root=str(tmp_path),
-        agent=agent,
-        max_actions=2,
-    )
-
-    result = runtime.run(env._get_obs())
-
-    assert result.status == "complete"
-    assert [(page.page_id, page.name) for page in runtime.ledger.pages.values()] == [
-        ("p1", "Stopwatch"), ("p2", "Records")]
-    assert runtime.ledger.attempts["a1"].target_state_id == "s2"
-    assert "identity=new_page" in agent.contexts[3]["状态栏"]
-    assert any(
-        item["kind"] == "page_relation_reviewed"
-        and item["payload"]["relation"] == "different_page"
-        for item in runtime.ledger.events)
-
-
-def test_page_relation_accepts_known_destination_when_reports_agree():
-    ledger = _seed_ledger()
-    ledger.pages["p2"] = Page(
-        page_id="p2", name="Alarms", summary="闹钟页面", state_ids=["s2"])
-    ledger.states["s2"] = PageState(
-        state_id="s2", page_id="p2", name="空闹钟列表",
-        summary="当前没有闹钟", screenshot_ref="screenshots/alarms.png",
-        survey_complete=True, inventory_passes=1,
-    )
-    ledger.attempts["a1"] = ActionAttempt(
-        attempt_id="a1", task_id="t1", source_state_id="s2",
-        purpose="execute", action={"kind": "click", "target": "World 标签"},
-        before_ref="action_attempts/a1/before.png",
-    )
-
-    class _KnownDestinationAgent:
-        @staticmethod
-        def resolve_page(*, payload):
-            assert payload["source"]["page_ref"] == "p2"
-            assert payload["current_proposal"]["page_ref"] == "p1"
-            return {
-                "relation": "different_page",
-                "matched_page_ref": "p1",
-                "proposed_page_name": "",
-                "reason": "当前主要功能已从 Alarms 返回已知 World 页面。",
-            }
-
-    runtime = object.__new__(ExplorationRuntime)
-    runtime.ledger = ledger
-    runtime.pending_attempt_id = "a1"
-    runtime.agent = _KnownDestinationAgent()
-    turn = parse_turn(
-        _turn(
-            screen=_known_screen(),
-            page_report=_report(),
-            previous={
-                "attempt_ref": "a1",
-                "outcome": "success",
-                "task_result": "completed",
-                "visible_result": "World 标签已选中并显示世界时钟空列表。",
-                "corrected_target": "",
-                "reason": "动作后主要内容切换到 World。",
-            },
-        ),
-        has_pending_action=True,
-        pending_attempt_id="a1",
-    )
-
-    assert runtime._page_relation_issue(turn) == ""
-    reviewed = runtime.ledger.events[-1]
-    assert reviewed["kind"] == "page_relation_reviewed"
-    assert reviewed["payload"]["matched_page_ref"] == "p1"
-
-
-def test_page_relation_drops_source_ref_for_a_new_destination():
-    ledger = _seed_ledger()
-    ledger.attempts["a1"] = ActionAttempt(
-        attempt_id="a1", task_id="t1", source_state_id="s1",
-        purpose="execute", action={"kind": "click", "target": "Bluetooth"},
-        before_ref="action_attempts/a1/before.png",
-    )
-
-    class _NewDestinationAgent:
-        @staticmethod
-        def resolve_page(*, payload):
-            assert payload["source"]["page_ref"] == "p1"
-            return {
-                "relation": "different_page",
-                "matched_page_ref": "p1",
-                "proposed_page_name": "Bluetooth",
-                "reason": "主要功能已经从 Network 切换到 Bluetooth。",
-            }
-
-    runtime = object.__new__(ExplorationRuntime)
-    runtime.ledger = ledger
-    runtime.pending_attempt_id = "a1"
-    runtime.agent = _NewDestinationAgent()
-    turn = parse_turn(
-        _turn(
-            screen={
-                **_new_screen(), "page_name": "Bluetooth",
-                "page_summary": "蓝牙设置页面", "state_name": "无设备",
-                "state_summary": "未检测到蓝牙设备",
-            },
-            page_report=_report(),
-            previous={
-                "attempt_ref": "a1", "outcome": "success",
-                "task_result": "completed",
-                "visible_result": "Bluetooth 页面已经出现。",
-                "corrected_target": "", "reason": "主内容已切换。",
-            },
-        ),
-        has_pending_action=True,
-        pending_attempt_id="a1",
-    )
-
-    assert runtime._page_relation_issue(turn) == ""
-    normalized = runtime.ledger.events[-2]
-    reviewed = runtime.ledger.events[-1]
-    assert normalized["kind"] == "page_relation_source_ref_cleared"
-    assert reviewed["payload"]["matched_page_ref"] == ""
-
-
 def test_redundant_known_report_without_action_requires_immediate_progress(
         tmp_path):
     first = _turn(screen=_new_screen(), page_report=_report())
@@ -7019,7 +6818,6 @@ def test_unbound_route_ignores_reported_operation_completion(
     runtime.pending_before = b"before"
     runtime.pending_action_error = ""
     runtime.state_identity_rechecks = set()
-    runtime.page_relation_conflict_counts = {}
     runtime.pending_report_rejection_counts = {}
     runtime.pending_report_correction = {}
     monkeypatch.setattr(

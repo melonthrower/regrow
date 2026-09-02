@@ -81,12 +81,8 @@ survey scroll 必须有最新截图中的截断、滚动条、连续内容延伸
 主 Agent 若仍在完整清点报告上附带动作，适配器保留原始回复但在解析前确定性丢弃动作，不为这个互斥分支重调模型，也不执行猜测动作。
 Region 的整体能力聚合两者，不复制子操作。Region 级 `CanonicalOperation` 是主 Agent唯一看到的稳定命令身份；每个 Variant 仍在框架内部保留自己的本地 Element、Operation、任务、状态和结果绑定。常规额外视觉角色只批量判断跨页区块
 身份，不审核或规划主 Agent；该角色的稳定判断原则位于自身系统提示，每轮用户消息只传截图和候选区块。
-动作落地且带结构报告时另有一个纯文字 Page Resolver：它只读取来源 Page、已验证邻居、全局紧凑 PageCard 和当前
-主要功能事实，不接收截图。共享应用外壳不能把新的主要功能目的地降为旧 Page 的 State；结论冲突或不确定时，
-待结算动作保持不变并要求主 Agent重报，错误身份不会先写入图。`different_page` 若错误地同时引用来源 Page，
-runtime 清空这条自相矛盾的来源引用，保留“不同页面”结论；新目的地不会因此塞回来源 Page。
-Back/Return/Close 的 target 只作动作意图，Resolver 必须优先比较当前主要内容和候选 Page，不能按动作名称猜目的地。
-Page 确定后，Region Reviewer 的候选先用文字/Operation
+动作落地后，查看最新完整截图的主 Agent 直接提交 Page/State 报告。runtime 只校验结构、已知引用和
+State 归属，不再调用纯文字 Page Resolver，也不因 Page 文字分歧阻塞 ActionAttempt 结算。Region Reviewer 的候选先用文字/Operation
 结构 shortlist 到最多两个代表 State，再传完整截图确认；Reviewer 已确认 Region 相同后，仍只有其在
 `shared_operations` 中明确配对的本地 Operation 才共享 canonical 身份，框架不按 Operation 字符串自动补配。
 同一 Reviewer 回复若把完全相同的 `current_operation_ref -> known_operation_ref` 同时报为
@@ -261,9 +257,8 @@ pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 sou
 不能用控件名称、结果区名称或 after 新对象替代，function info 也只能更新卡中列出的 Region。
 同一 Page 中若两个 ElementOperation 的 Element 名、非通用 target、action/scope/direction 和已确认参数状态完全一致，
 任一 binding verified 后框架自动把另一 binding 记为 recorded 并关闭其 Task；不同 Region/Canonical ID 和原始证据不合并。
-同一 pending 的主 Agent Page 提案若连续四次仍与 Page Resolver 冲突，runtime 按 false arrival 收束：
-不接受 completed owner、不验证 Operation、不建 Transition，保留来源位置并清空 confirmed frame，下一轮
-只依据最新截图重新识别；这样 Page identity 门禁不会变成无上限纠正循环。
+待结算动作的 Page/State 由主 Agent 根据最新截图报告；Page 不再有第二个纯文字门禁。
+动作完成、Transition 和 Region 可见变化仍分别由 owner 引用、before/action/after 和 Region Reviewer 校验。
 
 每个 Region 保留自然语言 `memory`，概括功能、当前状态、可见参数值域、同质代表、是否显露不同结构和 gap。
 v5 不再只依赖 memory 判断参数覆盖：每条新 Operation 必填结构化参数确认状态与说明，框架把清单当前帧或

@@ -23,19 +23,9 @@
 主要功能目的地是 Page 边界：顶层导航切换到另一主要功能时登记新 Page。同一功能内部打开添加或设置对话框、
 弹层、选择器仍属于原 Page；State 只用于这类操作集或功能组织发生变化的情况。
 
-真实动作落地且主 Agent 同轮提交 `page_report` 时，runtime 会在写账前调用一次纯文字 Page Resolver。输入只含
-来源 Page/State、入口及可见结果、当前 Page/State 提案和紧凑 PageCard；候选按来源 Page、已验证图邻居、其余全局
-Page 排序。PageCard 汇总该 Page 的名称、State 摘要、Region 摘要和 canonical Operation target，不附截图或完整历史。
-Resolver 只回答 `same_page / different_page / uncertain`：共享 Sidebar、Toolbar 或应用外壳不能单独证明同页，
-顶层导航选中项、主要功能对象和当前核心工作才决定 Page；菜单、Sheet、局部面板和选择状态通常仍留在来源 Page。
-动作 target 只表示意图，尤其 Back/Return/Close 不能证明真实返回目的地；Resolver 必须先比较
-`current_proposal` 的主要内容和候选 Page 的 Region/Operation，再使用导航外壳和动作文字作辅助。
-`different_page` 匹配另一个已知 Page 时，若主 Agent 已用 `known/new_state` 报告同一个 `page_ref`，两者结论一致，
-runtime 直接继续 State 绑定和动作结算；只有匹配结果与主 Agent 提案冲突时才给出精确
-`known/new_page/new_state` 纠正并在下一轮复用原 before/after。
-`different_page` 不能同时匹配来源 Page；若 Resolver 错误返回来源编号，runtime 清空该编号并保留“不同页面”
-结论。目标若不匹配其他已知 Page，主 Agent 的 `new_page` 提案可继续绑定，不会被错误降为来源 Page 的 State。
-`uncertain` 或非法引用同样 fail closed，不先写一条可能错误的图边。
+真实动作落地后，查看最新完整截图的主 Agent 直接提交 Page/State 报告。位置模块只校验
+结构、已知引用和 State 归属；不再另调一个不看截图的 Page Resolver，也不让 Page 分歧阻塞动作结算。
+新 Region 的稳定身份仍由 Region Reviewer 使用当前和候选完整截图复核。
 
 同一页面的滚动位置、焦点、悬停、时间和普通数值变化不建立新状态；只有后续可执行操作集合或功能组织实质变化时，
 才在已有 Page 下登记新 State。
@@ -57,8 +47,7 @@ runtime 直接继续 State 绑定和动作结算；只有匹配结果与主 Agen
 
 ## 当前限制
 
-Page Resolver 是动作落地时的文字关系复核，不是全局截图检索。没有待结算动作的自然加载新 State 仍由主 Agent报告；
-PageCard 的语义归纳也可能出错，因此 `uncertain` 保留待处理动作并要求重判，后续仍允许依据更多图边合并重复 Page。
+Page 语义仍由主 Agent 提供，可能出现误分或重复；它只用于组织和理解，不应代替 Region 身份与真实动作证据。
 
 ## Resume 定位
 

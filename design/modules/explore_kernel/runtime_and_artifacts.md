@@ -3,7 +3,7 @@
 ## 主循环职责
 
 `runtime.py` 只编排固定顺序：前景检查、选择内部 Task、投影 Semantic Exploration Focus、调用主 Agent、
-暂存 Page/State、按需做纯文字 Page 关系复核、按 owner/action 自动结算上一动作、写页面清单、按需调用
+暂存 Page/State、按 owner/action 自动结算上一动作、写页面清单、按需调用
 区块身份判断、绑定并投递一个动作、保存 checkpoint。语义判断不散落在循环分支中。
 
 模型动作的非空 `owner_ref` 在当前 State 的 Variant 中唯一解析本地 Operation；解析后的
@@ -11,14 +11,9 @@
 completed Element/Region action 与真实 primitive 一致，再关闭实际 Operation 的派生 Task。一次动作可完成另一个
 owner，但原 Focus Task 不会被错误释放；不再召回或接收模型侧 `satisfied_operation_refs`。
 
-待结算动作落地且带 `page_report` 时，Page Resolver 先比较来源/邻居/全局 PageCard 与当前提案，不接收截图。
-若它找出另一个已知 Page，且主 Agent 已用 `known/new_state` 报告同一个 `page_ref`，runtime 接受一致结论并继续结算；
-匹配结果与主 Agent 提案冲突或 Resolver 无法确定时，才在写账和结算前给主 Agent具体纠正，保留同一个 ActionAttempt
-供下一轮重新报告。这样共享应用外壳不会把新 Page 降成旧 Page 的 State，也不会为已经一致的关系结论重复调用 Resolver。
-若同一 pending Attempt 连续四次仍无法让主 Agent Page 提案与 Resolver 对齐，runtime 以
-`page_relation_conflict_budget_exhausted` 记录 false arrival：用空 completed owner 把 Attempt 结算为
-no-effect/uncertain，不验证 Operation、不建边、不接受冲突 page_report，并清除 confirmed frame，强制下一轮
-从最新截图重新识别。该门禁避免 Page 纠正无限消耗模型调用。
+待结算动作的 Page/State 报告由查看最新完整截图的主 Agent 直接提交。runtime 只校验
+结构、已知引用和 State 归属，不再另调纯文字 Page Resolver，也不因第二个模型的 Page 分歧
+阻塞 ActionAttempt 结算。Region 身份仍由查看当前与候选完整截图的 Region Reviewer 独立复核。
 
 模块化 resume 复用原 run 目录。`ArtifactStore` 初始化时扫描已有 `frame_*.png`，从最大编号继续写，不覆盖旧截图；
 ledger 的 counter 继续生成新的 State/Region/Operation/Task/Attempt/Event 编号。旧 `modular_completion.json` 在成功定位后
@@ -33,7 +28,7 @@ Resume 的前景归属门位于 ledger load/location 之前；外部 Settings �
 `resume_scope_unresolved`，不能进入候选调用。定位失败前旧 `exploration_ledger.json/events.jsonl/completion` 均保持原样。
 随后，若一个已完成 known State 收到材料上不同的完整 Region 组合，runtime 先拒绝该重复清单并触发一次 State Identity
 重判；重判上下文按需附带候选旧 State 的持久 Region/Element/Operation 记录。再次确认 `known` 时丢弃新分块并复用旧
-State，确认 `new_state` 时才接受新清单。Page Resolver 判断 Page，这条保护只防止 State 被加性污染，不以 Region 差异
+State，确认 `new_state` 时才接受新清单。这条保护只防止 State 被加性污染，不以 Region 差异
 直接决定 State，也不代替 Region Reviewer。
 
 区块身份调用先用文字/操作结构把候选限制到最多两个代表 State，再把当前和 shortlist occurrence 所属的

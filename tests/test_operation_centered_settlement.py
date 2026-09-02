@@ -278,7 +278,6 @@ def test_zero_movement_scroll_is_no_effect_even_when_model_marks_region_complete
     runtime.pending_attempt_id = "a1"
     runtime.pending_before = b"before"
     runtime.state_identity_rechecks = set()
-    runtime.page_relation_conflict_counts = {}
     runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
     monkeypatch.setattr(
         "gui_rewalk.src.core.explore.runtime.visible_change_ratio",
@@ -381,7 +380,6 @@ def _runtime_for_pending_report_budget(monkeypatch):
     runtime.pending_report_rejection_counts = {}
     runtime.pending_report_correction = {}
     runtime.state_identity_rechecks = set()
-    runtime.page_relation_conflict_counts = {}
     runtime.restart_recovery_task_id = ""
     runtime.restarted_recovery_task_ids = set()
     runtime.actions_used = 1
@@ -593,7 +591,6 @@ def test_identical_frame_click_is_no_effect_even_when_model_marks_owner_complete
     runtime.pending_attempt_id = "a1"
     runtime.pending_before = b"before"
     runtime.state_identity_rechecks = set()
-    runtime.page_relation_conflict_counts = {}
     runtime.restart_recovery_task_id = ""
     runtime.restarted_recovery_task_ids = set()
     runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
@@ -642,7 +639,6 @@ def test_unbound_parameter_info_is_ignored_when_owner_is_not_completed(
     runtime.pending_attempt_id = "a1"
     runtime.pending_before = b"before"
     runtime.state_identity_rechecks = set()
-    runtime.page_relation_conflict_counts = {}
     runtime.restart_recovery_task_id = ""
     runtime.restarted_recovery_task_ids = set()
     runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
@@ -721,7 +717,6 @@ def test_android_input_delivery_error_overrides_completed_owner(monkeypatch):
     runtime.pending_before = b"before"
     runtime.pending_action_error = "input_text_unsupported_non_ascii"
     runtime.state_identity_rechecks = set()
-    runtime.page_relation_conflict_counts = {}
     runtime.restart_recovery_task_id = ""
     runtime.restarted_recovery_task_ids = set()
     runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
@@ -789,7 +784,6 @@ def test_successful_survey_scroll_to_new_state_records_transition(monkeypatch):
     runtime.pending_attempt_id = "a1"
     runtime.pending_before = b"before"
     runtime.state_identity_rechecks = set()
-    runtime.page_relation_conflict_counts = {}
     runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
     monkeypatch.setattr(
         "gui_rewalk.src.core.explore.runtime.visible_change_ratio",
@@ -1027,7 +1021,6 @@ def _same_page_duplicate_element_runtime(*, target):
     runtime.pending_attempt_id = "a2"
     runtime.pending_before = b"not-an-image"
     runtime.state_identity_rechecks = set()
-    runtime.page_relation_conflict_counts = {}
     runtime.restart_recovery_task_id = ""
     runtime.restarted_recovery_task_ids = set()
     runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
@@ -1110,50 +1103,6 @@ def test_pending_context_echoes_exact_dispatched_owner_and_allowed_regions():
         "allowed_function_region_refs": ["r1"],
     }
     assert "operation_ref" not in record
-
-
-def test_repeated_page_conflict_settles_false_arrival_without_verifying_owner():
-    class _Artifacts:
-        @staticmethod
-        def save_attempt_after(attempt_id, _screenshot):
-            return f"action_attempts/{attempt_id}/after.png"
-
-    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
-    runtime.ledger = _ledger()
-    runtime.ledger.current_page_id = "p1"
-    runtime.ledger.current_state_id = "s1"
-    runtime.ledger.current_task_id = "t1"
-    runtime.scheduler = TaskScheduler()
-    runtime.artifacts = _Artifacts()
-    runtime.pending_attempt_id = "a1"
-    runtime.pending_before = b"not-an-image"
-    runtime.state_identity_rechecks = set()
-    runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
-    turn = AgentTurn(
-        app_scope="target_app", strategy="误报到达新 Page", screen=None,
-        previous_action=PreviousActionReport(
-            attempt_ref="a1",
-            element_actions=(CompletedElementAction("el1", "click", True),),
-            reason="预期到达 Alarms，但当前画面仍是 World。",
-        ),
-        page_report=None, action=None, current_task_result="", finish=False,
-        reason="Page proposal conflict",
-    )
-
-    runtime._settle_page_relation_false_arrival(
-        turn,
-        screenshot=b"not-an-image",
-        frame_ref="screenshots/after.png",
-        issue="Page Resolver 与主 Agent 连续冲突。",
-    )
-
-    assert runtime.ledger.attempts["a1"].outcome == "uncertain"
-    assert runtime.ledger.operations["o1"].status == "active"
-    assert runtime.ledger.tasks["t1"].status == "active"
-    assert runtime.pending_attempt_id == ""
-    assert runtime.ledger.transitions == []
-    assert runtime.ledger.events[-1]["kind"] == (
-        "page_relation_conflict_budget_exhausted")
 
 
 def test_detour_attempt_stays_attributed_to_current_focus(monkeypatch):

@@ -93,8 +93,9 @@ Task/Attempt/Transition，不新增持久 Operation 图。
 Add/Save后 binding消失时，恢复该精确 RegionVariant本身就是后续遍历路线，不转化为预先禁止执行的 Operation顺序。
 
 页面清点和操作探索由同一个主 Agent 完成，但由两个任务阶段隔开：首次到达新状态时必须先清点，
-清点完成后才能派发操作。动作落地时的 Page Resolver 是独立纯文字关系调用；区块身份判断仍是唯一单独的视觉判断调用。
-两者都不规划动作或审核动作成功：前者只判断主要功能目的地，后者只批量回答 shortlist 当前/已知区块是否相同。
+清点完成后才能派发操作。动作落地的 Page/State 由查看最新截图的主 Agent 直接报告；
+不再有纯文字 Page Resolver。区块身份判断仍是独立的视觉判断调用，只批量回答 shortlist 当前/已知区块是否相同，
+不规划动作或审核动作成功。
 
 ## Agent 接口
 
@@ -152,8 +153,8 @@ Add/Save后 binding消失时，恢复该精确 RegionVariant本身就是后续�
 - 新账本可用 `--resume <exploration_ledger.json>` 续跑；runtime 以当前实机截图重新定位已知 Page/State，定位
   unresolved 时不修改旧账本。任意新 State 的 resume 仍不支持，必须先由普通遍历登记。
 - 完成是结构闭合：桌面有 7 个、移动有 1 个 Operation 以 `failed` 终态释放，不能把它们描述为功能验证成功。
-- 页面身份由主 Agent首次报告；有待结算动作和结构报告时，再由纯文字 Page Resolver 用来源、已验证邻居和全局
-  PageCard 复核。`uncertain` 时不写账；当前没有为 Page 判别增加截图调用。
+- 页面身份由查看最新完整截图的主 Agent 报告；runtime 只校验结构、已知引用和 State 归属。
+  Page 分歧不再触发额外模型调用或阻塞待结算动作；Region 身份仍独立复核。
 - 本版 owner-centered settlement 与 Region memory 已有 saved/offline 和 Codex-supervised live acceptance；
   尚无固定 Prompt 的无监督 Luna-only 完整 Clock acceptance，两类证据不能合并报告。
 

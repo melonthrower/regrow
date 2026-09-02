@@ -1,12 +1,12 @@
 # Operation 参数确认合同
 
-最后更新：2026-08-29
+最后更新：2026-09-02
 
 ## 目标
 
 每个新登记的 Operation 都必须显式说明参数是否已经确认。参数确认不等于逐项执行：
-无参数操作可由 Luna 直接依据当前截图确认；当前截图已完整显示参数域时也可直接确认；
-只有参数域仍隐藏在选择器或后续应用内表面时，才执行一次现有 Operation 以取得参数证据。
+无参数操作可由 Luna 直接依据当前截图确认；当前截图已显示参数形式、当前值或至少一个代表值时也可直接确认；
+只有连参数形式和代表值都隐藏在选择器或后续应用内表面时，才执行一次现有 Operation 以取得参数证据。
 
 该合同修复当前软 Prompt 的缺口：`Region.memory` 虽要求总结可见值域，但 `recorded`
 Operation 可以在参数仍未知时直接成为终态，completion 也无法确定参数是否遗漏。
@@ -21,9 +21,9 @@ parameter_summary = 非空自然语言
 parameter_evidence_refs = 已接受确认所依据的截图引用
 ```
 
-- `unknown`：当前只看见控件或当前值，完整参数域仍未确认；summary 写明缺什么。
+- `unknown`：当前只看见含义不清的控件，参数形式和代表值都无法确认；summary 写明缺什么。
 - `none`：已从截图确认该 Operation 没有调用参数；summary 固定为简短的“无参数”说明。
-- `observed`：已确认参数形态或值域；summary 可描述 enum、boolean、range、text 等，
+- `observed`：已确认参数形态、当前值或至少一个代表值；完整范围、步长或长度限制未知可写进 summary，
   但第一版不新增参数类型枚举或 Parameter 对象。
 
 参数状态属于本地 Operation 证据。Completion 和 bundle 按既有 CanonicalOperation
@@ -61,7 +61,7 @@ completed owner 唯一解析出的 Operation，并把 after screenshot 作为证
 - 真实 completed owner 对应的 Operation 仍为 `unknown` 时，`parameter_info` 必须为
   `none` 或 `observed`；缺失时拒绝结算，同一 ActionAttempt 保持 pending，Luna 只需
   根据已有 before/after 修正回复，不重复 GUI 动作。
-- 已确认参数可重复报告相同结论；`none` 与 `observed` 的冲突报告 fail closed。
+- 已确认参数可重复报告相同结论；局部 `none` 与 `observed` 并存时保留审计标记，不改写原报告。
 
 ## Completion 与投影
 
@@ -69,8 +69,8 @@ completed owner 唯一解析出的 Operation，并把 after screenshot 作为证
 其历史 Operation 缺字段时按 `unknown` 显示，但不为未执行的旧 binding 追溯生成参数 gap。
 新 v5 逻辑 Operation 若全部 binding 都为 `unknown`，completion 增加
 `parameter_unknown` gap；不得以 `recorded` 或任务队列为空关闭。
-同一 CanonicalOperation 的 binding 若同时出现 `none` 与 `observed`，completion 增加
-`parameter_conflict` gap；bundle 保留 `parameter_conflict=true`，不能用 observed 优先级掩盖误报。
+同一 CanonicalOperation 的 binding 若同时出现 `none` 与 `observed`，bundle 保留
+`parameter_conflict=true` 供审计；任一可靠 `observed` 已满足逻辑参数覆盖，因此不形成 completion gap。
 
 `current_page_record`、pending card、`modular_entries.json` 和 Region/Entry 上下文显示
 参数状态、summary 和证据引用。Capability induction 仍只把真实 ActionAttempt 中出现的

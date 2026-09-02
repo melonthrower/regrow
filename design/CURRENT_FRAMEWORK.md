@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-09-01
+最后更新：2026-09-02
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -65,7 +65,8 @@ Codex CLI 结构化多模态调用器，可用 `--explore-model gpt-5.6-luna` �
 `environment_failure` 并停止，不无限重试。未收到模型决策就不会投递 GUI action，因此该重试不重复业务动作。
 `modular_exploration.v5` 延续 v4 的 owner 合同，并为每个 Variant-local Operation 持久化
 `parameter_status=unknown|none|observed`、非空 `parameter_summary` 和框架附加的截图证据引用。
-无参数或当前截图已完整显示参数域时可直接确认，不要求点击；安全且参数域仍隐藏的入口由 Luna
+无参数，或当前截图已显示参数形式、当前值或至少一个代表值时可直接确认，不要求点击；连参数形式和
+代表值都隐藏的安全入口由 Luna
 显式使用 `handling=explore + unknown` 执行一次，`record + unknown` 不扩大动作授权但形成
 `parameter_unknown` completion gap。ElementOperation 属于具体 Element，RegionOperation 属于 Region 整体并保存滚动方向；
 普通纵向列表的 up/down RegionOperation 由页面 survey 动作覆盖并记为 `recorded` 能力，不在清点后重复调度；会改变功能结构的横向翻卡/分页仍可建立独立探索任务。
@@ -138,8 +139,10 @@ Region、RegionVariant、Element 和 CanonicalOperation 的反向成员列表在
 抽屉、选择器或底部面板之后的背景不进入当前 State 的 Region/Operation 目录，也不生成 binding。
 普通页面中仍可直接交互的持久导航、工具栏、侧栏和主要内容继续登记。后续滚动帧只补报新增/变化结构，离屏事实不因省略而删除。主 Agent 不再接收它没有消费的共享 Region 候选卡；
 页面连接也只在当前任务确实需要返回来源 State 时发送。这些是已落地的输入/输出减负，但尚未在新鲜双端 Clock run 上核算真实 token 降幅。
-共享 Region 不会只凭同名自动合并 Operation。Region Reviewer 在一次批量 Region 判断中列出可能等价的
-当前/已知本地 Operation 对；这些 `shared_operations` 只作为候选，不直接落账。若整批没有候选，不增加调用；
+共享 Region 不会只凭同名自动合并 Operation。Region Reviewer 同时收到当前 Variant 中可见的全部
+Element/Region Operation，以及候选 Region 已登记的完整 canonical Operation 目录；目录项明确标注是否在候选
+截图的 Variant 中可见。Reviewer 在一次批量 Region 判断中列出可能等价的当前/已知本地 Operation 对；
+这些 `shared_operations` 只作为候选，不直接落账。若整批没有候选，不增加调用；
 若一个或多个复用 Region 有候选，框架把本批全部候选合并到一次独立 Operation Reviewer 调用，并复用同一组
 完整截图。它逐对判断 `same/different/uncertain`，只有 same 才建立 canonical 身份；有怀疑时保留两边本地任务。
 框架仍校验引用、owner scope、动作和 direction；`target/element/result` 只作为待核对 hint，不做字符串匹配。
@@ -255,8 +258,9 @@ pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 sou
 v5 不再只依赖 memory 判断参数覆盖：每条新 Operation 必填结构化参数确认状态与说明，框架把清单当前帧或
 动作 after 帧附为证据；同一 CanonicalOperation 任一 binding 已 `none/observed` 即满足逻辑参数覆盖，
 其余 Variant 的原始 unknown 仍保留，不伪装成逐 Variant 验证。
-若同一 canonical 身份同时出现 `none` 与 `observed`，v5 生成 `parameter_conflict` gap，并在 entry
-投影中显式标记；不能以 observed 优先隐藏跨 Variant 参数误报。
+`observed` 表示截图已显示参数形式、当前值或至少一个代表值；完整范围、步长和长度限制未知只写入说明，
+不形成 gap。同一 canonical 身份同时出现 `none` 与 `observed` 时，任一可靠 `observed` 已满足逻辑参数覆盖；
+entry 投影仍保留 `parameter_conflict=true` 供审计，但它不再成为 completion gap。
 memory 投影到当前页面卡、Semantic Focus 与 `modular_regions.json`，只供检索和后续指令生成理解；它不授权
 Operation，也不替代 Capability 的前置条件、effect、对象 binding 或成功谓词。参数值不逐项建立 Operation；
 同一 Variant 中同一 `owner + action + direction` 只能有一个 Operation，普通值只选一个代表。
@@ -268,9 +272,11 @@ Task 状态由 completed owner、清点、Scope、重复 no-effect、拒绝和 A
 闭合来源 frontier 后再深入新 State；无祖先候选时才使用原有 verified 有向距离。动态输入另含
 Region-owned Operation、当前可执行 Element/Region owner、必要来源 State 和实际动作回执。同一焦点中一个非目标
 Operation 真实 success 一次后不得再次执行，必须返回精确来源或如实形成 gap。
-Task 的功能前置是目标 Region-owned Operation；执行前只要求当前 State 有该 Region中唯一、可见的
-Element/Region binding。Page/State 是可见性和路线位置，不是 Operation owner。Add/Save可以执行；其后焦点 binding若消失，Luna根据Region路线恢复到任一
-含该稳定 Operation binding 的 State，恢复动作照常形成 Attempt/Transition。高级目标的前置条件仍由 Capability
+Task 的执行前置是当前 State 中尚未结束、可完成该任务的本地 Element/Region binding。相同 Region 在其他
+State 中已经 `recorded/verified/failed` 的绑定，尤其目标页里已经选中的导航按钮，不能替代来源任务；框架继续
+要求返回准确来源 State，或切换到当前确有开放任务的同 canonical binding。Page/State 是可见性和路线位置，
+不是 Operation owner。Add/Save可以执行；其后焦点 binding若消失，Luna根据Region路线恢复到含有可执行本地
+binding 的 State，恢复动作照常形成 Attempt/Transition。高级目标的前置条件仍由 Capability
 entry surface、recipe和到达最终目标 Region的 Region链表达，不反向变成在线 Operation顺序门。
 runtime 另从 Transition 编译带 source RegionVariant、CanonicalOperation 和 reveal/hide 效果的
 `RegionRoutingView`。任务不在来源时以目标 Region和目标 canonical binding规划；Page只提供 Region

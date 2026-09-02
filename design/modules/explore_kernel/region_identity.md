@@ -16,8 +16,9 @@
    当前 State 若由一条带本地 Operation 的真实 Transition 到达，该 Operation 的来源 Region/Occurrence 不受上述
    两个代表 State 上限约束，作为必带 `source_transition` 候选发送；它用于判断新 Region 是否由来源操作显露，
    不表示来源与结果应复用。
-2. 输入当前完整截图、shortlist 候选区块所在 State 的代表截图，以及两边区块的名称、Variant 编号、摘要和本 Variant
-   的完整操作清单。候选操作若在该代表 State 有一次真实成功的 `execute`，清单另附该次前后图结算出的简短
+2. 输入当前完整截图、shortlist 候选区块所在 State 的代表截图，以及两边区块的名称、Variant 编号和摘要。
+   当前侧列最新截图中可见的全部 ElementOperation/RegionOperation；候选侧列该 Region 已登记的完整 canonical
+   Operation 目录，并标注每项是否在代表截图 Variant 中可见。候选操作若在该代表 State 有一次真实成功的 `execute`，清单另附该次前后图结算出的简短
    `verified_result`；没有该 State 的真实结果就留空。文字 shortlist 只控制 Reviewer 看什么，不自行决定 Region 身份。
 3. 每个当前区块先报告 `component_relation` 和独立的 `causal_relation`，再得到 `reuse / separate / uncertain`：一个完整当前组件用
    `same_complete_component`；共同重构旧完整组件的多个当前片段都用 `reconstructing_fragment`；单个成员/子区域、
@@ -117,8 +118,10 @@ saved-frame API证据。新接线的定点fresh live中首次Alarms/Stopwatch/Ti
 `1 m 预设倒计时`，但已知State增量清点没有重新进入Region身份批次，因而也没有触发Operation Reviewer，
 最终bundle以同State同Region入口歧义失败。这说明“已知Region不重审”不能等同于“新Operation不审核”。
 
-主 Agent 每轮只看到当前 occurrence 所属 Variant 的本地 Operation；候选共享区块也只投影被选中代表 Variant 的操作，
-不把该 Region 在其他页面积累的全部操作混入当前清单。bundle 按 `CanonicalOperation` 投影入口，同时保留
+主 Agent 每轮只看到当前 occurrence 所属 Variant 中当前可见的 Element 和 Region Operation，并使用稳定
+`CanonicalOperation` 编号；Region Reviewer 的候选侧另看该 Region 的完整 canonical Operation 目录，避免选中
+一个代表 Variant 后漏掉其他 Variant 已发现的操作。目录项不代表控件在候选截图中可见。
+bundle 按 `CanonicalOperation` 投影入口，同时保留
 `variant_operation_refs` 追溯各 State 的本地证据。
 
 ### 持久化边界

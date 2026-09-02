@@ -160,7 +160,7 @@ Attempt 的完成数组；失败不是新 State/Transition，也不改写为 gro
 - `modular_graph.json`、`modular_entries.json`、`modular_regions.json`：新账本到正式编译器的确定性投影；
   `modular_entries.json` 按 canonical entry 聚合参数状态、说明和截图证据引用；这些自然语言候选不改写
   capability induction 的 formal parameter binding 规则；none/observed 并存时另写
-  `parameter_conflict=true`，completion 同时保留冲突 gap；
+  `parameter_conflict=true` 供审计，但任一 observed 已满足逻辑参数覆盖，completion 不保留冲突 gap；
   `modular_regions.json` 的每个 Region group 另带自然语言 `memory`，供后续指令生成检索；
 - `modular_region_routes.json`：派生 Page Region分组，以及带 source Variant、CanonicalOperation、
   reveal/hide和 Transition/Attempt证据的Region关系；不分配新图ID，也不修改annotated/capability schema；

@@ -876,7 +876,7 @@ def test_v5_completion_reports_one_canonical_parameter_gap():
     ]
 
 
-def test_v5_completion_reports_conflicting_canonical_parameter_evidence():
+def test_v5_completion_keeps_parameter_conflict_as_nonblocking_audit():
     ledger = _parameter_ledger("none")
     first = next(iter(ledger.operations.values()))
     identity = ledger.canonical_operations[first.canonical_operation_id]
@@ -896,9 +896,7 @@ def test_v5_completion_reports_conflicting_canonical_parameter_evidence():
     ledger.operations[second.operation_id] = second
     identity.operation_ids.append(second.operation_id)
 
-    assert TaskScheduler.gaps(ledger) == [
-        f"{identity.canonical_operation_id} parameter_conflict: none,observed"
-    ]
+    assert TaskScheduler.gaps(ledger) == []
 
 
 def test_legacy_v4_load_does_not_retroactively_create_parameter_gap(tmp_path):
@@ -1999,7 +1997,8 @@ def test_region_identity_rules_use_static_system_prompt():
         captured["system_prompt"])
     assert "有怀疑时不要配对" in captured["system_prompt"]
     assert "shared_operations 只作为候选" in captured["system_prompt"]
-    assert "主 Agent 只列当前 Variant 的本地事实" in captured["system_prompt"]
+    assert "主 Agent 只列当前 Variant 中当前可见" in captured["system_prompt"]
+    assert "完整 canonical Operation 目录" in captured["system_prompt"]
     assert captured["user_prompt"].startswith("输入：")
     assert "共享局部上下文和变化边界" not in (
         captured["user_prompt"])
@@ -3447,7 +3446,7 @@ def test_agent_context_exposes_region_operation_with_current_element_binding():
     assert card["operation_ref"] == "co1"
     assert card["element_ref"] == "el2"
     assert "当前 State 已有同一稳定 Operation" in card["instruction"]
-    assert "完整参数域尚未确认" in card["instruction"]
+    assert "参数形式或代表值尚未确认" in card["instruction"]
     assert "required_variant_ref" not in card
     assert "required_occurrence_refs" not in card
     assert current_operation["operation_ref"] == "co1"
@@ -3456,6 +3455,31 @@ def test_agent_context_exposes_region_operation_with_current_element_binding():
     assert receipt["actual_operation_ref"] == "co1"
     assert receipt["actual_element_ref"] == "el2"
     assert receipt["completed_focus"] is True
+
+
+def test_recorded_current_binding_cannot_replace_task_source():
+    ledger, focus = _ledger_with_current_canonical_binding()
+    ledger.operations["o2"].status = "recorded"
+    ledger.tasks["t-current"].status = "done"
+    focus.status = "active"
+    ledger.operations[focus.operation_id].status = "active"
+    ledger.current_task_id = focus.task_id
+
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.platform = "desktop"
+    card = runtime._task_view(focus)
+    requested = ActionRequest(
+        kind="click", purpose="", operation_ref="", owner_ref="el2",
+        target="Alarms 页面",
+        point_1000=(500.0, 100.0), text="", direction="", amount=650,
+    )
+    bound = runtime._bind_action(focus, requested)
+
+    assert card["required_source_state_ref"] == "s1"
+    assert card["element_ref"] == "el1"
+    assert "当前 State 不能完成这个操作任务" in card["instruction"]
+    assert "不能完成当前焦点" in runtime._validate_action(focus, bound)
 
 
 def test_agent_context_keeps_context_specific_region_operations_separate():
@@ -3834,7 +3858,8 @@ def test_contract_allows_empty_input_text():
     )
     active_status = render_status_bar(
         active_ledger, active_task, system_scope="target")
-    assert "上一动作无可见效果，当前操作任务仍未结束" in active_status
+    assert "a1 已结算为 no_effect" in active_status
+    assert "当前操作任务仍未结束" in active_status
     assert "达到确定性上限后框架会保留 failed gap" in active_status
 
     runtime = object.__new__(ExplorationRuntime)
@@ -5374,6 +5399,33 @@ def test_region_review_retries_trigger_overlay_false_merge():
 
 def test_region_identity_payload_exposes_state_specific_verified_result():
     ledger = _seed_ledger()
+    ledger.pages["p1"].state_ids.append("s-history")
+    ledger.states["s-history"] = PageState(
+        state_id="s-history", page_id="p1", name="搜索结果",
+        summary="显示城市候选", screenshot_ref="screenshots/history.png",
+        region_occurrence_ids=["ro-history"], survey_complete=True,
+        inventory_passes=1,
+    )
+    ledger.regions["r1"].occurrence_ids.append("ro-history")
+    ledger.regions["r1"].variant_ids.append("rv-history")
+    ledger.regions["r1"].element_ids.append("el-history")
+    ledger.regions["r1"].operation_ids.append("o-history")
+    ledger.regions["r1"].canonical_operation_ids.append("co-history")
+    ledger.region_variants["rv-history"] = RegionVariant(
+        "rv-history", "r1", ["ro-history"], ["o-history"], ["el-history"])
+    ledger.occurrences["ro-history"] = RegionOccurrence(
+        "ro-history", "r1", "s-history", "秒表显示与控制",
+        "同一区块的城市候选状态", "rv-history")
+    ledger.elements["el-history"] = Element(
+        "el-history", "r1", "rv-history", "城市结果",
+        ["o-history"], ["ro-history"])
+    ledger.operations["o-history"] = Operation(
+        "o-history", "r1", "click", "选择一个城市", "failed",
+        source_occurrence_ids=["ro-history"], variant_id="rv-history",
+        canonical_operation_id="co-history", element_id="el-history",
+        parameter_status="observed", parameter_summary="London 等代表城市")
+    ledger.canonical_operations["co-history"] = CanonicalOperation(
+        "co-history", "r1", "click", "选择一个城市", ["o-history"])
     ledger.pages["p2"] = Page(
         page_id="p2", name="Alarms", summary="闹钟页面", state_ids=["s2"])
     ledger.states["s2"] = PageState(
@@ -5424,13 +5476,25 @@ def test_region_identity_payload_exposes_state_specific_verified_result():
         "action": "click", "target": "开始按钮",
         "scope": "element", "element": "秒表显示与控制交互控件",
         "direction": "",
+        "parameter_status": "none", "parameter_summary": "无参数",
         "verified_result": "点击后显示相同的菜单。",
+        "visible_in_candidate_state": True,
+    }, {
+        "operation_ref": "o-history",
+        "canonical_operation_ref": "co-history",
+        "action": "click", "target": "选择一个城市",
+        "scope": "element", "element": "城市结果", "direction": "",
+        "parameter_status": "observed",
+        "parameter_summary": "London 等代表城市",
+        "verified_result": "",
+        "visible_in_candidate_state": False,
     }]
     assert payload["current_regions"][0]["operations"] == [{
         "operation_ref": "o2", "canonical_operation_ref": "co2",
         "action": "click", "target": "开始按钮",
         "scope": "element", "element": "",
         "direction": "",
+        "parameter_status": "unknown", "parameter_summary": "",
         "verified_result": "",
     }]
 
@@ -5904,11 +5968,21 @@ def test_runtime_replays_verified_route_anchor_before_calling_agent(tmp_path):
     )
     ledger = _seed_ledger()
     source_state_id = ledger.mint("state")
+    source_occurrence_id = "ro-route-source"
+    source_variant_id = "rv-route-source"
     ledger.states[source_state_id] = PageState(
         source_state_id, "p1", "路线来源状态", "等待返回秒表",
-        "screenshots/source.png", survey_complete=True, inventory_passes=1,
+        "screenshots/source.png", [source_occurrence_id],
+        survey_complete=True, inventory_passes=1,
     )
     ledger.pages["p1"].state_ids.append(source_state_id)
+    ledger.occurrences[source_occurrence_id] = RegionOccurrence(
+        source_occurrence_id, "r1", source_state_id,
+        "秒表显示与控制", "同一 Region 的另一个状态", source_variant_id)
+    ledger.region_variants[source_variant_id] = RegionVariant(
+        source_variant_id, "r1", [source_occurrence_id])
+    ledger.regions["r1"].occurrence_ids.append(source_occurrence_id)
+    ledger.regions["r1"].variant_ids.append(source_variant_id)
     task = ledger.operation_task("o1")
     task.status = "active"
     historical_attempt_id = ledger.mint("attempt")

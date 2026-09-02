@@ -1,6 +1,6 @@
 # 内部 Operation Task 与探索焦点
 
-最后更新：2026-09-01
+最后更新：2026-09-02
 
 ## 层级与真值
 
@@ -51,6 +51,8 @@ active Task 仍优先切换到该 binding。pending 全部处理后再复查 def
 不是来源 State 的全部 Region。Add/Save等操作允许正常执行；若它让后续焦点 binding消失，Task保持开放，
 Luna根据精确任务卡探索 Back、Cancel、Delete、导航或环境恢复，直到重新到达含该 local binding 的 State。
 恢复动作照常进入 Attempt/Transition，不能用相似 Operation反复替代焦点。
+同一 canonical Operation 若在当前 State 另有尚未结束的本地 Task，Scheduler 可以切换到该任务；已经
+`recorded/verified/failed` 的本地 binding 不能替代来源任务，也不能因当前 Region 可见就跳过返回来源 State。
 
 若当前不在来源，任务卡从 Region可见性关系规划到目标 Region与目标 canonical binding。精确来源
 Variant证据优先；此前未见 State中的新 Variant只有在当前本地 Operation共享 canonical identity，
@@ -76,7 +78,8 @@ failed -> failed，cancelled -> cancelled，并清除指向该 Task 的 current 
 v5 参数确认不新增 Task 类型：`unknown + explore` 复用原 `explore_operation`，动作后的
 `parameter_info` 与 completed owner 一起结算；`unknown + record` 不创建任务，只产生
 `parameter_unknown` logical gap。任一 canonical binding 已有 `none/observed` 即关闭该逻辑参数 gap。
-同一 canonical 同时存在 `none` 与 `observed` 时改为 `parameter_conflict` gap，不把任一结论冒充共识。
+同一 canonical 同时存在 `none` 与 `observed` 时保留投影审计标记，但已有 `observed` 代表值足以关闭
+completion gap；框架不删除或改写任一局部报告。
 对 v5，逻辑 Operation 的所有 binding 都仍为 `unknown` 时，即使 Operation 已 recorded、任务队列为空，
 也不能得到 complete。
 

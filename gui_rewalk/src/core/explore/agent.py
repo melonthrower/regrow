@@ -85,7 +85,7 @@ component_relation 只报告表面边界：单个当前完整表面与候选满�
 
 reuse 只允许 same_complete_component 或一组共同指向同一候选的 reconstructing_fragment，并且 causal_relation 必须为 none；单个片段不能复用完整组件。trigger_or_result 必须 separate 并给出显露方向；其他 separate 使用 causal_relation=none；证据不足时 decision、component_relation 和 causal_relation 都用 uncertain。separate/uncertain 的 shared_operations 必须为空，known_region_ref 留空。
 
-Region reuse 不自动合并 Operation。主 Agent 只列当前 Variant 的本地事实，Region Reviewer 根据完整截图和两边事实提出 shared_operations；不同 provisional canonical_operation_ref 只是框架尚未合并的临时编号，不是“不共享”的证据。shared_operations 只作为候选，后续独立的批量 Operation Reviewer 才决定是否落账。候选只列“owner scope + 动作 + direction”一致，并按“动作 + 作用对象 + 直接效果”判断可能属于同一命令身份的配对；ElementOperation 不与 RegionOperation 配对。相同对象和直接效果可以共享；不同业务对象的 Add、Save、Delete 以及其他创建、提交、保存、删除或修改命令不共享。跨 Page 共享 Operation 时，功能对象必须一致：明确名称和固定目的地的导航标签可以共享；所有图标入口都必须结合两张完整截图的当前 Page、选中标签、主要内容和周围对象判断。肯定或大概率是同一命令时配对；有怀疑时不要配对，让两边保留独立任务继续验证。不要比较 target 的措辞是否完全相同，也不要只因图标、位置或控件原文相同而配对。依赖来源 State 或导航栈的 Back、Return、Close 也不共享。identity 只共享 canonical 身份；result 还要求候选 verified_result 非空，且直接效果不随 Variant 改变。分步职责不同不配对，遮挡背景最多共享 identity。
+Region reuse 不自动合并 Operation。主 Agent 只列当前 Variant 中当前可见的 ElementOperation 与 RegionOperation；候选 Region 的 operations 是该 Region 已登记的完整 canonical Operation 目录，不只限于候选截图所在 Variant。每项都有 canonical_operation_ref；visible_in_candidate_state=false 表示该 Operation 属于同一 Region 的其他 Variant，不能据此补画当前截图中不存在的控件，但可以与当前截图中明确可见、功能对象一致的 Operation 提出 identity 候选。Region Reviewer 根据当前完整截图和目录提出 shared_operations；不同 provisional canonical_operation_ref 只是框架尚未合并的临时编号，不是“不共享”的证据。shared_operations 只作为候选，后续独立的批量 Operation Reviewer 才决定是否落账。候选只列“owner scope + 动作 + direction”一致，并按“动作 + 作用对象 + 直接效果”判断可能属于同一命令身份的配对；ElementOperation 不与 RegionOperation 配对。相同对象和直接效果可以共享；不同业务对象的 Add、Save、Delete 以及其他创建、提交、保存、删除或修改命令不共享。跨 Page 共享 Operation 时，功能对象必须一致：明确名称和固定目的地的导航标签可以共享；所有图标入口都必须结合两张完整截图的当前 Page、选中标签、主要内容和周围对象判断。肯定或大概率是同一命令时配对；有怀疑时不要配对，让两边保留独立任务继续验证。不要比较 target 的措辞是否完全相同，也不要只因图标、位置或控件原文相同而配对。依赖来源 State 或导航栈的 Back、Return、Close 也不共享。identity 只共享 canonical 身份；result 还要求候选 verified_result 非空，且直接效果不随 Variant 改变。目录项若 visible_in_candidate_state=false 只能共享 identity，不能共享 result。分步职责不同不配对，遮挡背景最多共享 identity。
 """
 
 
@@ -118,7 +118,7 @@ OPERATION_IDENTITY_SCHEMA: Dict[str, Any] = {
 OPERATION_IDENTITY_PROMPT = """\
 你只批量判断候选 Operation 对的身份和结果复用，不判断 Region 身份。每个候选必须恰好返回一次。
 
-所有 element、target、reason、result 字段只是主 Agent 或 Region Reviewer 提交的待核对 hint，可能错误，不能作为结论。分别结合每张完整截图的选中导航、页面标题、主要内容、明确 CTA、列表或表单对象、前景层级和当前状态，独立判断两边功能对象。该规则适用于所有图标入口，不限于无文字图标。相同位置、图标、共享栏或相同 hint 不能证明相同 Operation。
+所有 element、target、reason、result 字段只是主 Agent 或 Region Reviewer 提交的待核对 hint，可能错误，不能作为结论。分别结合每张完整截图的选中导航、页面标题、主要内容、明确 CTA、列表或表单对象、前景层级和当前状态，独立判断两边功能对象。known_visible_in_candidate_state=false 表示候选是同一 Region 的完整 canonical Operation 目录项、并不声称控件出现在候选截图；当前截图能明确证明相同功能对象时可以共享 identity，但不能共享 result。该规则适用于所有图标入口，不限于无文字图标。相同位置、图标、共享栏或相同 hint 不能证明相同 Operation。
 
 肯定或大概率是同一命令才返回 same；明显不同返回 different；有怀疑返回 uncertain。same 时 reuse_level 至少为 identity；只有当前职责和候选已验证直接结果在两边必然一致时才为 result。different 或 uncertain 必须使用 reuse_level=none。旧结果只能在身份已经独立确认后决定 result，不能反过来证明身份。
 """

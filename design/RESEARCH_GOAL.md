@@ -1,6 +1,6 @@
 # GUI Agent 轨迹构造全局研究目标
 
-最后更新：2026-09-01
+最后更新：2026-09-02
 
 本文是本项目当前研究方向、贡献边界和验收目标的唯一真值。它回答“我们要验证什么”，
 不替代 `design/CURRENT_FRAMEWORK.md` 和 `design/modules/*.md` 中的当前实现合同。
@@ -194,7 +194,8 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
   候选并由框架分配 ID。同一 `owner + action + direction` 多 Operation 会被拒绝，参数值域写
   Region memory。该实现有本地测试，仍需固定 Prompt 的 Luna-only live 验收。
 - [ ] 验证 Operation 参数确认合同：新 v5 run 的每个 Operation 必须显式为
-  `none/observed/unknown`；直接可见的无参数和参数域不执行，安全隐藏选择器只执行一个入口，
+  `none/observed/unknown`；直接可见的无参数、参数形式、当前值或代表值不执行，安全且连参数形式与
+  代表值都隐藏的选择器只执行一个入口，
   普通参数值不逐项建立 Operation。`record + unknown` 必须保留参数 gap 且不能扩大动作授权。
   当前实现、离线聚焦测试和一次移动 Clock supervised live 参数审计已完成；live ledger 的 268 个
   CanonicalOperation 中 182 none、51 observed、35 unknown，且发现 2 组 none/observed 冲突。

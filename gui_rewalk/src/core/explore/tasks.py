@@ -374,11 +374,6 @@ class TaskScheduler:
                     operation.parameter_status for operation in bindings
                 }
                 settled_statuses = parameter_statuses & {"none", "observed"}
-                if len(settled_statuses) > 1:
-                    gaps.append(
-                        f"{identity.canonical_operation_id} "
-                        "parameter_conflict: none,observed")
-                    continue
                 if not bindings or settled_statuses:
                     continue
                 summary = next((

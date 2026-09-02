@@ -1,11 +1,12 @@
 # 模块化探索内核索引
 
-最后更新：2026-09-01
+最后更新：2026-09-02
 
 状态：2026-08-29 已在 owner-centered 合同上增加 Operation 参数确认：Luna 只选当前
 Element/Region owner、回填 completed owner action、Region memory 与本轮参数信息；框架绑定本地
 Operation 并派生 Task/completion。每条新 Operation 同时填 `unknown|none|observed` 与参数说明；
-只有安全 `unknown + explore` 复用原 Operation 动作取证，`record + unknown` 只形成 gap。
+截图已显示参数形式、当前值或代表值即为 observed，只有连这些都不可见的安全 `unknown + explore`
+复用原 Operation 动作取证，`record + unknown` 只形成 gap。
 Semantic Exploration Focus 只投影全局图，不新增持久图或任务类型。参数合同已有离线聚焦验证；
 新的移动 Clock supervised live 重跑已产生 v5 参数证据，但因 emulator disappearance 后 resume
 进入 Screensaver external-surface 无动作循环而被 Codex 停止，状态仍是 partial；不能用该 run 或
@@ -73,7 +74,7 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
   -> 待结算落地用来源/邻居/全局 PageCard 做纯文字 Page 关系复核
   -> 新 State 先完成整页清点
   -> 为 occurrence 建立 Region Variant、Element 和本地 Element/Region Operation
-  -> 批量复用共享 Region，并把已确认的“来源 Operation 显露当前 Region”写回真实 Transition；合法重构片段先合成同 State Variant
+  -> 批量复用共享 Region；当前侧列可见操作，候选侧列完整 Region canonical Operation 目录，并把已确认的“来源 Operation 显露当前 Region”写回真实 Transition；合法重构片段先合成同 State Variant
   -> 从 Transition 编译 Page Region分组和带 source Variant/CanonicalOperation条件的 Region reveal/hide关系
   -> 收束 Variant 内重复 Operation，并分级共享跨 Variant CanonicalOperation 身份/结果
   -> 新 State 清点后先按来源 State BFS 闭合祖先 frontier；无祖先候选时再按已验证图距离选择 Task
@@ -87,7 +88,8 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 动态上下文同时投影自然语言 Focus、精确任务 Page/State/Region/Element/Operation refs 和实际动作回执。
 同一焦点内已经 success 的非目标 Operation 不允许重复。上述调度和回执都只派生自
 Task/Attempt/Transition，不新增持久 Operation 图。
-精确任务卡还投影目标 local Operation所属 Region、Variant、Occurrence和可执行 source State。
+精确任务卡还投影目标 local Operation所属 Region、Variant、Occurrence和可执行 source State；当前 State
+只有已经结束的同 canonical binding 时仍返回准确来源，不能用目标页已选中的导航按钮替代。
 Add/Save后 binding消失时，恢复该精确 RegionVariant本身就是后续遍历路线，不转化为预先禁止执行的 Operation顺序。
 
 页面清点和操作探索由同一个主 Agent 完成，但由两个任务阶段隔开：首次到达新状态时必须先清点，

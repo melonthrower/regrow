@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Optional
 
 from .ledger import ExplorationLedger
-from .models import Operation, Task
+from .models import OPEN_OPERATION_STATES, Operation, Task
 from .tasks import directed_state_distances, task_source_states
 
 
@@ -44,7 +44,8 @@ def current_operation_binding(
                         ledger, candidate.operation_id) != stable_ref
                     or candidate.action != source.action
                     or candidate.scope != source.scope
-                    or candidate.direction != source.direction):
+                    or candidate.direction != source.direction
+                    or candidate.status not in OPEN_OPERATION_STATES):
                 continue
             seen.add(candidate.operation_id)
             matches.append(candidate)

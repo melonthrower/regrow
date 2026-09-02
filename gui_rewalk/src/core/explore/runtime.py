@@ -37,6 +37,7 @@ from .models import (
     ActionAttempt,
     CanonicalOperation,
     Element,
+    OPEN_OPERATION_STATES,
     OPEN_TASK_STATES,
     Operation,
     Task,
@@ -372,24 +373,12 @@ class ExplorationRuntime:
                         "Transition 证据的 Variant。"
                     )
                     return result
-                same_region_visible = any(
-                    item.region_id == operation.region_id
-                    for item in self.ledger.state_occurrences(
-                        self.ledger.current_state_id)
-                ) if operation is not None else False
-                if same_region_visible:
-                    result["instruction"] = (
-                        "当前状态含有同一规范区块，但该操作最初登记在其他状态。"
-                        "请依据最新截图核对精确控件及其当前含义。若打开的菜单或模态"
-                        "弹层仍在前景，不执行其后的背景控件，即使控件未被几何遮挡；"
-                        "先用 route/recover 关闭临时层。否则确认目标可见、含义一致且"
-                        "能直接接收交互后再 purpose=execute。"
-                    )
-                else:
-                    result["instruction"] = (
-                        "当前不在操作来源状态；先根据截图和已知页面图执行一个 "
-                        "purpose=route 的导航动作，真实到达来源后再执行该操作。"
-                    )
+                result["instruction"] = (
+                    "当前 State 不能完成这个操作任务；先根据截图和已知页面图"
+                    "导航到准确的来源 State，确认该任务的本地 owner 可见后再执行。"
+                    "同一 Region 在其他 State 中已经结束或已经选中的按钮，不能"
+                    "替代当前任务。"
+                )
             elif operation is not None and operation.status == "deferred":
                 result["instruction"] = (
                     binding_instruction +
@@ -403,9 +392,9 @@ class ExplorationRuntime:
                     and operation.parameter_status == "unknown"):
                 result["instruction"] = (
                     binding_instruction +
-                    "当前 Operation 的完整参数域尚未确认。本轮只执行这一个已登记"
+                    "当前 Operation 的参数形式或代表值尚未确认。本轮只执行这一个已登记"
                     " owner 来打开选择器或参数表面；下一轮根据 before/after 在 "
-                    "previous_action.parameter_info 填 none 或 observed 及完整自然语言"
+                    "previous_action.parameter_info 填 none 或 observed 及简短自然语言"
                     "说明。普通同质参数只记录值域和一个代表，不逐项执行。"
                 )
             else:
@@ -1479,6 +1468,8 @@ class ExplorationRuntime:
                         self.ledger.elements[item.element_id].name
                         if item.element_id in self.ledger.elements else ""),
                     "direction": item.direction,
+                    "parameter_status": item.parameter_status,
+                    "parameter_summary": item.parameter_summary,
                     "verified_result": self._verified_operation_result(
                         operation_id=item.operation_id,
                         state_id=state_id,
@@ -1546,6 +1537,20 @@ class ExplorationRuntime:
                 screenshots.append(candidate_image)
                 state_image_number[candidate_state.state_id] = len(screenshots)
             candidate_page = self.ledger.pages[candidate_state.page_id]
+            visible_operations = self.ledger.occurrence_operations(
+                occurrence.occurrence_id)
+            visible_operation_ids = {
+                item.operation_id for item in visible_operations}
+            catalog_operations: List[Operation] = []
+            seen_canonical_refs: set[str] = set()
+            for item in (
+                    visible_operations + self.ledger.region_operations(region_id)):
+                canonical_ref = (
+                    item.canonical_operation_id or item.operation_id)
+                if canonical_ref in seen_canonical_refs:
+                    continue
+                seen_canonical_refs.add(canonical_ref)
+                catalog_operations.append(item)
             payload["known_region_candidates"].append({
                 "known_region_ref": region.region_id,
                 "known_variant_ref": occurrence.variant_id,
@@ -1565,13 +1570,17 @@ class ExplorationRuntime:
                         self.ledger.elements[item.element_id].name
                         if item.element_id in self.ledger.elements else ""),
                     "direction": item.direction,
-                    "verified_result": self._verified_operation_result(
-                        operation_id=item.operation_id,
-                        state_id=candidate_state.state_id,
-                    ),
+                    "parameter_status": item.parameter_status,
+                    "parameter_summary": item.parameter_summary,
+                    "verified_result": (
+                        self._verified_operation_result(
+                            operation_id=item.operation_id,
+                            state_id=candidate_state.state_id)
+                        if item.operation_id in visible_operation_ids else ""),
+                    "visible_in_candidate_state": (
+                        item.operation_id in visible_operation_ids),
                 }
-                    for item in self.ledger.occurrence_operations(
-                        occurrence.occurrence_id)],
+                    for item in catalog_operations],
             })
             allowed.add(region.region_id)
         self.ledger.event(
@@ -1895,14 +1904,6 @@ class ExplorationRuntime:
         targets = task_source_states(self.ledger, task)
         if not current or current in targets or not targets:
             return None
-        if task.kind == "explore_operation":
-            operation = self.ledger.operations.get(task.operation_id)
-            if (operation is not None
-                    and any(
-                        item.region_id == operation.region_id
-                        for item in self.ledger.state_occurrences(current)
-                    )):
-                return None
         adjacency: Dict[str, List[Transition]] = {}
         for transition in self.ledger.transitions:
             attempt = self.ledger.attempts.get(transition.attempt_id)
@@ -2204,6 +2205,16 @@ class ExplorationRuntime:
                         known_operation.get("element") or ""),
                     "known_target_hint": str(
                         known_operation.get("target") or ""),
+                    "current_parameter_status": str(
+                        current_operation.get("parameter_status") or ""),
+                    "current_parameter_summary": str(
+                        current_operation.get("parameter_summary") or ""),
+                    "known_parameter_status": str(
+                        known_operation.get("parameter_status") or ""),
+                    "known_parameter_summary": str(
+                        known_operation.get("parameter_summary") or ""),
+                    "known_visible_in_candidate_state": bool(
+                        known_operation.get("visible_in_candidate_state", True)),
                     "known_verified_result_hint": str(
                         known_operation.get("verified_result") or ""),
                     "proposed_reuse_level": proposed,
@@ -2765,6 +2776,22 @@ class ExplorationRuntime:
                         and operation.direction != action.direction):
                     return "owner_ref 映射的 RegionOperation 方向不一致"
                 if action.operation_ref != task.operation_id:
+                    focus_operation = self.ledger.operations.get(
+                        task.operation_id)
+                    same_canonical = bool(
+                        focus_operation is not None
+                        and focus_operation.canonical_operation_id
+                        and operation.canonical_operation_id
+                        == focus_operation.canonical_operation_id)
+                    if (same_canonical
+                            and self.ledger.current_state_id
+                            not in task_source_states(self.ledger, task)
+                            and operation.status not in OPEN_OPERATION_STATES):
+                        return (
+                            f"当前 State 中的同类 Operation "
+                            f"{action.operation_ref} 已经结束，不能完成当前焦点 "
+                            f"{task.operation_id}。请先导航到该焦点的来源 State。"
+                        )
                     successful = next((
                         attempt
                         for attempt in reversed(list(

@@ -106,8 +106,9 @@ Operation 的 target 必须保留区分命令身份所需的最小功能对象�
 ## 参数确认
 
 每条 Operation 必填 `parameter_status=unknown|none|observed` 与非空说明。截图可直接证明
-无参数或完整参数域时分别填 `none/observed`，框架把本轮清单截图作为证据，不要求点击。
-只见当前值或参数域仍隐藏时填 `unknown`；安全入口若需要打开确认还必须明确
+无参数时填 `none`；已经显示参数形式、当前值或至少一个代表值时填 `observed`，框架把本轮清单截图
+作为证据，不要求点击。完整范围、步长或长度限制未知写入说明，不形成 gap。
+连参数形式和代表值都无法确认时才填 `unknown`；安全入口若需要打开确认还必须明确
 `handling=explore`。`record + unknown` 保持不执行并留下参数 gap，危险、外部或不可逆入口
 不会因参数确认获得新授权。参数选项仍不建立独立 Operation。
 

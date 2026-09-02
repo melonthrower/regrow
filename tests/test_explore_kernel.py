@@ -6539,6 +6539,55 @@ def test_page_relation_accepts_known_destination_when_reports_agree():
     assert reviewed["payload"]["matched_page_ref"] == "p1"
 
 
+def test_page_relation_drops_source_ref_for_a_new_destination():
+    ledger = _seed_ledger()
+    ledger.attempts["a1"] = ActionAttempt(
+        attempt_id="a1", task_id="t1", source_state_id="s1",
+        purpose="execute", action={"kind": "click", "target": "Bluetooth"},
+        before_ref="action_attempts/a1/before.png",
+    )
+
+    class _NewDestinationAgent:
+        @staticmethod
+        def resolve_page(*, payload):
+            assert payload["source"]["page_ref"] == "p1"
+            return {
+                "relation": "different_page",
+                "matched_page_ref": "p1",
+                "proposed_page_name": "Bluetooth",
+                "reason": "主要功能已经从 Network 切换到 Bluetooth。",
+            }
+
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.pending_attempt_id = "a1"
+    runtime.agent = _NewDestinationAgent()
+    turn = parse_turn(
+        _turn(
+            screen={
+                **_new_screen(), "page_name": "Bluetooth",
+                "page_summary": "蓝牙设置页面", "state_name": "无设备",
+                "state_summary": "未检测到蓝牙设备",
+            },
+            page_report=_report(),
+            previous={
+                "attempt_ref": "a1", "outcome": "success",
+                "task_result": "completed",
+                "visible_result": "Bluetooth 页面已经出现。",
+                "corrected_target": "", "reason": "主内容已切换。",
+            },
+        ),
+        has_pending_action=True,
+        pending_attempt_id="a1",
+    )
+
+    assert runtime._page_relation_issue(turn) == ""
+    normalized = runtime.ledger.events[-2]
+    reviewed = runtime.ledger.events[-1]
+    assert normalized["kind"] == "page_relation_source_ref_cleared"
+    assert reviewed["payload"]["matched_page_ref"] == ""
+
+
 def test_redundant_known_report_without_action_requires_immediate_progress(
         tmp_path):
     first = _turn(screen=_new_screen(), page_report=_report())

@@ -83,7 +83,9 @@ Region 的整体能力聚合两者，不复制子操作。Region 级 `CanonicalO
 身份，不审核或规划主 Agent；该角色的稳定判断原则位于自身系统提示，每轮用户消息只传截图和候选区块。
 动作落地且带结构报告时另有一个纯文字 Page Resolver：它只读取来源 Page、已验证邻居、全局紧凑 PageCard 和当前
 主要功能事实，不接收截图。共享应用外壳不能把新的主要功能目的地降为旧 Page 的 State；结论冲突或不确定时，
-待结算动作保持不变并要求主 Agent重报，错误身份不会先写入图。Page 确定后，Region Reviewer 的候选先用文字/Operation
+待结算动作保持不变并要求主 Agent重报，错误身份不会先写入图。`different_page` 若错误地同时引用来源 Page，
+runtime 清空这条自相矛盾的来源引用，保留“不同页面”结论；新目的地不会因此塞回来源 Page。
+Page 确定后，Region Reviewer 的候选先用文字/Operation
 结构 shortlist 到最多两个代表 State，再传完整截图确认；Reviewer 已确认 Region 相同后，仍只有其在
 `shared_operations` 中明确配对的本地 Operation 才共享 canonical 身份，框架不按 Operation 字符串自动补配。
 同一 Reviewer 回复若把完全相同的 `current_operation_ref -> known_operation_ref` 同时报为

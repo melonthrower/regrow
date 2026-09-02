@@ -31,6 +31,8 @@ Resolver 只回答 `same_page / different_page / uncertain`：共享 Sidebar、T
 `different_page` 匹配另一个已知 Page 时，若主 Agent 已用 `known/new_state` 报告同一个 `page_ref`，两者结论一致，
 runtime 直接继续 State 绑定和动作结算；只有匹配结果与主 Agent 提案冲突时才给出精确
 `known/new_page/new_state` 纠正并在下一轮复用原 before/after。
+`different_page` 不能同时匹配来源 Page；若 Resolver 错误返回来源编号，runtime 清空该编号并保留“不同页面”
+结论。目标若不匹配其他已知 Page，主 Agent 的 `new_page` 提案可继续绑定，不会被错误降为来源 Page 的 State。
 `uncertain` 或非法引用同样 fail closed，不先写一条可能错误的图边。
 
 同一页面的滚动位置、焦点、悬停、时间和普通数值变化不建立新状态；只有后续可执行操作集合或功能组织实质变化时，

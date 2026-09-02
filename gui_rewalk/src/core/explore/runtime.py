@@ -1727,6 +1727,18 @@ class ExplorationRuntime:
             raise ValueError("page relation references an unknown Page")
         if not reason:
             raise ValueError("page relation reason is required")
+        source_page_ref = str(payload["source"]["page_ref"] or "")
+        if relation == "different_page" and matched == source_page_ref:
+            self.ledger.event(
+                "page_relation_source_ref_cleared",
+                attempt_id=self.pending_attempt_id,
+                source_page_ref=source_page_ref,
+                proposed_page_name=proposed_name,
+                reason=(
+                    "different_page 不能同时匹配来源 Page；保留不同页面结论，"
+                    "清空自相矛盾的来源引用。"),
+            )
+            matched = ""
         self.ledger.event(
             "page_relation_reviewed",
             attempt_id=self.pending_attempt_id,

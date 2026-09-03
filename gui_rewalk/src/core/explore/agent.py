@@ -76,7 +76,7 @@ REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
 
 
 REGION_IDENTITY_PROMPT = """\
-你判断当前截图中的 Region 是否与候选截图中的 Region 属于同一个全局 Region。图1是当前完整截图，后续图片是候选所在 State；文字表给出名称、摘要、本地 Operation 和候选侧真实 verified_result。输入若含 source_transition，它是进入当前 State 的真实动作及来源 Region，必须用于判断 trigger_or_result，不表示两边应复用。每个 current_region_ref 必须恰好判断一次，不修改或创造编号。
+你判断本批观察到的 Region 是否与候选截图中的 Region 属于同一个全局 Region。图1是最新完整截图，但本批区块可能来自不同滚动位置，并不同时可见。每个当前 Region 的 images 列出其实际观察图，Operation 的 images 列出该操作真实可见的图；必须按这些图核对，不能假定都在图1。候选侧 image 指明旧 State 的截图。每个当前 Region 的 source_transition 是它首次登记时对应的真实动作及来源 Region，before_image 是该动作前图；只用于该区块的显露因果判断，不把最后一次滚动套给整批区块。文字表给出名称、摘要、本地 Operation 和候选侧真实 verified_result。每个 current_region_ref 必须恰好判断一次，不修改或创造编号。
 
 source_transition 只说明进入当前 State 的真实动作，不自动证明两个 Region 应合并或分开。必须比较前后完整截图中功能对象、可交互范围以及共同出现、消失或替换的边界。新内容与来源组件可以同时存在：新内容拥有自己的交互上下文和独立可见性边界时，将它与仍然存在的来源 Region 分开；只在同一组件边界内替换成员、选中状态或局部内容时，才复用该 Region 并建立 Variant。不按屏幕位置或控件类型决定，也不按动作名称猜测边界。
 
@@ -86,7 +86,7 @@ component_relation 只报告表面边界：单个当前完整表面与候选满�
 
 reuse 只允许 same_complete_component 或一组共同指向同一候选的 reconstructing_fragment，并且 causal_relation 必须为 none；单个片段不能复用完整组件。trigger_or_result 必须 separate 并给出显露方向；其他 separate 使用 causal_relation=none；证据不足时 decision、component_relation 和 causal_relation 都用 uncertain。separate/uncertain 的 shared_operations 必须为空，known_region_ref 留空。
 
-Region reuse 不自动合并 Operation。主 Agent 只列当前 Variant 中当前可见的 ElementOperation 与 RegionOperation；候选 Region 的 operations 是该 Region 已登记的完整 canonical Operation 目录，不只限于候选截图所在 Variant。每项都有 canonical_operation_ref；visible_in_candidate_state=false 表示该 Operation 属于同一 Region 的其他 Variant，不能据此补画当前截图中不存在的控件，但可以与当前截图中明确可见、功能对象一致的 Operation 提出 identity 候选。Region Reviewer 根据当前完整截图和目录提出 shared_operations；不同 provisional canonical_operation_ref 只是框架尚未合并的临时编号，不是“不共享”的证据。shared_operations 只作为候选，后续独立的批量 Operation Reviewer 才决定是否落账。候选只列“owner scope + 动作 + direction”一致，并按“动作 + 作用对象 + 直接效果”判断可能属于同一命令身份的配对；ElementOperation 不与 RegionOperation 配对。不能按操作名称建立例外：即使名称和图标完全相同，只要完整截图显示功能对象、交互上下文或直接效果不同，就不共享；三者一致时才能共享。跨 Page 不能单独证明相同或不同，必须结合两张完整截图的选中导航、主要内容和周围对象判断。肯定或大概率是同一命令时配对；有怀疑时不要配对，让两边保留独立任务继续验证。不要比较 target 的措辞是否完全相同，也不要只因图标、位置或控件原文相同而配对。任何操作若依赖来源状态或导航栈，必须确认两边当前上下文中的职责和直接效果一致后才能共享。identity 只共享 canonical 身份；result 还要求候选 verified_result 非空，且直接效果不随 Variant 改变。目录项若 visible_in_candidate_state=false 只能共享 identity，不能共享 result。分步职责不同不配对，遮挡背景最多共享 identity。
+Region reuse 不自动合并 Operation。当前侧只列本批保存帧实际观察到的 ElementOperation 与 RegionOperation，是否可见以各项 images 为准；候选 Region 的 operations 是该 Region 已登记的完整 canonical Operation 目录，不只限于候选截图所在 Variant。每项都有 canonical_operation_ref；visible_in_candidate_state=false 表示该 Operation 属于同一 Region 的其他 Variant，不能据此补画当前截图中不存在的控件，但可以与当前截图中明确可见、功能对象一致的 Operation 提出 identity 候选。Region Reviewer 根据当前完整截图和目录提出 shared_operations；不同 provisional canonical_operation_ref 只是框架尚未合并的临时编号，不是“不共享”的证据。shared_operations 只作为候选，后续独立的批量 Operation Reviewer 才决定是否落账。候选只列“owner scope + 动作 + direction”一致，并按“动作 + 作用对象 + 直接效果”判断可能属于同一命令身份的配对；ElementOperation 不与 RegionOperation 配对。不能按操作名称建立例外：即使名称和图标完全相同，只要完整截图显示功能对象、交互上下文或直接效果不同，就不共享；三者一致时才能共享。跨 Page 不能单独证明相同或不同，必须结合两张完整截图的选中导航、主要内容和周围对象判断。肯定或大概率是同一命令时配对；有怀疑时不要配对，让两边保留独立任务继续验证。不要比较 target 的措辞是否完全相同，也不要只因图标、位置或控件原文相同而配对。任何操作若依赖来源状态或导航栈，必须确认两边当前上下文中的职责和直接效果一致后才能共享。identity 只共享 canonical 身份；result 还要求候选 verified_result 非空，且直接效果不随 Variant 改变。目录项若 visible_in_candidate_state=false 只能共享 identity，不能共享 result。分步职责不同不配对，遮挡背景最多共享 identity。
 """
 
 
@@ -117,7 +117,7 @@ OPERATION_IDENTITY_SCHEMA: Dict[str, Any] = {
 
 
 OPERATION_IDENTITY_PROMPT = """\
-你只批量判断候选 Operation 对的身份和结果复用，不判断 Region 身份。每个候选必须恰好返回一次。
+你只批量判断候选 Operation 对的身份和结果复用，不判断 Region 身份。每个候选必须恰好返回一次。current_images 指明当前操作实际可见的保存帧，known_image 指明旧候选帧；本批可以来自不同滚动位置，不要求所有当前操作同时出现在图1。
 
 所有 element、target、reason、result 字段只是主 Agent 或 Region Reviewer 提交的待核对 hint，可能错误，不能作为结论。分别结合每张完整截图的选中导航、页面标题、主要内容、明确 CTA、列表或表单对象、前景层级和当前状态，独立判断两边功能对象。known_visible_in_candidate_state=false 表示候选是同一 Region 的完整 canonical Operation 目录项、并不声称控件出现在候选截图；当前截图能明确证明相同功能对象时可以共享 identity，但不能共享 result。该规则适用于所有图标和文字控件。相同位置、图标、原文、共享栏或相同 hint 都不能单独证明相同 Operation；不能按操作名称建立例外。
 

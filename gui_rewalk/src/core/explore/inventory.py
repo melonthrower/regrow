@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import List, Optional, Sequence, Tuple
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from .contracts import ElementReport, OperationReport, PageReport, RegionReport
 from .ledger import ExplorationLedger
@@ -37,6 +37,7 @@ class InventoryResult:
     ledger: ExplorationLedger
     issue: str = ""
     new_region_ids: Sequence[str] = ()
+    observed_operations: Dict[str, List[str]] = field(default_factory=dict)
 
 
 def _find_occurrence(
@@ -292,6 +293,7 @@ def apply_page_report(
     state = staged.states[state_id]
     was_survey_complete = bool(state.survey_complete)
     new_region_ids: List[str] = []
+    observed_operations: Dict[str, List[str]] = {}
     reported: set[Tuple[str, ...]] = set()
 
     for region_report in report.regions:
@@ -333,6 +335,7 @@ def apply_page_report(
             if region_report.memory:
                 staged.regions[occurrence.region_id].memory = region_report.memory
         variant = staged.ensure_occurrence_variant(occurrence.occurrence_id)
+        observed = observed_operations.setdefault(occurrence.region_id, [])
 
         for element_report in region_report.elements:
             element = _find_element(staged, variant.variant_id, element_report)
@@ -377,7 +380,7 @@ def apply_page_report(
                         f"{element_report.name} 重复报告操作“"
                         f"{operation_report.action} {operation_report.target}”。"))
                 reported.add(signature)
-                _accept_operation(
+                operation = _accept_operation(
                     staged,
                     state_id=state_id,
                     occurrence=occurrence,
@@ -390,6 +393,7 @@ def apply_page_report(
                          _key(operation_report.direction))] == 1),
                     screenshot_ref=screenshot_ref,
                 )
+                observed.append(operation.operation_id)
 
         action_counts: dict[Tuple[str, str], int] = {}
         for item in region_report.region_operations:
@@ -412,7 +416,7 @@ def apply_page_report(
                     f"区块 {region_report.name} 重复报告区域操作“"
                     f"{operation_report.action} {operation_report.direction}”。"))
             reported.add(signature)
-            _accept_operation(
+            operation = _accept_operation(
                 staged,
                 state_id=state_id,
                 occurrence=occurrence,
@@ -425,6 +429,7 @@ def apply_page_report(
                      _key(operation_report.direction))] == 1),
                 screenshot_ref=screenshot_ref,
             )
+            observed.append(operation.operation_id)
 
     reported_survey_complete = bool(report.survey_complete)
     state.survey_complete = bool(
@@ -453,6 +458,7 @@ def apply_page_report(
         True,
         staged,
         new_region_ids=tuple(new_region_ids),
+        observed_operations=observed_operations,
     )
 
 

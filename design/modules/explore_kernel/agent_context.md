@@ -161,10 +161,12 @@ Focus Task，实际 owner 由 `action.operation_ref` 保存并关闭它自己的
 
 Region identity、Operation identity 和 Operation result 仍分别审核。Region memory 和模型理由
 都不能更改 owner/action 真值，也不能把遮挡背景、外部应用或未登记候选写成已验证功能。
-Region Reviewer 的候选侧同时携带 Region 的完整 canonical Operation 目录，当前侧仍只列最新截图中
-可见的全部 ElementOperation/RegionOperation。目录项标注是否在候选截图 Variant 中可见；不可见项只能
+Region Reviewer 的候选侧同时携带 Region 的完整 canonical Operation 目录，当前侧列本批实际观察过的
+ElementOperation/RegionOperation。普通长页逐帧登记、清点结束后批量审核；Region 和 Operation 的 images
+明确标注相应保存帧，不要求它们同时出现在最新截图。来源动作也按各区块首次报告的真实 Attempt 对应，不共用最后一次滚动。目录项标注是否在候选截图 Variant 中可见；不可见项只能
 提出 identity 候选，不能复用结果。`shared_operations` 只是候选；仅当本批存在候选时，框架用同一组整屏截图增加一次
-批量 Operation Reviewer 调用。多个复用 Region 共用这一批，不按 Region 或按钮分别调用；返回已知
+批量 Operation Reviewer 调用，并在每对中标注 current_images / known_image。多个复用 Region 共用这一批，
+不按 Region 或按钮分别调用；返回已知
 Page/State 时读取持久 binding，不重复审核。Operation Reviewer把 element/target/result视为待核对 hint，
 结合每张完整截图独立判断same/different/uncertain，只有same才允许共享身份或结果。
 

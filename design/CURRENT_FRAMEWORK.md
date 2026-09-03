@@ -93,6 +93,11 @@ State 归属，不再调用纯文字 Page Resolver，也不因 Page 文字分歧
 主 Agent重判 State，也不因当前是操作任务而提前丢弃新事实。是否新建 State 由看图的主 Agent判断；完全没有
 事实变化、动作或结算的重复清单仍提示进展。主 Agent在新 State 清单中明确引用的旧 region_ref，连同真实来源
 Region，均不受普通候选文字筛选或数量上限过滤；引用本身不证明相同，仍由完整截图 Reviewer确认。
+普通长页仍由主 Agent每滚动一次观察一次；新 Region 在调查期间逐帧登记并累计，survey_complete=true 后
+批量复核全部待审候选，不只取最后一轮新增项。ledger.events 保存候选、实际观察操作、截图和来源 Attempt 引用，
+随 checkpoint 恢复；重启定位可先审当前需要的区块。只补旧 Region 元素不重审 Region 身份。
+Reviewer 输入按 Region/Operation 标明对应保存帧，按区块分别绑定已有来源 Transition；不假定所有控件同时出现在图1。
+本改动不减少逐帧主 Agent调用；只合并额外的身份审核批次，真实调用量、token 和效果仍待 live 验证。
 Reviewer 现在先明确 `same_complete_component / reconstructing_fragment / member_or_subregion /
 trigger_or_result / different_component / uncertain` 结构关系，再决定 Region 是否复用。若当前截图把一个已知完整组件
 拆成多个区块，只有至少两个 `reconstructing_fragment` 共同指向同一 Region 才接受；runtime 随后把它们合成该

@@ -1340,6 +1340,70 @@ class ExplorationRuntime:
         self.correction = ""
         return True
 
+    def _pending_region_reviews(self, state_id: str) -> Dict[str, Any]:
+        pending: Dict[str, Any] = {}
+        for event in self.ledger.events:
+            payload = event["payload"]
+            if payload.get("state_id") != state_id:
+                continue
+            if event["kind"] == "region_review_batch_finished":
+                for region_id in payload["region_ids"]:
+                    pending.pop(region_id, None)
+            elif event["kind"] == "region_review_observed":
+                for region_id in payload["new_region_ids"]:
+                    pending[region_id] = {
+                        "observations": [],
+                        "source_attempt_ref": payload["source_attempt_ref"],
+                        "suggested_region_ids": payload["suggested_region_ids"],
+                    }
+                for region_id, operations in payload["observed_operations"].items():
+                    if region_id in pending:
+                        pending[region_id]["observations"].append({
+                            "screenshot_ref": payload["screenshot_ref"],
+                            "operation_ids": operations,
+                        })
+        return {
+            region_id: record for region_id, record in pending.items()
+            if region_id in self.ledger.regions
+        }
+
+    def _region_review_source(
+        self, state_id: str, attempt_ref: Optional[str] = None,
+    ) -> tuple[Optional[tuple[str, str]], Optional[Dict[str, Any]]]:
+        for transition in reversed(self.ledger.transitions):
+            if (transition.target_state_id != state_id
+                    or (attempt_ref is not None
+                        and transition.attempt_id != attempt_ref)):
+                continue
+            attempt = self.ledger.attempts.get(transition.attempt_id)
+            if attempt is None:
+                continue
+            operation = self.ledger.operations.get(
+                str(attempt.action.get("operation_ref") or ""))
+            if operation is None:
+                continue
+            source_occurrence = next((
+                self.ledger.occurrences[occurrence_id]
+                for occurrence_id in operation.source_occurrence_ids
+                if (occurrence_id in self.ledger.occurrences
+                    and self.ledger.occurrences[occurrence_id].state_id
+                    == attempt.source_state_id)
+            ), None)
+            if source_occurrence is None:
+                continue
+            return (operation.region_id, source_occurrence.occurrence_id), {
+                "attempt_ref": attempt.attempt_id,
+                "source_state_ref": attempt.source_state_id,
+                "target_state_ref": state_id,
+                "source_region_ref": operation.region_id,
+                "operation_ref": operation.operation_id,
+                "action": operation.action,
+                "target": operation.target,
+                "visible_result": (
+                    attempt.visible_result or transition.visible_result),
+            }
+        return None, None
+
     def _region_identity_payload(
         self,
         *,
@@ -1347,25 +1411,66 @@ class ExplorationRuntime:
         current_region_ids: Sequence[str],
         current_screenshot: bytes,
         suggested_region_ids: Sequence[str] = (),
+        review_records: Optional[Mapping[str, Any]] = None,
     ) -> tuple[Dict[str, Any], List[bytes], set[str]]:
         payload: Dict[str, Any] = {
             "current_regions": [],
             "known_region_candidates": [],
             "source_transition": None,
         }
+        screenshots = [current_screenshot]
+        frame_images: Dict[str, str] = {}
+
+        def frame_image(frame_ref: str) -> str:
+            if frame_ref not in frame_images:
+                data = self.artifacts.read(frame_ref)
+                if data not in screenshots:
+                    screenshots.append(data)
+                frame_images[frame_ref] = f"图{screenshots.index(data) + 1}"
+            return frame_images[frame_ref]
+
+        source_candidates = []
         for occurrence in self.ledger.state_occurrences(state_id):
             if occurrence.region_id not in current_region_ids:
                 continue
             region = self.ledger.regions[occurrence.region_id]
+            record = (review_records or {}).get(region.region_id)
+            images: List[str] = []
+            operation_images: Dict[str, List[str]] = {}
+            if record is not None:
+                for observation in reversed(record["observations"]):
+                    operations = observation["operation_ids"]
+                    if images and all(item in operation_images for item in operations):
+                        continue
+                    label = frame_image(observation["screenshot_ref"])
+                    if label not in images:
+                        images.append(label)
+                    for operation_id in operations:
+                        operation_images.setdefault(operation_id, []).append(label)
+            else:
+                images = ["图1"]
+            source_candidate, source = self._region_review_source(
+                state_id, record["source_attempt_ref"] if record is not None else None)
+            if source_candidate is not None:
+                if source_candidate[0] not in current_region_ids:
+                    source_candidates.append(source_candidate)
+                if record is not None:
+                    attempt = self.ledger.attempts[source["attempt_ref"]]
+                    source["before_image"] = frame_image(attempt.before_ref)
+            if review_records is None:
+                payload["source_transition"] = source
             payload["current_regions"].append({
                 "current_region_ref": region.region_id,
                 "current_variant_ref": occurrence.variant_id,
+                "images": images,
+                "source_transition": source,
                 "name": occurrence.name,
                 "summary": occurrence.summary,
                 "operations": [{
                     "operation_ref": item.operation_id,
-                    "canonical_operation_ref": (
-                        item.canonical_operation_id),
+                    "canonical_operation_ref": item.canonical_operation_id,
+                    "images": (operation_images.get(item.operation_id, [])
+                               if record is not None else images),
                     "action": item.action,
                     "target": item.target,
                     "scope": item.scope,
@@ -1379,11 +1484,9 @@ class ExplorationRuntime:
                         operation_id=item.operation_id,
                         state_id=state_id,
                     ),
-                }
-                    for item in self.ledger.occurrence_operations(
-                        occurrence.occurrence_id)],
+                } for item in self.ledger.occurrence_operations(
+                    occurrence.occurrence_id)],
             })
-        screenshots = [current_screenshot]
         state_image_number: Dict[str, int] = {}
         allowed: set[str] = set()
         shortlisted = shortlist_region_candidate_occurrences(
@@ -1393,55 +1496,29 @@ class ExplorationRuntime:
             prefer_same_page=not getattr(
                 self, "resume_region_rediscovery_required", False),
         )
-        source_candidate: Optional[tuple[str, str]] = None
-        for transition in reversed(self.ledger.transitions):
-            if transition.target_state_id != state_id:
-                continue
-            attempt = self.ledger.attempts.get(transition.attempt_id)
-            if attempt is None:
-                continue
-            operation_ref = str(attempt.action.get("operation_ref") or "")
-            operation = self.ledger.operations.get(operation_ref)
-            if operation is None:
-                continue
-            source_occurrence = next((
-                self.ledger.occurrences[occurrence_id]
-                for occurrence_id in operation.source_occurrence_ids
-                if (occurrence_id in self.ledger.occurrences
-                    and self.ledger.occurrences[occurrence_id].state_id
-                    == attempt.source_state_id)
-            ), None)
-            if source_occurrence is None:
-                continue
-            source_candidate = (
-                operation.region_id, source_occurrence.occurrence_id)
-            payload["source_transition"] = {
-                "attempt_ref": attempt.attempt_id,
-                "source_state_ref": attempt.source_state_id,
-                "target_state_ref": state_id,
-                "source_region_ref": operation.region_id,
-                "operation_ref": operation.operation_id,
-                "action": operation.action,
-                "target": operation.target,
-                "visible_result": (
-                    attempt.visible_result or transition.visible_result),
-            }
-            break
-        if source_candidate is not None:
-            shortlisted = [source_candidate] + [
-                item for item in shortlisted if item[0] != source_candidate[0]
-            ]
-        suggested_candidates = []
+        forced_candidates = []
+        for candidate in source_candidates:
+            if not any(item[0] == candidate[0] for item in forced_candidates):
+                forced_candidates.append(candidate)
         for region_id in dict.fromkeys(suggested_region_ids):
-            if any(item[0] == region_id for item in shortlisted):
+            if any(item[0] == region_id for item in forced_candidates):
+                continue
+            selected = next((
+                item for item in shortlisted if item[0] == region_id
+            ), None)
+            if selected is not None:
+                forced_candidates.append(selected)
                 continue
             occurrence = next((
                 item for item in self.ledger.occurrences.values()
                 if item.region_id == region_id and item.state_id != state_id
             ), None)
             if occurrence is not None:
-                suggested_candidates.append((region_id, occurrence.occurrence_id))
-        shortlisted = suggested_candidates + shortlisted
+                forced_candidates.append((region_id, occurrence.occurrence_id))
+        shortlisted = forced_candidates + [
+            item for item in shortlisted
+            if not any(candidate[0] == item[0] for candidate in forced_candidates)
+        ]
         payload["suggested_known_region_refs"] = list(
             dict.fromkeys(suggested_region_ids))
         for region_id, occurrence_id in shortlisted:
@@ -1461,8 +1538,10 @@ class ExplorationRuntime:
                         explicitly_suggested=region_id in suggested_region_ids,
                     )
                     continue
-                screenshots.append(candidate_image)
-                state_image_number[candidate_state.state_id] = len(screenshots)
+                if candidate_image not in screenshots:
+                    screenshots.append(candidate_image)
+                state_image_number[candidate_state.state_id] = (
+                    screenshots.index(candidate_image) + 1)
             candidate_page = self.ledger.pages[candidate_state.page_id]
             visible_operations = self.ledger.occurrence_operations(
                 occurrence.occurrence_id)
@@ -1517,7 +1596,7 @@ class ExplorationRuntime:
             candidate_region_count=len(payload["known_region_candidates"]),
             candidate_state_count=len(state_image_number),
             candidate_state_limit=2,
-            source_candidate_included=source_candidate is not None,
+            source_candidate_included=bool(source_candidates),
             suggested_region_ids=list(dict.fromkeys(suggested_region_ids)),
         )
         return payload, screenshots, allowed
@@ -1930,6 +2009,7 @@ class ExplorationRuntime:
                     "known_page": str(known_region.get("page") or ""),
                     "known_state": str(known_region.get("state") or ""),
                     "known_image": str(known_region.get("image") or ""),
+                    "current_images": current_operation.get("images", ["图1"]),
                     "current_operation_ref": key[0],
                     "known_operation_ref": key[1],
                     "action": str(current_operation.get("action") or ""),
@@ -2022,16 +2102,25 @@ class ExplorationRuntime:
         current_region_ids: Sequence[str],
         screenshot: bytes,
         suggested_region_ids: Sequence[str] = (),
+        review_records: Optional[Mapping[str, Any]] = None,
     ) -> None:
         if not current_region_ids:
             return
-        payload, screenshots, allowed_known = self._region_identity_payload(
-            state_id=state_id,
-            current_region_ids=current_region_ids,
-            current_screenshot=screenshot,
-            suggested_region_ids=suggested_region_ids,
-        )
-        if not allowed_known:
+        try:
+            payload, screenshots, allowed_known = self._region_identity_payload(
+                state_id=state_id,
+                current_region_ids=current_region_ids,
+                current_screenshot=screenshot,
+                suggested_region_ids=suggested_region_ids,
+                review_records=review_records,
+            )
+        except OSError as exc:
+            self.ledger.event(
+                "region_identity_unresolved", state_id=state_id,
+                region_ids=list(current_region_ids), reason=str(exc)[:500])
+            return
+        if not allowed_known and not any(
+                item.get("source_transition") for item in payload["current_regions"]):
             return
         baseline = self.ledger
         correction = ""
@@ -2100,8 +2189,12 @@ class ExplorationRuntime:
         operation_levels: Dict[str, Dict[str, str]] = {}
         operation_result_texts: Dict[str, Dict[str, str]] = {}
         component_relations: Dict[str, str] = {}
-        revealed_region_ids: List[str] = []
-        incoming_attempt_ref = ""
+        revealed_by_attempt: Dict[str, List[str]] = {}
+        sources = {
+            item["current_region_ref"]: item.get(
+                "source_transition", payload.get("source_transition"))
+            for item in payload["current_regions"]
+        }
         current_operation_owner = {
             operation["operation_ref"]: region["current_region_ref"]
             for region in payload["current_regions"]
@@ -2287,7 +2380,7 @@ class ExplorationRuntime:
                     ),
                 )
             if causal_relation == "known_operation_reveals_current":
-                source_transition = payload.get("source_transition")
+                source_transition = sources.get(current)
                 if not isinstance(source_transition, dict):
                     raise ValueError(
                         "revealed Region requires an exact incoming Transition")
@@ -2318,10 +2411,7 @@ class ExplorationRuntime:
                 if current not in target_region_ids:
                     raise ValueError(
                         "revealed Region is not in the incoming target State")
-                if incoming_attempt_ref and incoming_attempt_ref != attempt_ref:
-                    raise ValueError(
-                        "one Region review cannot settle multiple incoming Transitions")
-                incoming_attempt_ref = attempt_ref
+                revealed_region_ids = revealed_by_attempt.setdefault(attempt_ref, [])
                 if current not in revealed_region_ids:
                     revealed_region_ids.append(current)
         if seen != expected:
@@ -2347,22 +2437,19 @@ class ExplorationRuntime:
                 shared_result_texts=operation_result_texts.get(known, {}),
                 reason="；".join(reasons[known]),
             )
-        if incoming_attempt_ref:
+        for attempt_ref, revealed_region_ids in revealed_by_attempt.items():
             incoming_transition = next(
                 item for item in self.ledger.transitions
-                if item.attempt_id == incoming_attempt_ref)
+                if item.attempt_id == attempt_ref)
             for region_id in revealed_region_ids:
                 if region_id not in incoming_transition.revealed_region_ids:
                     incoming_transition.revealed_region_ids.append(region_id)
-        source_transition = payload.get("source_transition")
-        if isinstance(source_transition, dict):
-            attempt_ref = str(
-                source_transition.get("attempt_ref") or "").strip()
-            transition = next((
-                item for item in self.ledger.transitions
-                if item.attempt_id == attempt_ref
-            ), None)
-            if transition is not None:
+        source_attempts = {
+            str(source.get("attempt_ref") or "")
+            for source in sources.values() if isinstance(source, dict)
+        }
+        for transition in self.ledger.transitions:
+            if transition.attempt_id in source_attempts:
                 refresh_transition_region_effects(self.ledger, transition)
 
     def _bind_action(
@@ -3086,14 +3173,39 @@ class ExplorationRuntime:
                 self.ledger = inventory.ledger
                 confirmed_state = self.ledger.states[
                     self.ledger.current_state_id]
-                if (inventory.new_region_ids
-                        and (confirmed_state.survey_complete
-                             or rediscovering or suggested_region_ids)):
+                self.ledger.event(
+                    "region_review_observed",
+                    state_id=self.ledger.current_state_id,
+                    new_region_ids=list(inventory.new_region_ids),
+                    observed_operations=inventory.observed_operations,
+                    screenshot_ref=frame_ref,
+                    source_attempt_ref=(turn.previous_action.attempt_ref
+                                        if turn.previous_action is not None else ""),
+                    suggested_region_ids=suggested_region_ids,
+                )
+                pending_reviews = self._pending_region_reviews(
+                    self.ledger.current_state_id)
+                if rediscovering and not confirmed_state.survey_complete:
+                    pending_reviews = {
+                        region_id: record for region_id, record in pending_reviews.items()
+                        if region_id in inventory.observed_operations
+                    }
+                if pending_reviews and (confirmed_state.survey_complete or rediscovering):
+                    hints = list(dict.fromkeys(
+                        region_id
+                        for record in pending_reviews.values()
+                        for region_id in record["suggested_region_ids"]))
                     self._review_region_identity(
                         state_id=self.ledger.current_state_id,
-                        current_region_ids=list(inventory.new_region_ids),
+                        current_region_ids=list(pending_reviews),
                         screenshot=screenshot,
-                        suggested_region_ids=suggested_region_ids,
+                        suggested_region_ids=hints,
+                        review_records=pending_reviews,
+                    )
+                    self.ledger.event(
+                        "region_review_batch_finished",
+                        state_id=self.ledger.current_state_id,
+                        region_ids=list(pending_reviews),
                     )
                 if (rediscovering and page_report.regions
                         and (confirmed_state.survey_complete

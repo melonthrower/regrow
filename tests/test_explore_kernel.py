@@ -1889,7 +1889,6 @@ def test_region_identity_rules_use_static_system_prompt():
         captured["system_prompt"])
     assert "有怀疑时不要配对" in captured["system_prompt"]
     assert "shared_operations 只作为候选" in captured["system_prompt"]
-    assert "主 Agent 只列当前 Variant 中当前可见" in captured["system_prompt"]
     assert "完整 canonical Operation 目录" in captured["system_prompt"]
     assert "source_transition 只说明进入当前 State 的真实动作" in (
         captured["system_prompt"])
@@ -5390,6 +5389,7 @@ def test_region_identity_payload_exposes_state_specific_verified_result():
     }]
     assert payload["current_regions"][0]["operations"] == [{
         "operation_ref": "o2", "canonical_operation_ref": "co2",
+        "images": ["图1"],
         "action": "click", "target": "开始按钮",
         "scope": "element", "element": "",
         "direction": "",
@@ -6286,6 +6286,172 @@ def test_pending_landing_accepts_new_regions_without_state_text_recheck(
             "known_state_material_structure_rejected",
             "redundant_page_report_ignored",
         } for item in runtime.ledger.events)
+
+
+@pytest.mark.parametrize("reload_checkpoint", [False, True])
+def test_region_review_batches_scroll_inventory(tmp_path, reload_checkpoint):
+    partial = {
+        "regions": [{
+            "name": "可滚动内容", "summary": "顶部内容仍向下延伸",
+            "elements": [{
+                "name": "打开记录", "operations": [{
+                    "action": "click", "target": "打开记录",
+                    "handling": "record", "reason": "已知作用",
+                }],
+            }],
+            "region_operations": [{
+                "action": "scroll", "direction": "down", "target": "查看下方内容",
+                "handling": "record", "reason": "截图底部存在截断内容",
+            }],
+        }], "survey_complete": False, "coverage_note": "下方仍有截断内容",
+    }
+    bottom = {
+        "regions": [{
+            "name": "底部工具区", "summary": "滚动后出现的独立功能区",
+            "operations": [{
+                "action": "click", "target": "导出记录", "handling": "record",
+                "reason": "已知作用",
+            }],
+        }], "survey_complete": True, "coverage_note": "已到达底部",
+    }
+    extra = {
+        "regions": [{
+            "region_ref": "r2", "name": "可滚动内容", "summary": "补充遗漏的元素",
+            "elements": [{
+                "name": "附加控件", "operations": [{
+                    "action": "click", "target": "附加控件", "handling": "record",
+                    "reason": "已知作用",
+                }],
+            }], "region_operations": [],
+        }], "survey_complete": True, "coverage_note": "只补充元素",
+    }
+    new_screen = {
+        **_known_screen(), "identity": "new_state", "state_ref": "",
+        "state_name": "长内容列表",
+    }
+    known = {**new_screen, "identity": "known", "state_ref": "s2"}
+
+    class BatchAgent(_Agent):
+        def __init__(self, turns):
+            super().__init__(turns)
+            self.reviews = []
+
+        def correspond_regions(self, **kwargs):
+            self.reviews.append(kwargs)
+            return {"decisions": [{
+                "current_region_ref": item["current_region_ref"],
+                "decision": "separate",
+                "component_relation": ("trigger_or_result"
+                                       if item["current_region_ref"] == "r2"
+                                       else "different_component"),
+                "causal_relation": ("known_operation_reveals_current"
+                                    if item["current_region_ref"] == "r2" else "none"),
+                "known_region_ref": "", "shared_operations": [],
+                "reason": "对应动作显露了该独立区块",
+            } for item in kwargs["payload"]["current_regions"]]}
+
+    class ScrollEnv(_Env):
+        def step(self, action, pause=0):
+            self.after = _png("gray" if not self.actions else "black")
+            return super().step(action, pause)
+
+    agent = BatchAgent([
+        (_turn(screen=_known_screen(), action={
+            "kind": "click", "owner_ref": "el1", "point_1000": [500, 500],
+        }), False),
+        (_turn(screen=new_screen, page_report=partial, previous={
+            "attempt_ref": "a1", "outcome": "success", "task_result": "completed",
+            "visible_result": "长列表出现", "corrected_target": "", "reason": "页面已打开",
+        }), True),
+        (_turn(screen=known, action={
+            "kind": "scroll", "owner_ref": "r2", "direction": "down",
+            "amount": 400, "point_1000": [500, 700],
+        }), False),
+        (_turn(screen=known, page_report=bottom, previous={
+            "attempt_ref": "a2", "element_actions": [],
+            "region_actions": [{"region_ref": "r2", "action": "scroll",
+                                "direction": "down", "completed": True}],
+            "function_info": [], "parameter_info": None, "reason": "下方工具区出现",
+        }), True),
+        (_turn(screen=known, page_report=extra), False),
+        (_turn(screen=known, finish=True), False),
+    ])
+    runtime = ExplorationRuntime(
+        env=ScrollEnv(_png("white"), _png("gray")), app_name="test-app",
+        platform="desktop", output_root=str(tmp_path), agent=agent, max_actions=5)
+    runtime.ledger = _seed_ledger()
+    (tmp_path / "screenshots").mkdir(exist_ok=True)
+    (tmp_path / "screenshots" / "first.png").write_bytes(_png("white"))
+    runtime.max_turns = 2
+    runtime.run(runtime.env._get_obs())
+    assert agent.reviews == []
+    if reload_checkpoint:
+        runtime.ledger = ExplorationLedger.load(tmp_path / "exploration_ledger.json")
+    runtime.max_turns = 6
+
+    runtime.run(runtime.env._get_obs())
+
+    assert len(agent.reviews) == 1
+    review = agent.reviews[0]
+    assert len(review["screenshots"]) == 3  # Latest, earlier content, shared source image.
+    regions = {item["current_region_ref"]: item
+               for item in review["payload"]["current_regions"]}
+    assert set(regions) == {"r2", "r3"}
+    for region_id, color in (("r2", "gray"), ("r3", "black")):
+        images = regions[region_id]["images"]
+        assert _png(color) in [review["screenshots"][int(label[1:]) - 1]
+                               for label in images]
+    assert regions["r2"]["source_transition"]["attempt_ref"] == "a1"
+    assert regions["r3"]["source_transition"] is None
+    by_attempt = {item.attempt_id: item for item in runtime.ledger.transitions}
+    assert "r2" in by_attempt["a1"].revealed_region_ids
+    assert "a2" not in by_attempt  # Survey scroll keeps its Attempt, not a State edge.
+    assert runtime.ledger.attempts["a2"].outcome == "success"
+    assert len(runtime.env.actions) == 2
+    assert len(agent.contexts) == 6
+
+
+def test_explicit_hint_keeps_the_selected_candidate_variant(tmp_path, monkeypatch):
+    ledger = _seed_ledger()
+    ledger.states["s2"] = PageState(
+        "s2", "p1", "preferred", "同功能上下文", "preferred.png", ["ro2"])
+    ledger.occurrences["ro2"] = RegionOccurrence(
+        "ro2", "r1", "s2", "已知区块", "同功能上下文", "rv2")
+    ledger.region_variants["rv2"] = RegionVariant("rv2", "r1", ["ro2"])
+    ledger.regions["r1"].occurrence_ids.append("ro2")
+    ledger.pages["p1"].state_ids.append("s2")
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime.shortlist_region_candidate_occurrences",
+        lambda *args, **kwargs: [("r1", "ro2")])
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime.artifacts = ArtifactStore(str(tmp_path))
+    (tmp_path / "preferred.png").write_bytes(_png("gray"))
+    (tmp_path / "screenshots" / "first.png").write_bytes(_png("white"))
+
+    payload, _images, _allowed = runtime._region_identity_payload(
+        state_id="s-missing", current_region_ids=[],
+        current_screenshot=_png("black"), suggested_region_ids=["r1"])
+
+    assert payload["known_region_candidates"][0]["state"] == "preferred"
+    assert payload["known_region_candidates"][0]["known_variant_ref"] == "rv2"
+
+
+def test_region_batch_missing_frame_keeps_records_without_guessing(tmp_path):
+    runtime = ExplorationRuntime(
+        env=_Env(_png("white"), _png("white")), app_name="test-app",
+        platform="desktop", output_root=str(tmp_path), agent=object(), max_actions=1)
+    runtime.ledger = _seed_ledger()
+
+    runtime._review_region_identity(
+        state_id="s1", current_region_ids=["r1"], screenshot=_png("white"),
+        review_records={"r1": {
+            "source_attempt_ref": "", "suggested_region_ids": [],
+            "observations": [{"screenshot_ref": "missing.png", "operation_ids": ["o1"]}],
+        }})
+
+    assert set(runtime.ledger.regions) == {"r1"}
+    assert runtime.ledger.events[-1]["kind"] == "region_identity_unresolved"
 
 
 def test_explicit_region_hint_reaches_reviewer_without_text_match(

@@ -6,23 +6,33 @@
 
 ## 当前方法
 
-页面清点完成后，对本状态中新出现的区块做一次批量视觉判断。重启定位或主 Agent明确引用旧 Region 的
-不完整清单也可立即进入该批审核，不必先完整调查整屏：
+主 Agent仍逐帧登记：引用旧 Region 补元素，或提出新区块。普通调查期间先累计本 State 尚未复核的新区块，
+在 survey_complete=true 时统一送入现有 Region Reviewer，不只取完成当轮的 new_region_ids。
+已完成 State 后续又出现新区块时，同样在该轮处理；只补旧 Region 的元素不重审 Region 身份。
+重启定位可只提前处理当前报告涉及的待审核区块，不要求把整页调查完。
+
+待审核清单从既有 ledger.events 的 region_review_observed / region_review_batch_finished 推导。
+观察事件保存新 Region 编号、本帧实际报告的 Operation 编号、已有截图引用、明确旧 Region 提示和该轮已结算 Attempt 引用；
+事件随 checkpoint 保存，读取账本后仍能找回早先候选。batch_finished 只表示这批尝试已处理，不宣称模型判断必然正确。
+无旧候选且无来源关系可审时不调用模型；审核失败/不确定仍保留独立记录与既有问题事件，不强行共享。
 
 1. 先按已验证图邻居、同一 Page 早期 State、其余全局 State 建立召回顺序，再用 Region 名称、摘要和本地 Operation
    的精确结构做文字 shortlist。每个当前 Region 最多保留两个候选，整轮候选最多来自两个代表 State；
    操作名称只用于候选排序，不再按特定操作词过滤。候选入选不代表 Region 或 Operation 相同。
    同一个 canonical Region 若在多个候选 State 都有 occurrence，最终只发送一个 Variant，并按已选 State 的
    邻居/同 Page 优先级选择，而不让编号更早的跨 Page Variant 在同分时覆盖它。
-   当前 State 若由一条带本地 Operation 的真实 Transition 到达，该 Operation 的来源 Region/Occurrence 不受上述
-   两个代表 State 上限约束，作为必带 `source_transition` 候选发送；它用于判断新 Region 是否由来源操作显露，
-   不表示来源与结果应复用。
+   当前区块首次报告的 Attempt 若有对应真实 Transition，该 Operation 的来源 Region/Occurrence 不受上述
+   两个代表 State 上限约束。每个当前区块分别携带 source_transition 与 before_image，不把整批都归给最后一条边；
+   来源区块已在本批当前侧时不重复列作旧候选。来源关系用于显露因果判断，不表示来源与结果应复用。
+   观察动作没有对应 Transition 时保留 source_transition=null，不能借更早的进入动作冒充其直接来源。
    主 Agent在新 State 清单中明确填写的旧 region_ref 同样是必带候选，不受文字分数、每区块数量或两个
    代表 State 的上限过滤。文字检索只补充其他候选，不作为阻塞清单或判定身份的门禁。
    明确引用只表示待核对，仍由 Reviewer 看图决定是否复用；历史截图缺失时记录具体候选/State 的
    region_candidate_screenshot_unavailable，不凭编号或文字自动合并。
-2. 输入当前完整截图、shortlist 候选区块所在 State 的代表截图，以及两边区块的名称、Variant 编号和摘要。
-   当前侧列最新截图中可见的全部 ElementOperation/RegionOperation；候选侧列该 Region 已登记的完整 canonical
+2. 输入本批区块实际出现过的完整截图、shortlist 候选的代表截图，以及两边名称、Variant 编号和摘要。
+   当前 Region 的 images 指明其观察图，每条 Operation 的 images 指明该操作可见的图；图1只是最新帧，不代表整批同时可见。
+   从后向前选择足以覆盖待审区块和已见操作的观察帧；完全相同的图片只传一次，不拼接长图，也不复制历史全图。
+   当前侧列这批保存帧观察到的 ElementOperation/RegionOperation；候选侧列该 Region 已登记的完整 canonical
    Operation 目录，并标注每项是否在代表截图 Variant 中可见。候选操作若在该代表 State 有一次真实成功的 `execute`，清单另附该次前后图结算出的简短
    `verified_result`；没有该 State 的真实结果就留空。文字 shortlist 只控制 Reviewer 看什么，不自行决定 Region 身份。
 3. 每个当前区块先报告 `component_relation` 和独立的 `causal_relation`，再得到 `reuse / separate / uncertain`：一个完整当前组件用
@@ -56,6 +66,8 @@ runtime 不再追加第二个窄审计调用。Reviewer 在同一次完整截图
 若方向是进入当前 State 的已验证来源 Operation 显露当前 Region，runtime 还会核对 Reviewer 输入中的精确
 Transition 与当前前景 Region 集合，再把该 Region 记到 Transition；Reviewer 不需要也不能在页面清点前猜新编号。
 该记录只表达“这个真实操作使该 Region 可见”，不表示目标 Region 的内部 Operation 已验证。
+同批可以对应多条已有 Transition，每个区块仍独立校验其来源。此改动不新增同 State 调查滚动的 Transition，
+也不改变既有 State 集合差推导 Region 显隐的规则；保留滚动观察证据不等于已创建滚动显露边。
 全局导航/应用栏可以在复用同一区块时新增页面上下文操作；但不同主要功能对象的内容区不能因共用空状态/添加模板而合并。
 反过来，相同功能对象也不证明区块相同：概览或入口卡片与详情、编辑面板、弹层属于不同交互表面，
 按钮或子区域与完整栏、容器也不是同一组件。它们之间的关联由真实动作连接表达，不由 Region 身份合并表达。
@@ -85,7 +97,8 @@ Region reuse 与同一 Page 中的 Variant binding 不受影响；Page只提供�
 主 Agent 只提交当前 Variant 的本地 Operation 事实；两边不同的 provisional `canonical_operation_ref` 只表示框架
 尚未合并，不能作为拒绝共享的理由。Region Reviewer 按动作、作用对象和直接效果填写 `shared_operations` 候选；
 不按操作名称建立候选例外；效果依赖来源状态或导航栈时，必须确认两边当前职责和直接效果一致。
-若本批至少有一个候选，独立 Operation Reviewer用同一组完整截图一次批量复核所有复用 Region 的候选；它不判断
+若本批至少有一个候选，独立 Operation Reviewer用同一组完整截图一次批量复核所有复用 Region 的候选；
+每对的 current_images 指向该操作真正可见的保存帧，known_image 指向旧候选帧，不能把最新一帧当作所有控件的当前图。它不判断
 Region身份，逐对输出same/different/uncertain。只有same落账，其他结论保留本地Operation；整批无候选则不调用。
 runtime只校验明确配对和结构引用，不再按singleton或精确字符串签名自动补配。
 每个当前本地 Operation 正常只出现一次。若 Reviewer 对完全相同的当前/旧 Operation 配对重复填写

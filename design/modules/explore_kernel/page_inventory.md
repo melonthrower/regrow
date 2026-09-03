@@ -31,6 +31,8 @@ Region Reviewer 的 `trigger_or_result` 因果关系连接，不能把新结果 
 不同功能入口必须继续逐项登记，不能因列表样式相同而省略。
 已有清单后，重复提交相同不完整清单且没有调查或恢复动作会被拒绝。确认覆盖充分时提交 `survey_complete=true` 和
 `action=null`，不等待框架替 Luna判断。
+每次清单接受后，框架记录本帧实际报告的 Region/Operation 与截图引用。普通调查的新 Region 累计到清点完成后
+一起做身份复核，包括更早帧中已滚出屏幕的区块；只补元素不会重复触发 Region 审核。中断后累计记录随原账本恢复。
 滚动 `direction` 描述希望查看的内容方向：`down` 查看视口下方内容，`up` 查看上方内容，与触摸手势方向相反。
 同一调查在同一 Region 连续三次向同一方向滚动都没有可见效果时，runtime 拒绝第 4 次同方向动作，并要求换方向、换区域或完成清点；
 改变坐标但保持同一无效方向不算新调查策略。
@@ -64,7 +66,8 @@ Region Reviewer 的 `trigger_or_result` 因果关系连接，不能把新结果 
 主 Agent 不创造结构编号。真正的新Region/Element候选使用空`region_ref/element_ref`；已知State/Variant中的
 对象必须复制当前页面卡已有ref。新Page/State若认为已有Region延续，可携带其region_ref作为复用提示；runtime
 不会直接接受，而是清空为临时Region候选并交给既有Region Reviewer，来源element_ref同时清空。
-明确引用的旧 Region 必须加入该轮审核候选，不受文字分数或普通 shortlist 数量限制；即使本轮是不完整清单，也先审核这些明确提示。
+明确引用的旧 Region 提示随候选保存，进入批量审核时不受文字分数或普通 shortlist 数量限制。
+普通不完整清单不因这类提示立即加一次审核；重启定位仍可提前处理当前需要的区块。
 实际落账时，非空region_ref必须属于当前State occurrence，非空
 element_ref必须属于该Region当前Variant，跨State/Variant引用fail closed。
 已知Variant中的空element_ref不直接创建：框架把本批候选与该Variant已有Element连同当前完整截图交给一次

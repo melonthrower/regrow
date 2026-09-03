@@ -163,6 +163,7 @@ class ExplorationRuntime:
         self.resume_region_rediscovery_required = False
         self.pending_report_rejection_counts: Dict[str, int] = {}
         self.pending_report_correction: Dict[str, Any] = {}
+        self.taskless_recovery_error = ""
 
     def _checkpoint_run_environment(self, ledger: ExplorationLedger) -> None:
         """Persist only a settled ledger beside its exact run-owned AVD state."""
@@ -500,6 +501,9 @@ class ExplorationRuntime:
         if self.pending_attempt_id:
             context["待结算动作详情"] = pending_action_record(
                 self.ledger, self.pending_attempt_id)
+            attempt = self.ledger.attempts.get(self.pending_attempt_id)
+            if attempt is not None and attempt.agent_reason:
+                context["动作前说明（含预测，不是已验证事实）"] = attempt.agent_reason
         return context
 
     @staticmethod
@@ -1129,17 +1133,29 @@ class ExplorationRuntime:
         self,
         task: Optional[Task],
     ) -> bool:
-        if task is None or task.status != "active":
+        if task is not None and task.status != "active":
             return False
+        task_id = task.task_id if task is not None else ""
         count = 0
         for attempt in reversed(list(self.ledger.attempts.values())):
-            if attempt.task_id != task.task_id:
+            if attempt.task_id != task_id:
                 break
             if attempt.purpose != "recover" or attempt.outcome != "no_effect":
                 break
             count += 1
         if count < MAX_NO_EFFECT_RECOVERY_ATTEMPTS:
             return False
+        if task is None:
+            self.taskless_recovery_error = (
+                f"无活动任务时连续 {count} 次恢复均无可见效果；"
+                "停止本轮遍历，保留动作证据与恢复缺口。")
+            self.ledger.event(
+                "taskless_recovery_exhausted",
+                attempt_id=next(reversed(self.ledger.attempts)),
+                attempt_count=count,
+                reason=self.taskless_recovery_error,
+            )
+            return True
         restarted = getattr(self, "restarted_recovery_task_ids", set())
         if (is_android(getattr(self, "platform", "desktop"))
                 and task.task_id not in restarted):
@@ -2532,14 +2548,17 @@ class ExplorationRuntime:
                         "隐藏键盘，取得 fresh screenshot 后再从目标应用内容区域"
                         "选择滚动点。"
                     )
-        if task is None:
-            return "当前没有可运行任务，不能执行新动作"
         if (action.kind == "scroll"
                 and (not action.owner_ref or not action.operation_ref)):
             return (
                 "scroll 必须绑定当前可见 Region 的 region_ref 和"
                 "对应方向 RegionOperation；不允许空 owner 滚动。"
             )
+        if task is None:
+            if (action.purpose == "recover"
+                    and not action.owner_ref and not action.operation_ref):
+                return ""
+            return "当前没有可运行任务，只能执行不绑定功能操作的恢复动作"
         if task.kind == "explore_operation":
             requested = action_dict(action)
             repeated = 0
@@ -2737,9 +2756,10 @@ class ExplorationRuntime:
     def _execute(
         self,
         *,
-        task: Task,
+        task: Optional[Task],
         action: ActionRequest,
         screenshot: bytes,
+        agent_reason: str = "",
     ) -> Dict[str, Any]:
         primitive = to_primitive(
             action,
@@ -2747,14 +2767,16 @@ class ExplorationRuntime:
             platform=self.platform,
         )
         attempt_id = self.ledger.mint("attempt")
+        task_id = task.task_id if task is not None else ""
         before_ref = self.artifacts.save_attempt_before(attempt_id, screenshot)
         attempt = ActionAttempt(
             attempt_id=attempt_id,
-            task_id=task.task_id,
+            task_id=task_id,
             source_state_id=self.ledger.current_state_id,
             purpose=action.purpose,
             action=action_dict(action),
             before_ref=before_ref,
+            agent_reason=agent_reason,
         )
         if action.kind == "click" and action.point_1000 is not None:
             captured = capture_click_anchor(screenshot, action.point_1000)
@@ -2763,11 +2785,13 @@ class ExplorationRuntime:
                     attempt_id, captured.png)
                 attempt.anchor_offset_px = list(captured.click_offset_px)
         self.ledger.attempts[attempt_id] = attempt
-        task.attempt_count += 1
+        if task is not None:
+            task.attempt_count += 1
         if action.operation_ref:
             operation = self.ledger.operations.get(action.operation_ref)
             if operation is not None:
-                if (action.operation_ref == task.operation_id
+                if (task is not None
+                        and action.operation_ref == task.operation_id
                         and operation.status in {
                             "pending", "active", "deferred", "failed"
                         }):
@@ -2776,7 +2800,7 @@ class ExplorationRuntime:
         self.ledger.event(
             "action_executed",
             attempt_id=attempt_id,
-            task_id=task.task_id,
+            task_id=task_id,
             action=attempt.action,
             before_ref=before_ref,
         )
@@ -2798,6 +2822,9 @@ class ExplorationRuntime:
         observation = dict(initial_observation or {})
         stop_reason = "model_turn_limit"
         while self.model_turns < self.max_turns:
+            if self.taskless_recovery_error:
+                stop_reason = "recovery_no_effect_budget_exhausted"
+                break
             if (self.actions_used >= self.max_actions
                     and not self.pending_attempt_id
                     and self.ledger.states):
@@ -2935,6 +2962,9 @@ class ExplorationRuntime:
                             if system_scope == "external" else turn.reason),
                     screenshot_ref=frame_ref,
                 )
+                if self.taskless_recovery_error:
+                    stop_reason = "recovery_no_effect_budget_exhausted"
+                    break
                 observation = self.scope.recover() or {}
                 self.correction = (
                     "系统已确认上一画面属于外部应用；已恢复目标应用，"
@@ -3051,6 +3081,9 @@ class ExplorationRuntime:
                 )
                 self.artifacts.checkpoint(self.ledger)
                 continue
+            if self.taskless_recovery_error:
+                stop_reason = "recovery_no_effect_budget_exhausted"
+                break
             if self.restart_recovery_task_id:
                 observation = self._perform_requested_restart()
                 self.artifacts.checkpoint(self.ledger)
@@ -3377,6 +3410,7 @@ class ExplorationRuntime:
                     task=active_task,
                     action=bound_action,
                     screenshot=screenshot,
+                    agent_reason=turn.reason,
                 )
                 self.artifacts.checkpoint(self.ledger)
                 continue
@@ -3396,6 +3430,8 @@ class ExplorationRuntime:
                 self.correction = "仍有未结算任务：" + "；".join(gaps[:6])
             observation = self.env._get_obs() or observation
         gaps = self.scheduler.gaps(self.ledger)
+        if self.taskless_recovery_error:
+            gaps.append(self.taskless_recovery_error)
         status = "complete" if stop_reason == "complete" and not gaps else "partial"
         self.artifacts.checkpoint(self.ledger)
         bundle_status = "compiled"

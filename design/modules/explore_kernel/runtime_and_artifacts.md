@@ -11,6 +11,17 @@
 completed Element/Region action 与真实 primitive 一致，再关闭实际 Operation 的派生 Task。一次动作可完成另一个
 owner，但原 Focus Task 不会被错误释放；不再召回或接收模型侧 `satisfied_operation_refs`。
 
+主 Agent 发起的真实动作保存完整 ActionAttempt.agent_reason，下一轮只回传该 pending 的动作前说明。
+它是原始预测/动机，不是结果；不改变 owner 结算、Transition 或 Region 身份。旧记录缺失时默认空串，
+自动路线重放没有主 Agent 理由时也不补造；动作前后说明分别保存，不相互覆盖，模型输出 Schema 不变。
+
+当前 Task 刚结束、下一项尚未派发时，可以执行空 owner/operation 的非滚动 recover；
+ActionAttempt.task_id 为空但 before/action/after、pending 精确结算与总动作预算仍照常记录。
+不创建假 Task，也不增加已完成 Task 的尝试数。功能操作和滚动的绑定要求保持原样。
+连续两次无任务 recover 均 no_effect 时，写 taskless_recovery_exhausted，停止本轮并报告
+recovery_no_effect_budget_exhausted/partial 与恢复 gap；不会执行同轮第三次动作或把 finish 当成 complete。
+有任务恢复继续使用原有任务预算/Android 保留数据重启逻辑，未扩大此路径的修改范围。
+
 待结算动作的 Page/State 报告由查看最新完整截图的主 Agent 直接提交。runtime 只校验
 结构、已知引用和 State 归属，不再另调纯文字 Page Resolver，也不因第二个模型的 Page 分歧
 阻塞 ActionAttempt 结算。Region 身份仍由查看当前与候选完整截图的 Region Reviewer 独立复核。
@@ -182,6 +193,10 @@ Operation，另用 `operation_bindings` 和 `region_variants` 报告本地证据
 分别报告逻辑任务和本地 binding 规模。
 
 ## 当前真实结果
+
+- 2026-09-03 Settings 集成监督短跑：最终提示下4个真实动作，通知清理、进入 Keyboard 与预测精确回传已观察；
+  无任务恢复和两次无效果停止仅离线验证。重复清单将同一 click 参数确认从 none 改为 observed 后，inventory 抛异常而未回传纠正，
+  a30 的本轮结算也未落盘，仍 pending；没有第二次滚动或完整遍历结果。该参数冲突和结算保存边界尚待处理。
 
 - owner-centered Luna Clock（Codex supervised，提交 `d69a7d99`）：24 动作、48 个主 Agent turn、
   15 次 Page Resolver、9 次 Region Reviewer；4 Page、13 State、21 Region、127 Element、

@@ -257,6 +257,13 @@ Region 清点后，Transition 同时保存规范 Region 集合的 `revealed_regi
 Region 后续合并会同步改写两组引用及 ActionAttempt/Transition/History 中的 Region owner_ref。
 pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 source Region refs；Luna 必须复制 ref，
 不能用控件名称、结果区名称或 after 新对象替代，function info 也只能更新卡中列出的 Region。
+主 Agent 在已有 reason 中逐个预测当前应用区块的存留并概括新增区块，不展开未见控件或参数。
+真实动作把完整 reason 保存到 ActionAttempt.agent_reason，下一轮随该 pending 的前后图原样回传；
+实际截图优先，预测不写入图事实，不新增模型输出字段或专门预测调用。旧记录缺失时保持空说明。
+无关弹出干扰优先清理并重新截图，再清点；正在探索的应用前景保留。任务交接的空档允许无任务的非滚动 recover，
+照常记录动作证据但不编造 Task；连续两次无效果则保留恢复 gap，以 partial 停止。本规则不放宽功能操作或滚动绑定。
+当前已知缺口：重复清单的参数 none/observed 冲突可能从 inventory 抛异常而不返回主 Agent纠正，
+且本轮此前动作结算可能尚未落盘；2026-09-03 Settings 监督续跑因此中断，不能视为完整验收。
 只有已经由截图 Reviewer 确认共享 CanonicalOperation 的 binding 才按既有规则关闭重复任务；相同 Page、名称和 target 不自动结算。
 待结算动作的 Page/State 由主 Agent 根据最新截图报告；Page 不再有第二个纯文字门禁。
 动作完成、Transition 和 Region 可见变化仍分别由 owner 引用、before/action/after 和 Region Reviewer 校验。

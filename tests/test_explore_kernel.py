@@ -5580,6 +5580,114 @@ class _Env:
         return self.observation
 
 
+def test_runtime_preserves_action_reason_across_taskless_recovery(tmp_path):
+    execute = _turn(screen=_known_screen(), action={
+        "kind": "click", "owner_ref": "el1", "target": "开始按钮",
+        "point_1000": [500, 700],
+    })
+    execute["reason"] = "预计控制区保留，运行内容出现。"
+    recover = _turn(screen=_known_screen(), previous={
+        "attempt_ref": "a1", "element_actions": [
+            {"element_ref": "el1", "action": "click", "completed": True}],
+        "region_actions": [], "function_info": [], "parameter_info": None,
+        "reason": "运行内容出现，原操作完成。",
+    }, action={"kind": "back", "owner_ref": "", "target": "关闭干扰"})
+    recover["reason"] = "预计应用区块保留，无关干扰消失。"
+    settled = _turn(screen=_known_screen(), previous={
+        "attempt_ref": "a2", "element_actions": [], "region_actions": [],
+        "function_info": [], "parameter_info": None,
+        "reason": "干扰已消失，应用区块保留。",
+    }, finish=True)
+
+    class SequenceEnv(_Env):
+        def step(self, action, pause=0):
+            self.after = _png("gray" if not self.actions else "black")
+            return super().step(action, pause)
+
+    agent = _Agent([(execute, False), (recover, True), (settled, True)])
+    runtime = ExplorationRuntime(
+        env=SequenceEnv(_png("white"), _png("gray")), app_name="test",
+        platform="desktop", output_root=str(tmp_path), agent=agent,
+        max_actions=3)
+    runtime.ledger = _seed_ledger()
+    original_task_count = len(runtime.ledger.tasks)
+
+    result = runtime.run(runtime.env._get_obs())
+
+    assert result.status == "complete"
+    assert len(runtime.env.actions) == 2
+    assert len(runtime.ledger.tasks) == original_task_count
+    assert runtime.ledger.operation_task("o1").attempt_count == 1
+    assert runtime.ledger.operations["o1"].status == "verified"
+    assert runtime.ledger.attempts["a2"].task_id == ""
+    assert runtime.ledger.attempts["a2"].purpose == "recover"
+    assert runtime.ledger.attempts["a2"].outcome == "success"
+    assert runtime.ledger.attempts["a2"].after_ref
+    key = "动作前说明（含预测，不是已验证事实）"
+    assert agent.contexts[1][key] == "预计控制区保留，运行内容出现。"
+    assert agent.contexts[2][key] == "预计应用区块保留，无关干扰消失。"
+    restored = ExplorationLedger.load(tmp_path / "exploration_ledger.json")
+    assert restored.attempts["a1"].agent_reason == execute["reason"]
+    assert restored.attempts["a2"].agent_reason == recover["reason"]
+
+    old = restored.snapshot()
+    for attempt in old["attempts"]:
+        attempt.pop("agent_reason")
+    (tmp_path / "old_ledger.json").write_text(json.dumps(old), encoding="utf-8")
+    assert ExplorationLedger.load(tmp_path / "old_ledger.json").attempts[
+        "a1"].agent_reason == ""
+
+
+def test_taskless_recovery_stops_after_two_no_effect_attempts(tmp_path):
+    action = {"kind": "back", "owner_ref": "", "target": "关闭干扰"}
+    turns = [(_turn(screen=_known_screen(), action=action), False)]
+    for attempt_ref in ("a1", "a2"):
+        turns.append((_turn(screen=_known_screen(), previous={
+            "attempt_ref": attempt_ref, "element_actions": [],
+            "region_actions": [], "function_info": [], "parameter_info": None,
+            "reason": "干扰仍在，没有变化。",
+        }, action=action, finish=True), True))
+    runtime = ExplorationRuntime(
+        env=_Env(_png("white"), _png("white")), app_name="test",
+        platform="desktop", output_root=str(tmp_path), agent=_Agent(turns),
+        max_actions=5)
+    runtime.max_turns = 3
+    runtime.ledger = _seed_ledger()
+    runtime.scheduler.settle(
+        runtime.ledger, runtime.ledger.operation_task("o1"),
+        result="completed", reason="功能已完成")
+    task_count = len(runtime.ledger.tasks)
+
+    result = runtime.run(runtime.env._get_obs())
+
+    assert result.status == "partial"
+    assert result.stop_reason == "recovery_no_effect_budget_exhausted"
+    assert len(runtime.env.actions) == 2
+    assert len(runtime.ledger.tasks) == task_count
+    assert runtime.pending_attempt_id == ""
+    assert all(a.outcome == "no_effect" for a in runtime.ledger.attempts.values())
+    assert result.gaps and "恢复" in result.gaps[-1]
+    assert any(event["kind"] == "taskless_recovery_exhausted"
+               for event in runtime.ledger.events)
+
+
+@pytest.mark.parametrize("kind,owner,operation", [
+    ("scroll", "", ""), ("click", "el1", "o1"),
+])
+def test_taskless_recovery_keeps_owner_and_scroll_guards(
+        tmp_path, kind, owner, operation):
+    runtime = ExplorationRuntime(
+        env=_Env(_png("white"), _png("gray")), app_name="test",
+        platform="desktop", output_root=str(tmp_path), agent=_Agent([]),
+        max_actions=3)
+    action = ActionRequest(
+        kind=kind, purpose="recover", target="目标", point_1000=[500, 500],
+        text="", direction="down" if kind == "scroll" else "", amount=650,
+        operation_ref=operation, owner_ref=owner)
+    assert runtime._validate_action(None, action)
+    assert not runtime.env.actions
+
+
 def test_runtime_settles_pending_report_without_page_resolver(tmp_path):
     first = _turn(screen=_new_screen(), page_report=_report())
     execute = _turn(
@@ -7772,8 +7880,7 @@ def test_desktop_recover_no_effect_keeps_existing_failed_gap_behavior():
     assert runtime.restart_recovery_task_id == ""
 
 
-def test_interruption_prompt_continues_visible_work_and_never_selects_login():
-    assert "未遮挡且可直接交互的功能" in MAIN_SYSTEM_PROMPT
+def test_interruption_prompt_never_selects_login():
     assert "明确显示加载、倒计时、扫描或异步进度" in MAIN_SYSTEM_PROMPT
     assert "外部登录、添加账号、账号选择或身份授权入口绝不执行" in MAIN_SYSTEM_PROMPT
     assert "external_auth_required" in MAIN_SYSTEM_PROMPT

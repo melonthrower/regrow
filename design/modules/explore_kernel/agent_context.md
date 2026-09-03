@@ -21,6 +21,8 @@ API `cached_tokens`，不能从消息形状推断。
 - 代码生成的短状态栏；
 - 有 pending Attempt 时，回显精确 `attempt_ref/kind/owner_ref/target/direction` 和允许更新 memory 的
   source Region refs；
+- 有 pending Attempt 且保存过主 Agent 原始 reason 时，附“动作前说明（含预测，不是已验证事实）”；
+  精确绑定该 Attempt，不使用当前 Task 的新策略替代，旧记录没有说明时不补造；
 - `探索焦点`：当前 Page -> Region -> 目标操作的自然语言路径、目标和同 Page Region memory；
 - `当前任务精确卡`：目标 Region-owned CanonicalOperation、当前位置、当前可执行 Element/Region
   owner 和必要来源 State；Page/State 只提供可见与路线上下文，不创造新的 Operation；
@@ -102,10 +104,19 @@ v5 的每条 Operation 还必须输出 `parameter_status` 与 `parameter_summary
 所有有视觉落点的动作仍使用最新截图的 `point_1000`；只有 Back/Wait 可为空。前景菜单或
 模态存在时，背景 owner 即使未被几何遮挡也不可执行。
 
-临时干扰不新增持久类型：局部遮挡但仍有可直接交互功能时继续可见清点，不能用 wait 阻塞整页；
+临时干扰不新增持久类型：无关弹出干扰先清理，不因遮挡较小或其他区域可交互而跳过；
+清理轮 page_report=null，暂不填写区块说明，已能确认的上一动作仍正常结算。缺少可见关闭入口时可以先悬停显露，
+不能猜坐标；处理后重新截图确认，再继续清点。目标应用主动打开、正在探索的前景不是待清理干扰。
+清理优先级高于任务卡、已清点标记和“目标入口可见”；系统前景为 target 不证明全部通知/浮层属于目标应用。
 wait 只在截图明确显示加载、倒计时、扫描或异步进度时使用。接管输入的干扰依次考虑前景安全关闭/
 确认、界面明确手势和平台 Back。外部登录、添加账号、账号选择和身份授权入口只登记为 `defer`，
 绝不执行；阻断核心功能时 Operation reason 写 `external_auth_required`，形成可读 gap，而不是点击登录。
+
+主 Agent 在已有 reason 中逐个预测当前全部应用区块的存留，未变也不省略；另说预计新增的区块名称。
+只用区块名称或已有 ref，不预测控件/参数，不提前分配新编号；系统通知等外部干扰单独说明。
+runtime 在真实投递动作时将完整 reason 存为 ActionAttempt.agent_reason，并随同一次 pending 的前后截图回传。
+下一轮在已有 previous_action.reason 中逐个核对；实际截图优先，预测不符不自动代表点错或失败，预测不写成图事实。
+模型输出 Schema 不变，不增加专门预测调用。模型是否确实覆盖全部区块仍属语义观察，不宣称确定性完整性保证。
 
 动态状态栏的 system scope 是应用归属权威信号。`target` 表示顶部 Activity/窗口已经由框架确认属于目标
 应用；系统风格全屏教学、screensaver、onboarding 或权限说明不能仅凭外观改报 `external_app`，模型仍须

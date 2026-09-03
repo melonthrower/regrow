@@ -135,6 +135,7 @@ class ActionAttempt:
     target_state_id: str = ""
     anchor_ref: str = ""
     anchor_offset_px: List[int] = field(default_factory=list)
+    agent_reason: str = ""
 
 
 @dataclass

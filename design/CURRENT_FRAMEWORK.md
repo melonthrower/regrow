@@ -63,6 +63,9 @@ Codex CLI 结构化多模态调用器，可用 `--explore-model gpt-5.6-luna` �
 不会修改 CC Switch、Codex 配置或通用环境变量。该开关只替换模型传输，不改变账本、调度、Region 身份或动作守卫。
 请求在尚未返回模型回复时遇到 `requests.RequestException` 会立即重试一次；第二次仍失败则原样报告
 `environment_failure` 并停止，不无限重试。未收到模型决策就不会投递 GUI action，因此该重试不重复业务动作。
+固定主 Prompt 先用自然语言定义当前可交互前景、Region/Element/Operation 与 Page/State，再说明
+`Region中的owner动作 -> before/action/after -> Region保留/消失/改变/出现` 的建图目标，最后集中输出合同。
+重复的干扰、滚动、参数和结算说明已合并；普通 survey 任务卡不再复述完整静态合同。
 `modular_exploration.v6` 延续 v5 的 owner 与参数合同，并为每个 Variant-local Operation 持久化
 `parameter_status=unknown|none|observed`、非空 `parameter_summary` 和框架附加的截图证据引用。
 无参数，或当前截图已显示参数形式、当前值或至少一个代表值时可直接确认，不要求点击；连参数形式和
@@ -226,11 +229,11 @@ Operation 身份使用完整截图中的“动作 + 作用对象 + 直接效果�
 `CanonicalOperation` 仍只由 Region Reviewer 的显式配对建立，并作为模型可见 Operation。`Semantic Exploration Focus` 仅从当前内部
 Task、Page/Region 和 Region memory 投影自然语言路径与目标，不新增持久 Task 或子图。来源 State 继续用于调度和
 已验证路线；当前 State 有可执行本地 binding 时必须使用该 binding，远端 Operation 不冒充本地证据。
-若一个代表不足以回答明确的交互关系，Luna可在执行前为当前稳定 Operation 声明恰好两个当前可见的 Element owner。
-框架保留这两个既有 Operation Task：第一个成功不会关闭第二个；第二个成功后 Luna必须根据两次真实截图确认
-是否同类并更新 Region memory。确认同类时只有两个代表 binding 为 `verified`，其他同类 binding 仅记为
-`recorded` 代表覆盖；确认不同则不批量结算。该机制复用现有 Focus、Task、CanonicalOperation 和结算流程，
-不增加新的任务类型或第二张图。
+若一个代表不足以回答明确的交互关系，Luna在执行前列出当前 Region中的全部同类 owner，并从中声明恰好两个代表。
+这些成员可在首次清点时拥有不同的临时 CanonicalOperation；代表探索只组合既有本地 Operation Task，不自动合并
+操作身份。框架把原先 `recorded` 的第二个代表重新开放：第一个成功不会关闭第二个；第二个成功后 Luna必须根据
+两次真实截图确认是否同类并更新 Region memory。确认同类时只有两个代表 binding 为 `verified`，其他成员仅记为
+`recorded` 代表覆盖；确认不同则不批量结算。该机制不增加新的任务类型或第二张图。
 
 待结算动作必须精确回填 `previous_action.attempt_ref`。主 Agent 只列 before/after 直接证明的
 `element_actions/region_actions`、`function_info` 和 owner-bound `parameter_info`；框架校验 completed owner 与实际 primitive 一致、在 before
@@ -260,15 +263,17 @@ completion 为 `no_effect/retry`；避免只输入 ASCII 前缀却把 Operation 
 `attempt_ref` 的 Transition；内部 purpose 不再让 survey/recover 产生断链。来源与目标 State 都完成
 Region 清点后，Transition 同时保存规范 Region 集合的 `revealed_region_ids/hidden_region_ids`；
 Region 后续合并会同步改写两组引用及 ActionAttempt/Transition/History 中的 Region owner_ref。
-pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 source Region refs；Luna 必须复制 ref，
-不能用控件名称、结果区名称或 after 新对象替代，function info 也只能更新卡中列出的 Region。
+pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 source Region refs；Luna 必须复制动作 ref，
+不能用控件名称、结果区名称或 after 新对象替代。`function_info` 可更新动作前来源 Region，或动作后重新可见的
+已知 Region；真正的新 Region 仍由当前清点登记 memory，任意不可见 Region 继续拒绝。
 主 Agent 在已有 reason 中逐个预测当前应用区块的存留并概括新增区块，不展开未见控件或参数。
 真实动作把完整 reason 保存到 ActionAttempt.agent_reason，下一轮随该 pending 的前后图原样回传；
 实际截图优先，预测不写入图事实，不新增模型输出字段或专门预测调用。旧记录缺失时保持空说明。
 无关弹出干扰优先清理并重新截图，再清点；正在探索的应用前景保留。任务交接的空档允许无任务的非滚动 recover，
 照常记录动作证据但不编造 Task；连续两次无效果则保留恢复 gap，以 partial 停止。本规则不放宽功能操作或滚动绑定。
-当前已知缺口：重复清单的参数 none/observed 冲突可能从 inventory 抛异常而不返回主 Agent纠正，
-且本轮此前动作结算可能尚未落盘；2026-09-03 Settings 监督续跑因此中断，不能视为完整验收。
+重复清单的参数 none/observed 冲突不再让进程异常退出。inventory 事务保持原账本并返回具体
+Region/Element/Operation、旧状态、旧证据和本轮报告，runtime 保存此前已经完成的动作结算后让主 Agent纠正；
+冲突本身仍 fail closed，不根据措辞自动覆盖历史参数证据。
 只有已经由截图 Reviewer 确认共享 CanonicalOperation 的 binding 才按既有规则关闭重复任务；相同 Page、名称和 target 不自动结算。
 待结算动作的 Page/State 由主 Agent 根据最新截图报告；Page 不再有第二个纯文字门禁。
 动作完成、Transition 和 Region 可见变化仍分别由 owner 引用、before/action/after 和 Region Reviewer 校验。
@@ -281,9 +286,9 @@ v6 不再只依赖 memory 判断参数覆盖：每条新 Operation 必填结构�
 不形成 gap。同一 canonical 身份同时出现 `none` 与 `observed` 时，任一可靠 `observed` 已满足逻辑参数覆盖；
 entry 投影仍保留 `parameter_conflict=true` 供审计，但它不再成为 completion gap。
 memory 投影到当前页面卡、Semantic Focus 与 `modular_regions.json`，只供检索和后续指令生成理解；它不授权
-Operation，也不替代 Capability 的前置条件、effect、对象 binding 或成功谓词。参数值不逐项建立 Operation；
-同一 Variant 中同一 `owner + action + direction` 只能有一个 Operation，普通值只选一个代表。只有一个代表
-无法回答选择关系时，才允许两个已登记 owner 组成一次代表探索；其他值仍只保存在参数说明中，不会为了
+Operation，也不替代 Capability 的前置条件、effect、对象 binding 或成功谓词。普通参数值不产生独立逻辑任务；
+同一 Variant 中同一 `owner + action + direction` 只能有一个 Operation。只有一个代表无法回答选择关系时，
+当前可见成员才可保留各自 `recorded` 本地操作供精确引用，其中两个代表进入同一次探索；未登记值不会为了
 批量完成而补造 Operation。
 同一 Page 因加载完成或异步结果自然产生新的可见功能结构时，允许无紧邻动作登记新 State，即使框架刚切换任务；
 无动作地登记另一个 Page 或在操作任务中提前虚构结果 State 仍会被拒绝。

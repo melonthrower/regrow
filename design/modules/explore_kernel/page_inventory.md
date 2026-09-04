@@ -22,6 +22,8 @@ Region 是共享局部上下文和变化边界的功能组件；Element 是 Regi
 共同显示/隐藏、替换、滚动、展开或聚焦的变化范围决定，不由面积、边框或控件数量决定。一个页面只有一个按钮时，该按钮是单个
 Element，它所属的主要功能表面仍是完整 Region。相反，列表中无独立边界的某个重复成员通常只是列表 Region 的 Element，不单独抬升为平级
 Region。toast、tooltip、一次性提示和装饰不登记。Region 名称描述跨 Variant 稳定的功能槽，不使用展开态、选中态或当前数据值。
+共同编辑并提交同一对象、一起出现和消失的表单内容保持在一个 Region；视觉分栏、参数类别或控件职责不同
+本身不构成独立边界。只有子内容能独立显隐、替换、滚动或接管交互时才拆开。
 列表代表项的普通展开若只增加被动信息、同质字段或原有操作，仍属于列表 Region 的 Variant；若展开后显露一组
 共同出现/消失、服务于该对象并可独立完成用户任务的完整编辑或详情上下文，即使它内联显示在列表成员内部，也必须
 登记为独立结果 Region。触发展开的 Element 继续属于来源列表 Region，两者通过真实 ActionAttempt/Transition 和
@@ -87,6 +89,9 @@ Luna用 `region_actions` 报告真实完成后可验证该 RegionOperation，不
 不登记猜测性的隐藏 scroll，并在首帧完成清点。`survey_complete=true` 的报告同轮不带动作；首次不完整报告先分配 ref，
 后续未完成报告可带已登记 Region owner 的调查滚动或非滚动恢复动作。
 适配器对完整清点报告上残留的同轮动作做安全归零，原始模型输出仍保存在调试记录中；清单事实继续正常入账，动作不执行。
+已知 Operation 的 `none/observed` 与本轮报告冲突时，inventory保持事务原子并返回具体
+Region/Element/Operation、旧状态/证据和新报告，不让异常退出主循环。runtime保存此前已完成的 pending
+动作结算并把该具体问题交给主 Agent重报；冲突仍不能靠文字相似或新措辞自动覆盖。
 ElementOperation 不复制到 `region_operations`；Region 的整体能力由框架聚合其子 ElementOperation 和 RegionOperation。跨 Page/State 的共享 Region 只有经过区块身份调用明确配对后，
 才让两个本地 Operation 指向同一个 Region 级 `CanonicalOperation`；不会因为另一页面存在同名控件就自动共享身份或结果。
 动作类型直接使用运行时可执行值（如 `click`、`input_text`），功能语义放在控件名中：

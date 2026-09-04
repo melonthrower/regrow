@@ -230,6 +230,15 @@ class ExplorationLedger:
             None,
         )
 
+    def representative_probe_identity(
+        self,
+        operation_id: str,
+    ) -> Optional[CanonicalOperation]:
+        return next((
+            identity for identity in self.canonical_operations.values()
+            if operation_id in identity.representative_operation_ids
+        ), None)
+
     def survey_task(self, state_id: str) -> Optional[Task]:
         return next(
             (task for task in self.tasks.values()

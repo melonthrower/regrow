@@ -595,7 +595,7 @@ def merge_region_identity(
                     rewritten.append(resolved)
             setattr(transition, field_name, rewritten)
     for item in staged.history:
-        parameters = item.get("parameters")
+        parameters = item.parameters
         if (isinstance(parameters, dict)
                 and parameters.get("owner_ref") in merged_region_ids):
             parameters["owner_ref"] = known_region_id

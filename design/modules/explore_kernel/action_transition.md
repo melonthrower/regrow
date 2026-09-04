@@ -1,6 +1,6 @@
 # 动作、自动结算与连接
 
-最后更新：2026-09-03
+最后更新：2026-09-04
 
 ## 模型动作与内部动作
 
@@ -32,13 +32,14 @@ runtime 在投递前用当前 State 的 Variant 唯一解析 `owner + action + d
 
 - `element_actions`：after 截图直接证明已产生预期可见效果的已登记 Element 动作；
 - `region_actions`：实际完成的 Region scroll 及方向；
-- `function_info`：更新既有 Region 的自然语言 memory；
+- `function_info`：更新动作前来源 Region，或动作后重新可见的既有 Region 的自然语言 memory；
 - `parameter_info`：仅在 pending 卡要求参数确认时，以 `none/observed + summary` 更新本次
   completed owner；框架自动绑定 Operation 和 after screenshot；
 - `reason`：短的可见依据。
 
-动态上下文同时回显该 pending Attempt 的精确 `kind/owner_ref/target/direction`，以及允许更新 memory
-的 source Region refs。模型复制 ref，不从控件名称或 after 新表面重新猜 ref。
+动态上下文同时回显该 pending Attempt 的精确 `kind/owner_ref/target/direction` 和 source Region refs。
+模型复制动作 ref，不从控件名称重新猜；after 图重新可见的已知 Region也可更新 memory，新 Region仍由
+当前页面清点登记，任意 before/after 都不可见的 Region拒绝。
 
 框架校验 completed action 与 Attempt primitive 一致，并在 before Variant 中唯一映射；`completed=true`
 还要求 after 截图证明该 Operation 的直接可见效果。动作已投递、鼠标落在附近或只出现 tooltip

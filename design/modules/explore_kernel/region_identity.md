@@ -15,6 +15,9 @@
 观察事件保存新 Region 编号、本帧实际报告的 Operation 编号、已有截图引用、明确旧 Region 提示和该轮已结算 Attempt 引用；
 事件随 checkpoint 保存，读取账本后仍能找回早先候选。batch_finished 只表示这批尝试已处理，不宣称模型判断必然正确。
 无旧候选且无来源关系可审时不调用模型；审核失败/不确定仍保留独立记录与既有问题事件，不强行共享。
+Region 合并会同步改写 ActionAttempt、Transition 和 HistoryItem 中引用被合并 Region 的 owner；HistoryItem
+按数据记录的 `parameters` 字段访问，不按字典 `.get()` 读取。2026-09-04 的 Clock live 在第3动作后真实
+触发了旧访问错误，修复后从原账本续跑未再出现。
 
 1. 先按已验证图邻居、同一 Page 早期 State、其余全局 State 建立召回顺序，再用 Region 名称、摘要和本地 Operation
    的精确结构做文字 shortlist。每个当前 Region 最多保留两个候选，整轮候选最多来自两个代表 State；

@@ -268,17 +268,21 @@ def settle_completed_actions(
         occurrence.region_id
         for occurrence in ledger.state_occurrences(attempt.source_state_id)
     }
+    visible_region_refs = source_region_refs | {
+        occurrence.region_id
+        for occurrence in ledger.state_occurrences(ledger.current_state_id)
+    }
     for item in report.function_info:
         region = ledger.regions.get(item.region_ref)
-        if region is None or item.region_ref not in source_region_refs:
+        if region is None or item.region_ref not in visible_region_refs:
             raise SettlementContractError(
-                code="FUNCTION_REGION_NOT_IN_SOURCE",
+                code="FUNCTION_REGION_NOT_VISIBLE",
                 field_path="previous_action.function_info[].region_ref",
-                expected="Region in the Attempt source State",
+                expected="Region visible before or after the Attempt",
                 received=item.region_ref,
                 message=(
-                    f"function_info Region {item.region_ref} is not in "
-                    "the source State"),
+                    f"function_info Region {item.region_ref} is not visible "
+                    "before or after the Attempt"),
             )
         memory_updates.append((region, item.memory))
     unique_refs = tuple(dict.fromkeys(operation_refs))
@@ -293,8 +297,8 @@ def settle_completed_actions(
                 received=f"completed operations {list(unique_refs)}",
                 message="representative result must settle one declared owner",
             )
-        representative_identity = ledger.canonical_operations.get(
-            ledger.operations[unique_refs[0]].canonical_operation_id)
+        representative_identity = ledger.representative_probe_identity(
+            unique_refs[0])
         if (representative_identity is None
                 or not representative_identity.representative_operation_ids
                 or unique_refs[0]
@@ -334,8 +338,7 @@ def settle_completed_actions(
                     "same-kind decision requires a Region function summary"),
             )
     for operation_ref in unique_refs:
-        identity = ledger.canonical_operations.get(
-            ledger.operations[operation_ref].canonical_operation_id)
+        identity = ledger.representative_probe_identity(operation_ref)
         if (identity is None
                 or not identity.representative_operation_ids
                 or operation_ref not in identity.representative_operation_ids):
@@ -406,8 +409,30 @@ def settle_completed_actions(
                 representative_identity.representative_operation_ids),
             reason=report.reason,
         )
-    task_refs = _mark_done(ledger, unique_refs, reason=report.reason)
-    return SettlementResult(unique_refs, task_refs)
+    task_refs = list(_mark_done(
+        ledger, unique_refs, reason=report.reason))
+    if (representative_identity is not None
+            and representative_identity.representative_result == "same"):
+        representative_ids = set(
+            representative_identity.representative_operation_ids)
+        member_ids = (
+            representative_identity.representative_member_operation_ids
+            or representative_identity.representative_operation_ids)
+        for operation_id in member_ids:
+            if operation_id in representative_ids:
+                continue
+            operation = ledger.operations[operation_id]
+            operation.status = "recorded"
+            operation.reason = (
+                "两个代表动作已有真实证据，Luna确认这些控件属于同类；"
+                "本项由代表覆盖，未执行该控件。"
+            )
+            operation_task = ledger.operation_task(operation_id)
+            if operation_task is not None:
+                operation_task.status = "done"
+                operation_task.reason = operation.reason
+                task_refs.append(operation_task.task_id)
+    return SettlementResult(unique_refs, tuple(dict.fromkeys(task_refs)))
 
 
 __all__ = [

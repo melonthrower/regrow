@@ -26,7 +26,14 @@ from gui_rewalk.src.core.explore.bundle import (
     _region_snapshot,
     compile_modular_bundle,
 )
-from gui_rewalk.src.core.explore.contracts import ActionRequest, parse_turn
+from gui_rewalk.src.core.explore.contracts import (
+    ActionRequest,
+    ElementReport,
+    OperationReport,
+    PageReport,
+    RegionReport,
+    parse_turn,
+)
 from gui_rewalk.src.core.explore.inventory import apply_page_report
 from gui_rewalk.src.core.explore.ledger import ExplorationLedger
 from gui_rewalk.src.core.explore.location import bind_screen
@@ -691,6 +698,49 @@ def test_incremental_parameter_confirmation_uses_current_inventory_frame():
         "screenshots/current-inventory.png"]
 
 
+def test_inventory_returns_exact_parameter_conflict_for_agent_correction():
+    ledger = _parameter_ledger("none", handling="record")
+    operation = next(iter(ledger.operations.values()))
+    element = ledger.elements[operation.element_id]
+    region = ledger.regions[operation.region_id]
+    operation_report = OperationReport(
+        action=operation.action,
+        target=operation.target,
+        handling="record",
+        reason="当前截图把可见值补充为参数。",
+        parameter_status="observed",
+        parameter_summary="当前值为 Control volume。",
+        operation_ref=operation.canonical_operation_id,
+    )
+    element_report = ElementReport(
+        name=element.name,
+        element_ref=element.element_id,
+        operations=(operation_report,),
+    )
+    region_report = RegionReport(
+        name=region.name,
+        summary=region.summary,
+        memory=region.memory,
+        region_ref=region.region_id,
+        elements=(element_report,),
+        region_operations=(),
+    )
+    report = PageReport(
+        regions=(region_report,),
+        survey_complete=True,
+        coverage_note="补充当前可见参数。",
+    )
+
+    result = apply_page_report(ledger, state_id="s1", report=report)
+
+    assert result.ok is False
+    assert operation.operation_id in result.issue
+    assert region.region_id in result.issue
+    assert element.element_id in result.issue
+    assert "saved none" in result.issue
+    assert "reported observed" in result.issue
+
+
 def _pending_parameter_attempt(ledger):
     operation = next(iter(ledger.operations.values()))
     task = ledger.operation_task(operation.operation_id)
@@ -1094,6 +1144,8 @@ def test_ledger_persists_thin_structure_and_rebuilds_runtime_indexes(tmp_path):
     ledger = _seed_ledger()
     ledger.canonical_operations["co1"].representative_goal = (
         "确认两个同类控件的交互关系")
+    ledger.canonical_operations["co1"].representative_member_operation_ids = [
+        "o1"]
     ledger.canonical_operations["co1"].representative_operation_ids = ["o1"]
     ledger.canonical_operations["co1"].representative_result = "same"
     before_region = _region_snapshot(
@@ -1128,6 +1180,8 @@ def test_ledger_persists_thin_structure_and_rebuilds_runtime_indexes(tmp_path):
     assert restored.canonical_operations["co1"].operation_ids == ["o1"]
     assert restored.canonical_operations[
         "co1"].representative_operation_ids == ["o1"]
+    assert restored.canonical_operations[
+        "co1"].representative_member_operation_ids == ["o1"]
     assert restored.canonical_operations["co1"].representative_result == "same"
     assert _region_snapshot(
         restored, _projected_region_names(restored)) == before_region
@@ -2001,6 +2055,21 @@ def test_main_prompt_distinguishes_functions_data_and_parameters():
     assert "不发送动作前页面的详细控件清单" in MAIN_SYSTEM_PROMPT
 
 
+def test_main_prompt_stays_within_the_stable_input_budget():
+    assert len(MAIN_SYSTEM_PROMPT) <= 8500
+
+
+def test_survey_task_card_does_not_repeat_the_full_static_contract():
+    ledger = _seed_ledger()
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+
+    instruction = runtime._task_view(
+        ledger.survey_task("s1"))["instruction"]
+
+    assert len(instruction) <= 260
+
+
 def test_pending_context_marks_source_inventory_as_before_only():
     ledger, held = _ledger_with_current_canonical_binding()
     held.status = "done"
@@ -2825,6 +2894,12 @@ def test_region_merge_rewrites_revealed_region_reference():
         {"kind": "scroll", "owner_ref": "r2", "direction": "down"},
         "结果区块已显示。", revealed_region_ids=["r2"],
         hidden_region_ids=["r2"]))
+    ledger.add_history(
+        task_id="t1", purpose="survey", action="scroll",
+        target="结果区块副本", parameters={"owner_ref": "r2"},
+        result="结果区块已显示。", source_state_id="s1",
+        target_state_id="s1",
+    )
 
     merged = merge_region_identity(
         ledger,
@@ -2838,6 +2913,7 @@ def test_region_merge_rewrites_revealed_region_reference():
     assert merged.transitions[0].hidden_region_ids == ["r1"]
     assert merged.attempts["a1"].action["owner_ref"] == "r1"
     assert merged.transitions[0].action["owner_ref"] == "r1"
+    assert merged.history[0].parameters["owner_ref"] == "r1"
 
 
 def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
@@ -7670,8 +7746,8 @@ def test_system_target_scope_rejects_model_external_label_without_recovery(
 
 
 def test_prompt_follows_framework_target_scope_for_system_style_surfaces():
-    assert "系统前景归属为 target" in MAIN_SYSTEM_PROMPT
-    assert "仍必须填写 target_app" in MAIN_SYSTEM_PROMPT
+    assert "框架确认目标应用在前台" in MAIN_SYSTEM_PROMPT
+    assert "系统风格的应用内引导仍按目标应用处理" in MAIN_SYSTEM_PROMPT
 
 
 def test_repeated_model_external_label_on_target_scope_stops_bounded(

@@ -245,7 +245,10 @@ def semantic_exploration_focus(
         else ledger.current_page_id
     )
     region = ledger.regions.get(operation.region_id if operation else "")
-    identity = ledger.canonical_operations.get(
+    identity = (
+        ledger.representative_probe_identity(operation.operation_id)
+        if operation is not None else None
+    ) or ledger.canonical_operations.get(
         operation.canonical_operation_id if operation else "")
     path = [item for item in (
         page.name if page else "",
@@ -271,6 +274,12 @@ def semantic_exploration_focus(
         representative_probe = {
             "operation_ref": identity.canonical_operation_id,
             "goal": identity.representative_goal,
+            "member_owner_refs": [
+                ledger.operations[item].element_id
+                for item in (
+                    identity.representative_member_operation_ids
+                    or identity.representative_operation_ids)
+            ],
             "representative_owner_refs": [
                 ledger.operations[item].element_id
                 for item in identity.representative_operation_ids
@@ -305,7 +314,10 @@ def pending_action_record(
         return {}
     action = attempt.action
     operation = ledger.operations.get(str(action.get("operation_ref") or ""))
-    identity = ledger.canonical_operations.get(
+    identity = (
+        ledger.representative_probe_identity(operation.operation_id)
+        if operation is not None else None
+    ) or ledger.canonical_operations.get(
         operation.canonical_operation_id if operation else "")
     representative_same_kind_required = bool(
         operation is not None

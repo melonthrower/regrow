@@ -62,6 +62,9 @@ completed owner 唯一解析出的 Operation，并把 after screenshot 作为证
   `none` 或 `observed`；缺失时拒绝结算，同一 ActionAttempt 保持 pending，Luna 只需
   根据已有 before/after 修正回复，不重复 GUI 动作。
 - 已确认参数可重复报告相同结论；局部 `none` 与 `observed` 并存时保留审计标记，不改写原报告。
+- 同一 local Operation 的新清单若把已存 `none` 改报 `observed` 或反向改报，inventory不覆盖旧证据，
+  也不再抛出未捕获异常。它返回具体 Region/Element/Operation、旧摘要/证据和新摘要，由 runtime保存
+  同轮已完成动作后交给 Luna纠正；当前版本没有授权 Luna直接重写旧参数真值。
 
 ## Completion 与投影
 

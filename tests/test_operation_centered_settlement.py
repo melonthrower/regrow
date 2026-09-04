@@ -115,10 +115,28 @@ def _representative_ledger() -> ExplorationLedger:
     return ledger
 
 
+def _separate_identity_representative_ledger() -> ExplorationLedger:
+    ledger = _representative_ledger()
+    ledger.canonical_operations["co1"].operation_ids = ["o1"]
+    ledger.canonical_operations["co2"] = CanonicalOperation(
+        "co2", "r1", "click", "1.25x playback speed", ["o2"])
+    ledger.canonical_operations["co3"] = CanonicalOperation(
+        "co3", "r1", "click", "1.5x playback speed", ["o3"])
+    ledger.regions["r1"].canonical_operation_ids.extend(["co2", "co3"])
+    ledger.operations["o2"].canonical_operation_id = "co2"
+    ledger.operations["o3"].canonical_operation_id = "co3"
+    ledger.operations["o2"].status = "recorded"
+    ledger.operations["o3"].status = "recorded"
+    ledger.tasks["t2"].status = "done"
+    ledger.tasks["t3"].status = "done"
+    return ledger
+
+
 def _playback_probe() -> RepresentativeProbe:
     return RepresentativeProbe(
         operation_ref="co1",
         goal="确认播放速度选项是否采用相同的单选机制。",
+        member_owner_refs=("el1", "el2", "el3"),
         representative_owner_refs=("el1", "el2"),
     )
 
@@ -267,6 +285,7 @@ def test_model_can_propose_two_exact_representatives_before_acting():
         "representative_probe": {
             "operation_ref": "co1",
             "goal": "确认播放速度选项是否采用相同的单选机制。",
+            "member_owner_refs": ["el1", "el2", "el3"],
             "representative_owner_refs": ["el1", "el2"],
         },
         "page_report": None,
@@ -286,6 +305,8 @@ def test_model_can_propose_two_exact_representatives_before_acting():
     assert turn.representative_probe.operation_ref == "co1"
     assert turn.representative_probe.representative_owner_refs == (
         "el1", "el2")
+    assert turn.representative_probe.member_owner_refs == (
+        "el1", "el2", "el3")
 
 
 def test_runtime_applies_declared_probe_before_its_first_action():
@@ -315,6 +336,60 @@ def test_runtime_applies_declared_probe_before_its_first_action():
         "co1"].representative_operation_ids == ["o1", "o2"]
 
 
+def test_probe_groups_new_same_region_members_before_representative_actions():
+    ledger = _separate_identity_representative_ledger()
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    turn = AgentTurn(
+        app_scope="target_app", strategy="先点第一个代表。", screen=None,
+        previous_action=None, page_report=None,
+        action=ActionRequest(
+            kind="click", purpose="", target="0.75x playback speed",
+            point_1000=[500, 420], text="", direction="", amount=650,
+            operation_ref="", owner_ref="el1",
+        ),
+        current_task_result="", finish=False,
+        reason="两个代表用于确认所有播放速度的单选机制。",
+        representative_probe=_playback_probe(),
+    )
+
+    runtime._apply_representative_probe(ledger.tasks["t1"], turn)
+
+    identity = ledger.canonical_operations["co1"]
+    assert identity.representative_operation_ids == ["o1", "o2"]
+    assert identity.representative_member_operation_ids == ["o1", "o2", "o3"]
+    assert ledger.operations["o2"].status == "pending"
+    assert ledger.tasks["t2"].status == "pending"
+    assert ledger.operations["o3"].status == "recorded"
+
+
+def test_confirmed_probe_covers_members_that_started_with_separate_ids():
+    ledger = _separate_identity_representative_ledger()
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime._register_representative_probe(ledger.tasks["t1"], _playback_probe())
+    _settle_first_representative(ledger)
+    _add_second_representative_attempt(ledger)
+    report = PreviousActionReport(
+        attempt_ref="a2",
+        element_actions=(CompletedElementAction("el2", "click", True),),
+        function_info=(FunctionInfoUpdate(
+            "r1",
+            "播放速度为同类单选项；抽查两个值后，后选值替换先选值。",
+        ),),
+        representative_same_kind=True,
+        reason="两个代表采用相同选择机制。",
+    )
+
+    settle_completed_actions(ledger, ledger.attempts["a2"], report)
+
+    assert ledger.operations["o1"].status == "verified"
+    assert ledger.operations["o2"].status == "verified"
+    assert ledger.operations["o3"].status == "recorded"
+    assert "两个代表" in ledger.operations["o3"].reason
+    assert ledger.canonical_operations["co1"].representative_result == "same"
+
+
 def test_first_representative_does_not_cover_the_second_or_other_members():
     ledger = _registered_representative_ledger()
     _settle_first_representative(ledger)
@@ -328,7 +403,10 @@ def test_first_representative_does_not_cover_the_second_or_other_members():
 
 
 def test_focus_and_final_pending_card_show_the_two_control_probe():
-    ledger = _registered_representative_ledger()
+    ledger = _separate_identity_representative_ledger()
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime._register_representative_probe(ledger.tasks["t1"], _playback_probe())
     ledger.operations["o1"].status = "verified"
     ledger.tasks["t1"].status = "done"
     _add_second_representative_attempt(ledger)
@@ -339,6 +417,7 @@ def test_focus_and_final_pending_card_show_the_two_control_probe():
     assert focus["representative_probe"] == {
         "operation_ref": "co1",
         "goal": "确认播放速度选项是否采用相同的单选机制。",
+        "member_owner_refs": ["el1", "el2", "el3"],
         "representative_owner_refs": ["el1", "el2"],
         "completed_owner_refs": ["el1"],
     }
@@ -565,6 +644,31 @@ def test_framework_only_vetoes_region_scroll_when_frame_is_effectively_unchanged
     assert ledger.operations["o2"].status == expected_operation_status
     assert ledger.tasks["t1"].status == "active"
     assert runtime.pending_attempt_id == ""
+
+
+def test_function_info_can_update_a_known_region_visible_after_the_action():
+    ledger = _ledger()
+    ledger.pages["p1"].state_ids.append("s2")
+    ledger.states["s2"] = PageState(
+        "s2", "p1", "Alarm page", "Alarm content is visible",
+        "screenshots/s2.png", ["ro2"], True, 1,
+    )
+    ledger.regions["r2"] = Region(
+        "r2", "Alarm content", "Alarm list", occurrence_ids=["ro2"])
+    ledger.occurrences["ro2"] = RegionOccurrence(
+        "ro2", "r2", "s2", "Alarm content", "Alarm list")
+    ledger.current_state_id = "s2"
+    report = PreviousActionReport(
+        attempt_ref="a1",
+        element_actions=(CompletedElementAction("el1", "click", True),),
+        function_info=(FunctionInfoUpdate(
+            "r2", "动作后重新可见的闹钟内容区。"),),
+        reason="Alarms 页面已经出现。",
+    )
+
+    settle_completed_actions(ledger, ledger.attempts["a1"], report)
+
+    assert ledger.regions["r2"].memory == "动作后重新可见的闹钟内容区。"
 
 
 def test_settlement_error_identifies_invalid_owner_field():

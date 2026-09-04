@@ -41,13 +41,14 @@ screen identity 和 target 文本都不能替代 owner/action binding。
 
 ## 两个代表共同完成一次探索
 
-普通同质项仍只选一个代表。只有一个代表无法回答明确的交互关系时，Luna才在动作前为当前
-CanonicalOperation 声明两个当前可见的 Element owner 和一个简短问题；这只是现有 Focus 对两个既有
-Operation Task 的组合，不新增 Task 类型。第一个代表成功后，Scheduler继续派发第二个，不按普通重复
-binding提前关闭。
+普通同质项仍只选一个代表。只有一个代表无法回答明确的交互关系时，Luna才在动作前列出当前 Region的
+全部同类 Element owner，并从中声明两个代表和一个简短问题。成员可以在首次清点时拥有不同的临时
+CanonicalOperation；框架只验证同 Region、同 owner类型、同动作、尚未执行，再把原先 recorded 的第二个
+代表恢复为 pending Task。这是现有 Focus 对既有 Operation Task 的组合，不新增 Task 类型，也不自动合并身份。
+第一个代表成功后，Scheduler继续派发第二个。
 
 第二个代表的 after 图必须同时给出 `representative_same_kind=true/false` 和对应 Region memory。确认同类后，两个真实
-执行的 binding 为 `verified`，其余同一 CanonicalOperation 的未执行 binding 为 `recorded`；原始 Attempt
+执行的 binding 为 `verified`，其余显式成员的未执行 binding 为 `recorded`；原始 Attempt
 仍只有两个。若结果不同或最后一次没有明确结论，框架不批量结算，剩余任务和 gap 保留。没有已登记
 Operation 的其他参数值只留在 memory/parameter summary，不为结算补造对象。
 

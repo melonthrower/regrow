@@ -207,8 +207,10 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
   目标操作和同 Page Region memory 形成自然语言嵌套焦点；全局图、ID、Operation 和证据仍只有
   一份，不新增持久 Task/子图。Region memory 同时投影到正式 Region bundle，供后续指令生成
   检索，但不替代 Capability 前置条件、effect、对象 binding 或成功谓词。2026-09-04 增加两个代表
-  共同回答一个交互问题的窄扩展：任务提出时引用两个当前 owner；只在两次真实动作和最终同类结论齐全时
-  把其他 binding 记为代表覆盖，且不新增任务类型或图。当前证据仅为离线合同测试，尚非 Luna/API 或 live 验收。
+  共同回答一个交互问题的窄扩展：任务提出时列出同 Region全部成员和两个代表；成员可保留各自临时 canonical
+  身份，只在两次真实动作和最终同类结论齐全时把其他成员记为代表覆盖，且不新增任务类型或图。离线合同、
+  Codex-Luna和固定 Prompt API保存帧均已验证闹钟星期项能登记为1个explore代表+6个record成员；24/8动作
+  live试跑因调度顺序未执行到 representative_probe，故仍无该机制的live验收。
 - [ ] 实现 Region 路线编译快路径：一次规划已验证 RegionEvent 链，每步只从 fresh screenshot
   grounding 下一 Operation；仅在目标缺失、候选边、外部/失败落点和最终结果时调用高层 Luna。
   当前 pilot 的每个动作仍由高层 Luna 逐轮选择，不能作为该快路径的运行证据。主框架已有一条
@@ -222,7 +224,10 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
   与截图相同的重试命中 14,675。随后纯文本探针表明：同一 user 消息内即使拆成多个 content
   block，动态后缀变化仍为 0/5,445 命中；把稳定前缀单独放入前置 developer message 后，
   动态 user 后缀变化可命中 5,442/5,452。该结果只证明当前智增增/Luna transport 的实测
-  分段方式；下一版应把固定路线、稳定 ref 与合同放入独立稳定消息，把最新截图、pending
+  分段方式。2026-09-04 固定主 Prompt 在 cl100k 估算下从7,017降至约4,275 tokens，Schema约1,336；
+  普通 survey动态任务说明从506字降为239字。最终三张固定 Prompt API保存帧输入约6.9k tokens；真实
+  24动作 Clock run 的主 Agent输入仍平均11.6k、峰值13.1k，说明当前页面清单和已知图等动态内容已成为
+  主要成本，不能仅凭静态压缩宣称端到端成本达标。下一版应把固定路线、稳定 ref 与合同放入独立稳定消息，把最新截图、pending
   结算和当前步骤留在末尾动态消息，并在真实覆盖不变时重新核算 token/费用。新的 supervised
   complete Clock run 中，48 次主 Agent 调用全部有 cache hit，cached tokens 合计 195,024，单次
   input 峰值 10,723；Region Reviewer 9/9 有 cache hit，Page Resolver 0/15。该单 run 尚未构成

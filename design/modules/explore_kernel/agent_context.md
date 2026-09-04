@@ -5,13 +5,16 @@
 ## 当前原则
 
 主 Agent 负责看图、登记界面事实、选择下一次 GUI 动作；框架负责稳定 ID、Operation
-binding、Task 状态和完成判断。模型不再输出 `purpose`、`operation_ref`、`task_result`、
-`current_task_result` 或 `satisfied_operation_refs`。
+binding、Task 状态和完成判断。`action` 不再输出 `purpose/operation_ref`；清单和代表探索只复制
+框架给出的稳定 co。模型不输出 `task_result`、`current_task_result` 或 `satisfied_operation_refs`。
 
 静态系统提示只保存 Page/State、Region/Element、Operation、代表参数、前景安全和
 before/after 回填合同，不放应用专用规则。OpenAI-compatible 后端把它放在稳定
 `instructions`；每轮变化的截图和短上下文仍在 user 输入。真实缓存收益必须单独读取
 API `cached_tokens`，不能从消息形状推断。
+2026-09-04 将固定说明按“前景和 Region概念 -> Region变化图 -> 清点与引用 -> 功能和参数 ->
+动作与结算”重排；故障规则只保留一次，并把普通 survey 任务卡从 506 字缩为 239 字。
+概念段使用自然语言，字段名集中在对应输出规则；Page继续只是 Region组合的组织信息。
 
 ## 动态输入
 
@@ -19,8 +22,8 @@ API `cached_tokens`，不能从消息形状推断。
 
 - 最新完整截图；存在 pending Attempt 时再给 before 图；
 - 代码生成的短状态栏；
-- 有 pending Attempt 时，回显精确 `attempt_ref/kind/owner_ref/target/direction` 和允许更新 memory 的
-  source Region refs；
+- 有 pending Attempt 时，回显精确 `attempt_ref/kind/owner_ref/target/direction` 和动作前 source Region refs；
+  结算时还可更新 after 截图中重新可见的已知 Region，新 Region仍由当前清点写 memory；
 - 有 pending Attempt 且保存过主 Agent 原始 reason 时，附“动作前说明（含预测，不是已验证事实）”；
   精确绑定该 Attempt，不使用当前 Task 的新策略替代，旧记录没有说明时不补造；
 - `探索焦点`：当前 Page -> Region -> 目标操作的自然语言路径、目标和同 Page Region memory；
@@ -35,7 +38,7 @@ API `cached_tokens`，不能从消息形状推断。
 - 一个最新合同错误（若有）。
 - pending settlement失败时的一张 `合同纠正卡`：精确 error code、field path、期望/收到值、
   已接受事实、禁止动作与 `1/2` 计数；
-- 当前 CanonicalOperation 若已有两个代表共同探索，`探索焦点`列出问题、两个 owner 和已完成 owner；
+- 当前两个代表共同探索时，`探索焦点`列出问题、全部成员、两个代表和已完成 owner；
   第二个代表的 pending 卡只在需要最终结论时增加 `representative_same_kind_required=true`。
 
 有 pending 动作的双图输入中，图1和待结算动作详情用于结算 `previous_action`；“当前页面已登记内容”为空，
@@ -75,12 +78,13 @@ Capability 的前置条件、effect、对象 binding 或成功谓词。
 参数值不是独立 Operation。选择器入口只登记一个 Operation；普通同质值只选一个代表，
 `Custom...` 等明显不同分支可另选一个。框架拒绝同一 Variant 中同一
 `owner + action + direction` 的多个 Operation，值域必须进入 Region memory。
-一个代表无法判断两个控件间的选择关系时，主 Agent可在动作前用 `representative_probe` 引用当前稳定
-Operation和两个已登记 Element owner，并立即执行第一个代表；普通轮填 null。第二个代表完成后用
+一个代表无法判断两个控件间的选择关系时，主 Agent可在动作前用 `representative_probe` 引用第一个代表的
+稳定 Operation、全部同类 Element owner和两个代表，并立即执行第一个代表；成员不要求预先共享 canonical
+身份，框架只组合任务和覆盖证据。普通轮填 null。第二个代表完成后用
 `representative_same_kind` 报告同类与否，并在 `function_info`写下实际机制。未点击成员只能记为
 代表覆盖，不能写成真实完成。
 
-v5 的每条 Operation 还必须输出 `parameter_status` 与 `parameter_summary`。`none/observed`
+v6 的每条 Operation 还必须输出 `parameter_status` 与 `parameter_summary`。`none/observed`
 可直接来自当前截图；`unknown` 只表达仍缺证据，不自动授权动作。安全选择器使用
 `handling=explore + unknown`，危险或不应执行的入口保持 `record`，参数未知则如实留下 gap。
 
@@ -154,8 +158,9 @@ frame 改用兼容代表值或保留 gap，不能把已出现的 ASCII 前缀当
 框架只接受当前 pending Attempt；`completed=true` 必须与实际 primitive 一致、能在 before
 Variant 唯一映射，并由 after 截图证明该 Operation 的直接可见效果。动作已投递、鼠标落在附近或只出现
 tooltip 时必须填 false。错误落点只可完成实际生效的已登记 owner，不会完成原派发 Operation。
-模型必须从 pending 详情复制 ref，不能把控件名称、结果区名称或 after 新对象名称当成 ref；
-`function_info` 只能引用 pending 卡列出的 source Region refs。
+模型必须从 pending 详情复制动作 ref，不能把控件名称、结果区名称或 after 新对象名称当成 ref。
+`function_info` 可引用 pending 卡列出的 source Region，或 after 图中重新可见的已知 Region；真正新出现
+Region 的 memory 跟随当前 `page_report` 登记。任意不在 before/after 可见 State 的 Region继续拒绝。
 当 pending 卡标记 `parameter_confirmation_required=true` 时，`parameter_info` 必须为
 `none/observed` 与非空 summary，但仅限 owner 动作 `completed=true`；它由框架绑定 completed owner，
 不含 Operation ID。动作未生效时填 `completed=false, parameter_info=null`，参数保持 `unknown`，

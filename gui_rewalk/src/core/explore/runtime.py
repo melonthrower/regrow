@@ -123,8 +123,8 @@ class ExplorationRuntime:
                 != identity.canonical_operation_id):
             raise ValueError(
                 "representative_probe 必须属于当前探索焦点的稳定 Operation。")
-        operation_ids: list[str] = []
-        for owner_ref in proposal.representative_owner_refs:
+        member_operation_ids: list[str] = []
+        for owner_ref in proposal.member_owner_refs:
             operation_id = resolve_action_operation(
                 self.ledger,
                 state_id=self.ledger.current_state_id,
@@ -132,25 +132,63 @@ class ExplorationRuntime:
                 action=identity.action,
             )
             operation = self.ledger.operations[operation_id]
-            if operation.canonical_operation_id != identity.canonical_operation_id:
+            if (operation.region_id != identity.region_id
+                    or operation.scope != identity.scope
+                    or operation.action != identity.action
+                    or operation.direction != identity.direction):
                 raise ValueError(
-                    f"代表控件 {owner_ref} 不属于 {proposal.operation_ref}。")
-            if operation.status not in OPEN_OPERATION_STATES:
+                    f"同类成员 {owner_ref} 与 {proposal.operation_ref} 的 "
+                    "Region/owner/action/direction 不一致。")
+            if (operation.status not in {"pending", "active", "recorded"}
+                    or operation.attempt_count):
+                raise ValueError(
+                    f"同类成员 {owner_ref} 已执行、失败、延期或结束，"
+                    "不能在事后加入代表探索。")
+            member_operation_ids.append(operation_id)
+        operation_ids = [
+            member_operation_ids[proposal.member_owner_refs.index(owner_ref)]
+            for owner_ref in proposal.representative_owner_refs
+        ]
+        for operation_id in operation_ids:
+            operation = self.ledger.operations[operation_id]
+            if operation.status not in {"pending", "active", "recorded"}:
                 raise ValueError(
                     "代表探索必须在任一代表动作执行前提出。")
-            operation_ids.append(operation_id)
         if identity.representative_operation_ids:
-            if (identity.representative_operation_ids == operation_ids
+            if (identity.representative_member_operation_ids
+                    == member_operation_ids
+                    and identity.representative_operation_ids == operation_ids
                     and identity.representative_goal == proposal.goal):
                 return
             raise ValueError("当前稳定 Operation 已有另一项代表探索。")
         identity.representative_goal = proposal.goal
+        identity.representative_member_operation_ids = member_operation_ids
         identity.representative_operation_ids = operation_ids
         identity.representative_result = ""
+        for operation_id in operation_ids:
+            operation = self.ledger.operations[operation_id]
+            if operation.status == "recorded":
+                operation.status = "pending"
+            operation_task = self.ledger.operation_task(operation_id)
+            if operation_task is None:
+                task_id = self.ledger.mint("task")
+                self.ledger.tasks[task_id] = Task(
+                    task_id=task_id,
+                    kind="explore_operation",
+                    status="pending",
+                    state_id=self.ledger.current_state_id,
+                    operation_id=operation_id,
+                    reason=proposal.goal,
+                    created_seq=len(self.ledger.tasks) + 1,
+                )
+            elif operation_task.status == "done" and operation.status == "pending":
+                operation_task.status = "pending"
+                operation_task.reason = proposal.goal
         self.ledger.event(
             "representative_probe_registered",
             canonical_operation_id=identity.canonical_operation_id,
             goal=proposal.goal,
+            member_operation_ids=member_operation_ids,
             representative_operation_ids=operation_ids,
         )
 
@@ -357,21 +395,13 @@ class ExplorationRuntime:
             )
         elif task.kind == "survey_page":
             result["instruction"] = (
-                "清点最新截图中的前景目标应用区块、ElementOperation 和 "
-                "RegionOperation，不执行功能。首帧登记全部可见结构；滚动后只"
-                "补报新发现或变化内容，已登记但离屏的内容无需复制。"
-                "普通纵向 Region scroll 用 handling=record 登记能力，"
-                "handling=survey 不是合法值；实际滚动必须使用已登记"
-                "Region 的 owner_ref，框架绑定对应方向的 RegionOperation。"
-                "只有最新截图有内容截断、滚动条、连续内容延伸或部分相邻内容"
-                "时才执行 survey scroll；完整静态视图直接 survey_complete=true，"
-                "不能用动作试探隐藏交互。"
-                "survey_complete=true 时 action 必须为 null；首份不完整清单"
-                "可先 action=null 取得 ref，后续仍为 false 时必须执行"
-                "有截图证据的 Region 滚动或非滚动恢复。"
-                "若这是动作后出现的菜单、弹层、面板、展开区或选择模式，"
-                "它是当前待清点结构；先完整登记，不能沿用旧 State 或先关闭。"
-                "不需要输出内部 purpose 或 Operation 编号。"
+                "清点最新截图的可交互前景 Region、ElementOperation 和 "
+                "RegionOperation，不执行功能。首帧列全，后续只补新内容或"
+                "变化。普通纵向 Region scroll 用 handling=record；仅有截断、"
+                "滚动条或连续内容证据才滚动。完整静态视图直接 "
+                "survey_complete=true；survey_complete=true 时 action 必须为 "
+                "null。未完整时按固定合同用已登记 Region 滚动或恢复；菜单等"
+                "新前景先登记。"
             )
         if task.kind == "explore_operation":
             source_operation = self.ledger.operations.get(task.operation_id)

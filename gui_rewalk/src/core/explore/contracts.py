@@ -86,6 +86,7 @@ class PageReport:
 class RepresentativeProbe:
     operation_ref: str
     goal: str
+    member_owner_refs: Sequence[str]
     representative_owner_refs: Sequence[str]
 
 
@@ -434,6 +435,17 @@ def _parse_representative_probe(raw: Any) -> Optional[RepresentativeProbe]:
         return None
     if not isinstance(raw, Mapping):
         raise ValueError("representative_probe must be an object or null")
+    member_refs = [
+        _text(item, required=True, limit=40)
+        for item in _array(
+            raw.get("member_owner_refs"),
+            "representative_probe.member_owner_refs",
+        )
+    ]
+    if (not 2 <= len(member_refs) <= 32
+            or len(set(member_refs)) != len(member_refs)):
+        raise ValueError(
+            "representative_probe requires 2..32 distinct member refs")
     owner_refs = [
         _text(item, required=True, limit=40)
         for item in _array(
@@ -444,10 +456,14 @@ def _parse_representative_probe(raw: Any) -> Optional[RepresentativeProbe]:
     if len(owner_refs) != 2 or len(set(owner_refs)) != 2:
         raise ValueError(
             "representative_probe requires exactly two distinct owner refs")
+    if not set(owner_refs).issubset(member_refs):
+        raise ValueError(
+            "representative owners must belong to member_owner_refs")
     return RepresentativeProbe(
         operation_ref=_text(
             raw.get("operation_ref"), required=True, limit=40),
         goal=_text(raw.get("goal"), required=True),
+        member_owner_refs=tuple(member_refs),
         representative_owner_refs=tuple(owner_refs),
     )
 

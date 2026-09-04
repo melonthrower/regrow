@@ -246,7 +246,17 @@ def _accept_operation(
                 "unknown", report.parameter_status}
                 and report.parameter_status != "unknown"):
             raise ValueError(
-                "operation parameter confirmation conflicts with saved evidence")
+                f"Region {occurrence.region_id} / Element "
+                f"{element_id or '<region>'} / Operation "
+                f"{operation.operation_id} parameter conflict: saved "
+                f"{operation.parameter_status} "
+                f"({operation.parameter_summary or 'no summary'}; evidence="
+                f"{operation.parameter_evidence_refs or []}), reported "
+                f"{report.parameter_status} "
+                f"({report.parameter_summary or 'no summary'}). "
+                "Recheck whether the visible value belongs to the action's "
+                "input parameter; do not replace saved evidence by wording."
+            )
         if operation.parameter_status == "unknown":
             operation.parameter_status = report.parameter_status
             operation.parameter_summary = report.parameter_summary
@@ -380,19 +390,22 @@ def apply_page_report(
                         f"{element_report.name} 重复报告操作“"
                         f"{operation_report.action} {operation_report.target}”。"))
                 reported.add(signature)
-                operation = _accept_operation(
-                    staged,
-                    state_id=state_id,
-                    occurrence=occurrence,
-                    variant=variant,
-                    report=operation_report,
-                    scope="element",
-                    element=element,
-                    allow_single_action_rebind=(action_counts[
-                        (_key(operation_report.action),
-                         _key(operation_report.direction))] == 1),
-                    screenshot_ref=screenshot_ref,
-                )
+                try:
+                    operation = _accept_operation(
+                        staged,
+                        state_id=state_id,
+                        occurrence=occurrence,
+                        variant=variant,
+                        report=operation_report,
+                        scope="element",
+                        element=element,
+                        allow_single_action_rebind=(action_counts[
+                            (_key(operation_report.action),
+                             _key(operation_report.direction))] == 1),
+                        screenshot_ref=screenshot_ref,
+                    )
+                except ValueError as exc:
+                    return InventoryResult(False, ledger, issue=str(exc))
                 observed.append(operation.operation_id)
 
         action_counts: dict[Tuple[str, str], int] = {}
@@ -416,19 +429,22 @@ def apply_page_report(
                     f"区块 {region_report.name} 重复报告区域操作“"
                     f"{operation_report.action} {operation_report.direction}”。"))
             reported.add(signature)
-            operation = _accept_operation(
-                staged,
-                state_id=state_id,
-                occurrence=occurrence,
-                variant=variant,
-                report=operation_report,
-                scope="region",
-                element=None,
-                allow_single_action_rebind=(action_counts[
-                    (_key(operation_report.action),
-                     _key(operation_report.direction))] == 1),
-                screenshot_ref=screenshot_ref,
-            )
+            try:
+                operation = _accept_operation(
+                    staged,
+                    state_id=state_id,
+                    occurrence=occurrence,
+                    variant=variant,
+                    report=operation_report,
+                    scope="region",
+                    element=None,
+                    allow_single_action_rebind=(action_counts[
+                        (_key(operation_report.action),
+                         _key(operation_report.direction))] == 1),
+                    screenshot_ref=screenshot_ref,
+                )
+            except ValueError as exc:
+                return InventoryResult(False, ledger, issue=str(exc))
             observed.append(operation.operation_id)
 
     reported_survey_complete = bool(report.survey_complete)

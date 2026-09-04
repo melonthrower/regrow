@@ -75,6 +75,7 @@ class CanonicalOperation:
     scope: str = "element"
     direction: str = ""
     representative_goal: str = ""
+    representative_member_operation_ids: List[str] = field(default_factory=list)
     representative_operation_ids: List[str] = field(default_factory=list)
     representative_result: str = ""
 

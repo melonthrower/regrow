@@ -16,6 +16,7 @@ from gui_rewalk.src.core.explore.contracts import (
     ParameterInfoUpdate,
     PageReport,
     PreviousActionReport,
+    RepresentativeProbe,
     RegionReport,
     _parse_action,
     parse_turn,
@@ -83,6 +84,77 @@ def _ledger() -> ExplorationLedger:
     return ledger
 
 
+def _representative_ledger() -> ExplorationLedger:
+    ledger = _ledger()
+    ledger.current_page_id = "p1"
+    ledger.current_state_id = "s1"
+    ledger.current_task_id = "t1"
+    ledger.regions["r1"].element_ids.extend(["el2", "el3"])
+    ledger.regions["r1"].operation_ids.extend(["o2", "o3"])
+    ledger.region_variants["rv1"].element_ids.extend(["el2", "el3"])
+    ledger.region_variants["rv1"].operation_ids.extend(["o2", "o3"])
+    ledger.elements["el2"] = Element(
+        "el2", "r1", "rv1", "1.25x", ["o2"], ["ro1"])
+    ledger.elements["el3"] = Element(
+        "el3", "r1", "rv1", "1.5x", ["o3"], ["ro1"])
+    for operation_id, element_id, target in (
+        ("o2", "el2", "1.25x playback speed"),
+        ("o3", "el3", "1.5x playback speed"),
+    ):
+        ledger.operations[operation_id] = Operation(
+            operation_id, "r1", "click", target, "pending",
+            source_occurrence_ids=["ro1"], variant_id="rv1",
+            canonical_operation_id="co1", element_id=element_id,
+            parameter_status="observed",
+            parameter_summary="播放速度枚举值",
+        )
+        task_id = "t" + operation_id[1:]
+        ledger.tasks[task_id] = Task(
+            task_id, "explore_operation", "pending", "s1", operation_id)
+    ledger.canonical_operations["co1"].operation_ids.extend(["o2", "o3"])
+    return ledger
+
+
+def _playback_probe() -> RepresentativeProbe:
+    return RepresentativeProbe(
+        operation_ref="co1",
+        goal="确认播放速度选项是否采用相同的单选机制。",
+        representative_owner_refs=("el1", "el2"),
+    )
+
+
+def _registered_representative_ledger() -> ExplorationLedger:
+    ledger = _representative_ledger()
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    runtime._register_representative_probe(ledger.tasks["t1"], _playback_probe())
+    return ledger
+
+
+def _settle_first_representative(ledger: ExplorationLedger) -> None:
+    settle_completed_actions(
+        ledger,
+        ledger.attempts["a1"],
+        PreviousActionReport(
+            attempt_ref="a1",
+            element_actions=(CompletedElementAction("el1", "click", True),),
+            reason="0.75x 已选中；还需要第二个代表。",
+        ),
+    )
+
+
+def _add_second_representative_attempt(ledger: ExplorationLedger) -> None:
+    ledger.operations["o2"].status = "active"
+    ledger.tasks["t2"].status = "active"
+    ledger.current_task_id = "t2"
+    ledger.attempts["a2"] = ActionAttempt(
+        "a2", "t2", "s1", "operation", {
+            "kind": "click", "owner_ref": "el2", "operation_ref": "o2",
+            "target": "1.25x playback speed",
+        }, "action_attempts/a2/before.png",
+    )
+
+
 def test_element_action_completion_automatically_finishes_operation_task():
     ledger = _ledger()
     report = PreviousActionReport(
@@ -124,8 +196,9 @@ def test_model_contract_uses_owner_actions_not_task_results_or_route():
 
     assert set(previous["properties"]) == {
         "attempt_ref", "element_actions", "region_actions",
-        "function_info", "parameter_info", "reason",
+        "function_info", "parameter_info", "representative_same_kind", "reason",
     }
+    assert "representative_probe" in RESPONSE_SCHEMA["properties"]
     assert "owner_ref" in action["properties"]
     assert "purpose" not in action["properties"]
     assert "operation_ref" not in action["properties"]
@@ -175,6 +248,190 @@ def test_new_model_contract_parses_completed_actions_and_owner_ref():
     assert turn.action.owner_ref == "el1"
     assert turn.action.purpose == ""
     assert turn.current_task_result == ""
+
+
+def test_model_can_propose_two_exact_representatives_before_acting():
+    turn = parse_turn({
+        "app_scope": "target_app",
+        "strategy": "用两个播放速度确认这些选项采用同一单选机制。",
+        "screen": {
+            "identity": "known",
+            "page_ref": "p1",
+            "page_name": "YouTube",
+            "page_summary": "Video player",
+            "state_ref": "s1",
+            "state_name": "Playback speed menu",
+            "state_summary": "Playback speed choices are visible",
+        },
+        "previous_action": None,
+        "representative_probe": {
+            "operation_ref": "co1",
+            "goal": "确认播放速度选项是否采用相同的单选机制。",
+            "representative_owner_refs": ["el1", "el2"],
+        },
+        "page_report": None,
+        "action": {
+            "kind": "click",
+            "owner_ref": "el1",
+            "target": "0.75x playback speed",
+            "point_1000": [500, 420],
+            "text": None,
+            "direction": None,
+            "amount": None,
+        },
+        "finish": False,
+        "reason": "先执行第一个已声明的代表控件。",
+    }, has_pending_action=False)
+
+    assert turn.representative_probe.operation_ref == "co1"
+    assert turn.representative_probe.representative_owner_refs == (
+        "el1", "el2")
+
+
+def test_runtime_applies_declared_probe_before_its_first_action():
+    runtime = ExplorationRuntime.__new__(ExplorationRuntime)
+    runtime.ledger = _representative_ledger()
+    proposal = _playback_probe()
+    turn = AgentTurn(
+        app_scope="target_app",
+        strategy="先点第一个代表。",
+        screen=None,
+        previous_action=None,
+        page_report=None,
+        action=ActionRequest(
+            kind="click", purpose="", target="0.75x playback speed",
+            point_1000=[500, 420], text="", direction="", amount=650,
+            operation_ref="", owner_ref="el1",
+        ),
+        current_task_result="",
+        finish=False,
+        reason="先执行第一个已声明的代表控件。",
+        representative_probe=proposal,
+    )
+
+    runtime._apply_representative_probe(runtime.ledger.tasks["t1"], turn)
+
+    assert runtime.ledger.canonical_operations[
+        "co1"].representative_operation_ids == ["o1", "o2"]
+
+
+def test_first_representative_does_not_cover_the_second_or_other_members():
+    ledger = _registered_representative_ledger()
+    _settle_first_representative(ledger)
+
+    assert ledger.operations["o1"].status == "verified"
+    assert ledger.operations["o2"].status == "pending"
+    assert ledger.operations["o3"].status == "pending"
+    scheduler = TaskScheduler()
+    assert scheduler.choose(ledger).task_id == "t2"
+    assert scheduler.gaps(ledger)
+
+
+def test_focus_and_final_pending_card_show_the_two_control_probe():
+    ledger = _registered_representative_ledger()
+    ledger.operations["o1"].status = "verified"
+    ledger.tasks["t1"].status = "done"
+    _add_second_representative_attempt(ledger)
+
+    focus = semantic_exploration_focus(ledger, ledger.tasks["t2"])
+    pending = pending_action_record(ledger, "a2")
+
+    assert focus["representative_probe"] == {
+        "operation_ref": "co1",
+        "goal": "确认播放速度选项是否采用相同的单选机制。",
+        "representative_owner_refs": ["el1", "el2"],
+        "completed_owner_refs": ["el1"],
+    }
+    assert pending["representative_same_kind_required"] is True
+
+
+def test_two_confirmed_representatives_cover_unexecuted_same_kind_members():
+    ledger = _registered_representative_ledger()
+    _settle_first_representative(ledger)
+    _add_second_representative_attempt(ledger)
+    turn = parse_turn({
+        "app_scope": "target_app",
+        "strategy": "记录单选结论并继续。",
+        "screen": {
+            "identity": "known", "page_ref": "p1", "page_name": "YouTube",
+            "page_summary": "Video player", "state_ref": "s1",
+            "state_name": "Playback speed menu",
+            "state_summary": "1.25x is selected",
+        },
+        "previous_action": {
+            "attempt_ref": "a2",
+            "element_actions": [{
+                "element_ref": "el2", "action": "click", "completed": True,
+            }],
+            "region_actions": [],
+            "function_info": [{
+                "region_ref": "r1",
+                "memory": (
+                    "播放速度是同类单选项；抽查 0.75x 和 1.25x，"
+                    "后选值替换先选值且没有显露新功能区块。"),
+            }],
+            "parameter_info": None,
+            "representative_same_kind": True,
+            "reason": "第二个代表替换了第一个选中值，两个控件行为一致。",
+        },
+        "representative_probe": None,
+        "page_report": None,
+        "action": None,
+        "finish": False,
+        "reason": "代表探索完成。",
+    }, has_pending_action=True, pending_attempt_id="a2")
+
+    settle_completed_actions(
+        ledger, ledger.attempts["a2"], turn.previous_action)
+
+    assert ledger.operations["o1"].status == "verified"
+    assert ledger.operations["o2"].status == "verified"
+    assert ledger.operations["o3"].status == "recorded"
+    assert "两个代表" in ledger.operations["o3"].reason
+    assert "未执行" in ledger.operations["o3"].reason
+    assert ledger.tasks["t3"].status == "done"
+    assert ledger.canonical_operations["co1"].representative_result == "same"
+    assert all(
+        attempt.action.get("operation_ref") != "o3"
+        for attempt in ledger.attempts.values())
+
+
+def test_final_representative_requires_an_explicit_same_kind_result():
+    ledger = _registered_representative_ledger()
+    ledger.operations["o1"].status = "verified"
+    ledger.tasks["t1"].status = "done"
+    _add_second_representative_attempt(ledger)
+    report = PreviousActionReport(
+        attempt_ref="a2",
+        element_actions=(CompletedElementAction("el2", "click", True),),
+        reason="1.25x 已选中，但没有报告两个代表是否同类。",
+    )
+
+    with pytest.raises(
+            SettlementContractError,
+            match="final representative needs an explicit same-kind result"):
+        settle_completed_actions(ledger, ledger.attempts["a2"], report)
+
+    assert ledger.operations["o2"].status == "active"
+    assert ledger.operations["o3"].status == "pending"
+
+
+def test_different_representatives_also_require_a_region_summary():
+    ledger = _registered_representative_ledger()
+    ledger.operations["o1"].status = "verified"
+    ledger.tasks["t1"].status = "done"
+    _add_second_representative_attempt(ledger)
+    report = PreviousActionReport(
+        attempt_ref="a2",
+        element_actions=(CompletedElementAction("el2", "click", True),),
+        representative_same_kind=False,
+        reason="第二个代表显露了不同功能区块。",
+    )
+
+    with pytest.raises(
+            SettlementContractError,
+            match="same-kind decision requires a Region function summary"):
+        settle_completed_actions(ledger, ledger.attempts["a2"], report)
 
 
 def test_action_contract_rejects_ambiguous_zero_to_one_coordinate_scale():

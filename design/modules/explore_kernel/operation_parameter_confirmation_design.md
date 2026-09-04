@@ -65,9 +65,9 @@ completed owner 唯一解析出的 Operation，并把 after screenshot 作为证
 
 ## Completion 与投影
 
-新运行使用 `modular_exploration.v5`。v3/v4 账本仍可只读加载并保留原 schema；
+新运行使用 `modular_exploration.v6`。v3/v4/v5 账本仍可只读加载并保留原 schema；
 其历史 Operation 缺字段时按 `unknown` 显示，但不为未执行的旧 binding 追溯生成参数 gap。
-新 v5 逻辑 Operation 若全部 binding 都为 `unknown`，completion 增加
+新 v5/v6 逻辑 Operation 若全部 binding 都为 `unknown`，completion 增加
 `parameter_unknown` gap；不得以 `recorded` 或任务队列为空关闭。
 同一 CanonicalOperation 的 binding 若同时出现 `none` 与 `observed`，bundle 保留
 `parameter_conflict=true` 供审计；任一可靠 `observed` 已满足逻辑参数覆盖，因此不形成 completion gap。

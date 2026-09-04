@@ -1,6 +1,6 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
-最后更新：2026-09-03
+最后更新：2026-09-04
 
 ## 当前原则
 
@@ -35,6 +35,8 @@ API `cached_tokens`，不能从消息形状推断。
 - 一个最新合同错误（若有）。
 - pending settlement失败时的一张 `合同纠正卡`：精确 error code、field path、期望/收到值、
   已接受事实、禁止动作与 `1/2` 计数；
+- 当前 CanonicalOperation 若已有两个代表共同探索，`探索焦点`列出问题、两个 owner 和已完成 owner；
+  第二个代表的 pending 卡只在需要最终结论时增加 `representative_same_kind_required=true`。
 
 有 pending 动作的双图输入中，图1和待结算动作详情用于结算 `previous_action`；“当前页面已登记内容”为空，
 不再发送动作前来源 State 的详细控件清单，page_report 只根据图2清点。输出前逐项确认每个
@@ -73,6 +75,10 @@ Capability 的前置条件、effect、对象 binding 或成功谓词。
 参数值不是独立 Operation。选择器入口只登记一个 Operation；普通同质值只选一个代表，
 `Custom...` 等明显不同分支可另选一个。框架拒绝同一 Variant 中同一
 `owner + action + direction` 的多个 Operation，值域必须进入 Region memory。
+一个代表无法判断两个控件间的选择关系时，主 Agent可在动作前用 `representative_probe` 引用当前稳定
+Operation和两个已登记 Element owner，并立即执行第一个代表；普通轮填 null。第二个代表完成后用
+`representative_same_kind` 报告同类与否，并在 `function_info`写下实际机制。未点击成员只能记为
+代表覆盖，不能写成真实完成。
 
 v5 的每条 Operation 还必须输出 `parameter_status` 与 `parameter_summary`。`none/observed`
 可直接来自当前截图；`unknown` 只表达仍缺证据，不自动授权动作。安全选择器使用

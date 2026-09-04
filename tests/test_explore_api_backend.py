@@ -159,8 +159,10 @@ def _main_turn_payload():
             "state_summary": "秒表尚未启动",
         },
         "previous_action": None,
+        "representative_probe": None,
         "page_report": {
             "regions": [{
+                "region_ref": "",
                 "name": "秒表显示",
                 "summary": "显示当前计时结果",
                 "memory": "秒表显示区尚未启动，当前没有计时结果。",
@@ -254,7 +256,7 @@ def test_openai_api_agent_sends_image_strict_schema_and_records_usage(
         "previous_action"]["anyOf"][0]
     assert strict_previous["required"] == [
         "attempt_ref", "element_actions", "region_actions",
-        "function_info", "parameter_info", "reason",
+        "function_info", "parameter_info", "representative_same_kind", "reason",
     ]
     assert "task_result" not in strict_previous["properties"]
 

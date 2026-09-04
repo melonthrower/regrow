@@ -139,11 +139,12 @@ Attempt 的完成数组；失败不是新 State/Transition，也不改写为 gro
 
 ## 当前产物
 
-- `exploration_ledger.json`：`modular_exploration.v5` 页面、状态、带自然语言 memory 的 canonical Region、薄 Region Variant、Element、occurrence、
+- `exploration_ledger.json`：`modular_exploration.v6` 页面、状态、带自然语言 memory 的 canonical Region、薄 Region Variant、Element、occurrence、
   Region 级 CanonicalOperation、Element/Region owner 的 Variant 本地 Operation、任务、动作和连接。磁盘中的 Variant
   只保存 `variant_id/region_id`；可由父引用反推的反向列表在加载后重建。loader 兼容直接前序 v3 并忽略其反向列表，
   不改写历史文件；
-  v5 Operation 另保存 `parameter_status/parameter_summary/parameter_evidence_refs`；v3/v4 旧账本保留原
+  v6 Operation 继续保存 `parameter_status/parameter_summary/parameter_evidence_refs`；CanonicalOperation
+  可选保存一次两个代表探索的目标、两个本地 Operation ref 和同类结论；v3/v4/v5 旧账本保留原
   schema，只读加载时缺字段显示为 unknown，但不追溯生成历史参数 gap；
   Transition 可选保存 `revealed_region_ids/hidden_region_ids`，表示真实动作后新出现/消失的规范前景 Region；
   旧 v5 记录缺少该字段时按空列表加载；

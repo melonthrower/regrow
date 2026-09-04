@@ -245,6 +245,8 @@ def semantic_exploration_focus(
         else ledger.current_page_id
     )
     region = ledger.regions.get(operation.region_id if operation else "")
+    identity = ledger.canonical_operations.get(
+        operation.canonical_operation_id if operation else "")
     path = [item for item in (
         page.name if page else "",
         region.name if region else "",
@@ -264,7 +266,22 @@ def semantic_exploration_focus(
                     "name": item.name,
                     "memory": item.memory or item.summary,
                 })
-    return {
+    representative_probe = None
+    if identity is not None and identity.representative_operation_ids:
+        representative_probe = {
+            "operation_ref": identity.canonical_operation_id,
+            "goal": identity.representative_goal,
+            "representative_owner_refs": [
+                ledger.operations[item].element_id
+                for item in identity.representative_operation_ids
+            ],
+            "completed_owner_refs": [
+                ledger.operations[item].element_id
+                for item in identity.representative_operation_ids
+                if ledger.operations[item].status == "verified"
+            ],
+        }
+    result = {
         "path": path,
         "goal": (
             f"探索 {operation.action} {operation.target} 及其显露的功能表面"
@@ -273,7 +290,9 @@ def semantic_exploration_focus(
             "识别并清点当前应用"
         ),
         "region_memories": region_memories,
+        "representative_probe": representative_probe,
     }
+    return result
 
 
 def pending_action_record(
@@ -286,7 +305,19 @@ def pending_action_record(
         return {}
     action = attempt.action
     operation = ledger.operations.get(str(action.get("operation_ref") or ""))
-    return {
+    identity = ledger.canonical_operations.get(
+        operation.canonical_operation_id if operation else "")
+    representative_same_kind_required = bool(
+        operation is not None
+        and identity is not None
+        and operation.operation_id in identity.representative_operation_ids
+        and all(
+            item == operation.operation_id
+            or ledger.operations[item].status == "verified"
+            for item in identity.representative_operation_ids
+        )
+    )
+    result = {
         "attempt_ref": attempt.attempt_id,
         "kind": str(action.get("kind") or ""),
         "owner_ref": str(action.get("owner_ref") or ""),
@@ -305,6 +336,9 @@ def pending_action_record(
                 attempt.source_state_id)
         ],
     }
+    if representative_same_kind_required:
+        result["representative_same_kind_required"] = True
+    return result
 
 
 def known_graph(ledger: ExplorationLedger) -> Dict[str, Any]:

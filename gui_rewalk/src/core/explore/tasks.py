@@ -44,6 +44,12 @@ def _suppress_verified_canonical_siblings(
             operation.canonical_operation_id if operation else "")
         if operation is None or identity is None:
             continue
+        if (identity.representative_operation_ids
+                and (identity.representative_result != "same"
+                     or any(
+                         ledger.operations[item].status != "verified"
+                         for item in identity.representative_operation_ids))):
+            continue
         verified_id = next((
             operation_id
             for operation_id in identity.operation_ids
@@ -339,9 +345,22 @@ class TaskScheduler:
                 for operation_id in (identity.operation_ids if identity else [])
                 if operation_id in ledger.operations
             ]
-            if any(
-                    operation.status == "verified"
-                    for operation in (canonical_operations or operations)):
+            representative_incomplete = bool(
+                identity is not None
+                and identity.representative_operation_ids
+                and (
+                    identity.representative_result != "same"
+                    or any(
+                        ledger.operations[item].status != "verified"
+                        for item in identity.representative_operation_ids
+                    )
+                )
+            )
+            if (not representative_incomplete
+                    and any(
+                        operation.status == "verified"
+                        for operation in (
+                            canonical_operations or operations))):
                 continue
             open_tasks = [
                 task for task in tasks
@@ -363,7 +382,8 @@ class TaskScheduler:
             gaps.append(
                 f"{canonical_id} explore_operation "
                 f"bindings={binding_ids}: {status}")
-        if ledger.schema == "modular_exploration.v5":
+        if ledger.schema in {
+                "modular_exploration.v5", "modular_exploration.v6"}:
             for identity in ledger.canonical_operations.values():
                 bindings = [
                     ledger.operations[operation_id]

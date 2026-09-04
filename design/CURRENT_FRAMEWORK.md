@@ -63,7 +63,7 @@ Codex CLI 结构化多模态调用器，可用 `--explore-model gpt-5.6-luna` �
 不会修改 CC Switch、Codex 配置或通用环境变量。该开关只替换模型传输，不改变账本、调度、Region 身份或动作守卫。
 请求在尚未返回模型回复时遇到 `requests.RequestException` 会立即重试一次；第二次仍失败则原样报告
 `environment_failure` 并停止，不无限重试。未收到模型决策就不会投递 GUI action，因此该重试不重复业务动作。
-`modular_exploration.v5` 延续 v4 的 owner 合同，并为每个 Variant-local Operation 持久化
+`modular_exploration.v6` 延续 v5 的 owner 与参数合同，并为每个 Variant-local Operation 持久化
 `parameter_status=unknown|none|observed`、非空 `parameter_summary` 和框架附加的截图证据引用。
 无参数，或当前截图已显示参数形式、当前值或至少一个代表值时可直接确认，不要求点击；连参数形式和
 代表值都隐藏的安全入口由 Luna
@@ -128,7 +128,7 @@ owner-centered 合同的 fresh js1 Clock run
 运行结束会把新账本确定性投影到既有正式采集编译器，生成带区块与操作清单的采集图和能力图；编译成功不等于真实遍历通过。
 投影图只在 modular runtime `complete/gaps=[]` 时把 stop reason 写为 formal `frontier_empty`；partial 原因原样
 保留。Page/Variant identity version 固定为 `semantic_page_variant_v1`，不能用
-`modular_exploration.v5` ledger schema 代替。
+`modular_exploration.v6` ledger schema 代替。
 同一 Page 内不同规范 Region 若在不同 State 使用同名 occurrence，编译快照会追加各自 `region_ref` 保持引用唯一，不据此合并 Region；
 同一规范 Region 在同一 Page 的状态别名则归一为一个稳定投影名，使聚合 Operation 的全部来源 State 都指向同一 owner occurrence。
 旧三条控制链保持不变，便于对照和回退。
@@ -137,7 +137,7 @@ MobileWorld 的显式实验入口为 `tools/mobileworld_external_env.py`：框�
 已启动的官方容器转发 ADB serial；它不接管容器、AVD、后端或快照生命周期，也不改变默认 AndroidWorld 入口。
 官方 `mw info app` 的 20 项中只有 15 项是 GUI 应用，5 项 `MCP-*` 是工具服务，不进入 GUI 遍历队列。每个应用的
 结果、图审计和问题记录相互独立；该入口的离线适配测试不等于任何 MobileWorld live 应用已完成遍历。
-v5 的结构持久化仍保持父引用真值：磁盘中的 `RegionVariant` 只保存
+v6 的结构持久化仍保持父引用真值：磁盘中的 `RegionVariant` 只保存
 `variant_id + region_id`，Occurrence、Element、Operation 和 CanonicalOperation 的父引用是结构真值；
 Region、RegionVariant、Element 和 CanonicalOperation 的反向成员列表在加载后统一重建。当前 v3 账本仍可
 只读加载并忽略其中可能陈旧的反向列表，v1/v2 不新增迁移层，历史 artifacts 不改写。Region 的可选
@@ -226,6 +226,11 @@ Operation 身份使用完整截图中的“动作 + 作用对象 + 直接效果�
 `CanonicalOperation` 仍只由 Region Reviewer 的显式配对建立，并作为模型可见 Operation。`Semantic Exploration Focus` 仅从当前内部
 Task、Page/Region 和 Region memory 投影自然语言路径与目标，不新增持久 Task 或子图。来源 State 继续用于调度和
 已验证路线；当前 State 有可执行本地 binding 时必须使用该 binding，远端 Operation 不冒充本地证据。
+若一个代表不足以回答明确的交互关系，Luna可在执行前为当前稳定 Operation 声明恰好两个当前可见的 Element owner。
+框架保留这两个既有 Operation Task：第一个成功不会关闭第二个；第二个成功后 Luna必须根据两次真实截图确认
+是否同类并更新 Region memory。确认同类时只有两个代表 binding 为 `verified`，其他同类 binding 仅记为
+`recorded` 代表覆盖；确认不同则不批量结算。该机制复用现有 Focus、Task、CanonicalOperation 和结算流程，
+不增加新的任务类型或第二张图。
 
 待结算动作必须精确回填 `previous_action.attempt_ref`。主 Agent 只列 before/after 直接证明的
 `element_actions/region_actions`、`function_info` 和 owner-bound `parameter_info`；框架校验 completed owner 与实际 primitive 一致、在 before
@@ -269,7 +274,7 @@ pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 sou
 动作完成、Transition 和 Region 可见变化仍分别由 owner 引用、before/action/after 和 Region Reviewer 校验。
 
 每个 Region 保留自然语言 `memory`，概括功能、当前状态、可见参数值域、同质代表、是否显露不同结构和 gap。
-v5 不再只依赖 memory 判断参数覆盖：每条新 Operation 必填结构化参数确认状态与说明，框架把清单当前帧或
+v6 不再只依赖 memory 判断参数覆盖：每条新 Operation 必填结构化参数确认状态与说明，框架把清单当前帧或
 动作 after 帧附为证据；同一 CanonicalOperation 任一 binding 已 `none/observed` 即满足逻辑参数覆盖，
 其余 Variant 的原始 unknown 仍保留，不伪装成逐 Variant 验证。
 `observed` 表示截图已显示参数形式、当前值或至少一个代表值；完整范围、步长和长度限制未知只写入说明，
@@ -277,7 +282,9 @@ v5 不再只依赖 memory 判断参数覆盖：每条新 Operation 必填结构�
 entry 投影仍保留 `parameter_conflict=true` 供审计，但它不再成为 completion gap。
 memory 投影到当前页面卡、Semantic Focus 与 `modular_regions.json`，只供检索和后续指令生成理解；它不授权
 Operation，也不替代 Capability 的前置条件、effect、对象 binding 或成功谓词。参数值不逐项建立 Operation；
-同一 Variant 中同一 `owner + action + direction` 只能有一个 Operation，普通值只选一个代表。
+同一 Variant 中同一 `owner + action + direction` 只能有一个 Operation，普通值只选一个代表。只有一个代表
+无法回答选择关系时，才允许两个已登记 owner 组成一次代表探索；其他值仍只保存在参数说明中，不会为了
+批量完成而补造 Operation。
 同一 Page 因加载完成或异步结果自然产生新的可见功能结构时，允许无紧邻动作登记新 State，即使框架刚切换任务；
 无动作地登记另一个 Page 或在操作任务中提前虚构结果 State 仍会被拒绝。
 内部 Operation Task 先调度 `pending`，全部完成后才按图距离复查 `deferred`；模型只操作 owner，

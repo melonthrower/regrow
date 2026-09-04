@@ -35,9 +35,10 @@ class ExplorationLedger:
     stores accepted records, and exposes deterministic queries.
     """
 
-    schema = "modular_exploration.v5"
+    schema = "modular_exploration.v6"
     legacy_schemas = frozenset({
         "modular_exploration.v3", "modular_exploration.v4",
+        "modular_exploration.v5",
     })
 
     def __init__(self) -> None:

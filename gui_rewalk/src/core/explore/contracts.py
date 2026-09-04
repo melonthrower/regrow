@@ -83,6 +83,13 @@ class PageReport:
 
 
 @dataclass(frozen=True)
+class RepresentativeProbe:
+    operation_ref: str
+    goal: str
+    representative_owner_refs: Sequence[str]
+
+
+@dataclass(frozen=True)
 class CompletedElementAction:
     element_ref: str
     action: str
@@ -122,6 +129,7 @@ class PreviousActionReport:
     visible_result: str = ""
     corrected_target: str = ""
     satisfied_operation_refs: Sequence[str] = ()
+    representative_same_kind: Optional[bool] = None
 
 
 @dataclass(frozen=True)
@@ -148,6 +156,7 @@ class AgentTurn:
     current_task_result: str
     finish: bool
     reason: str
+    representative_probe: Optional[RepresentativeProbe] = None
 
 
 def _parse_screen(raw: Any) -> Optional[ScreenReport]:
@@ -364,6 +373,12 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
                 summary=_text(
                     parameter_info_raw.get("summary"), required=True),
             )
+        representative_same_kind = raw.get("representative_same_kind")
+        if (representative_same_kind is not None
+                and not isinstance(representative_same_kind, bool)):
+            raise ValueError(
+                "previous_action.representative_same_kind must be boolean "
+                "or null")
         return PreviousActionReport(
             attempt_ref=_text(raw.get("attempt_ref"), required=True, limit=40),
             reason=_text(raw.get("reason"), required=True),
@@ -371,6 +386,7 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
             region_actions=tuple(region_actions),
             function_info=tuple(function_info),
             parameter_info=parameter_info,
+            representative_same_kind=representative_same_kind,
         )
 
     # Legacy parser support for saved fixtures. The live schema no longer
@@ -410,6 +426,29 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
         corrected_target=_text(raw.get("corrected_target"), limit=200),
         reason=_text(raw.get("reason"), required=True),
         satisfied_operation_refs=tuple(satisfied_operation_refs),
+    )
+
+
+def _parse_representative_probe(raw: Any) -> Optional[RepresentativeProbe]:
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("representative_probe must be an object or null")
+    owner_refs = [
+        _text(item, required=True, limit=40)
+        for item in _array(
+            raw.get("representative_owner_refs"),
+            "representative_probe.representative_owner_refs",
+        )
+    ]
+    if len(owner_refs) != 2 or len(set(owner_refs)) != 2:
+        raise ValueError(
+            "representative_probe requires exactly two distinct owner refs")
+    return RepresentativeProbe(
+        operation_ref=_text(
+            raw.get("operation_ref"), required=True, limit=40),
+        goal=_text(raw.get("goal"), required=True),
+        representative_owner_refs=tuple(owner_refs),
     )
 
 
@@ -505,6 +544,8 @@ def parse_turn(
         current_task_result=current_task_result,
         finish=finish,
         reason=_text(raw.get("reason"), required=True),
+        representative_probe=_parse_representative_probe(
+            raw.get("representative_probe")),
     )
     if has_pending_action != (turn.previous_action is not None):
         expected = "an object" if has_pending_action else "null"

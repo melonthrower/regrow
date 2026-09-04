@@ -1092,6 +1092,10 @@ def test_scheduler_ignores_unrelated_unreachable_older_state():
 
 def test_ledger_persists_thin_structure_and_rebuilds_runtime_indexes(tmp_path):
     ledger = _seed_ledger()
+    ledger.canonical_operations["co1"].representative_goal = (
+        "确认两个同类控件的交互关系")
+    ledger.canonical_operations["co1"].representative_operation_ids = ["o1"]
+    ledger.canonical_operations["co1"].representative_result = "same"
     before_region = _region_snapshot(
         ledger, _projected_region_names(ledger))
     before_entries, _ = _entry_snapshot(
@@ -1101,7 +1105,7 @@ def test_ledger_persists_thin_structure_and_rebuilds_runtime_indexes(tmp_path):
     ledger.save(path)
     saved = json.loads(path.read_text(encoding="utf-8"))
 
-    assert saved["schema"] == "modular_exploration.v5"
+    assert saved["schema"] == "modular_exploration.v6"
     assert set(saved["region_variants"][0]) == {"variant_id", "region_id"}
     assert not ({
         "operation_ids", "occurrence_ids", "variant_ids",
@@ -1122,6 +1126,9 @@ def test_ledger_persists_thin_structure_and_rebuilds_runtime_indexes(tmp_path):
     assert restored.region_variants["rv1"].operation_ids == ["o1"]
     assert restored.elements["el1"].operation_ids == ["o1"]
     assert restored.canonical_operations["co1"].operation_ids == ["o1"]
+    assert restored.canonical_operations[
+        "co1"].representative_operation_ids == ["o1"]
+    assert restored.canonical_operations["co1"].representative_result == "same"
     assert _region_snapshot(
         restored, _projected_region_names(restored)) == before_region
     restored_entries, _ = _entry_snapshot(
@@ -3727,7 +3734,7 @@ def test_contract_allows_empty_input_text():
     assert "普通选项本身仍应 record" in MAIN_SYSTEM_PROMPT
     assert "任何 scroll 都必须填可见且已登记的 region_ref" \
         in MAIN_SYSTEM_PROMPT
-    assert "不要输出 Operation/Task 编号或动作 purpose" in MAIN_SYSTEM_PROMPT
+    assert "action 不输出 Operation/Task 编号或动作 purpose" in MAIN_SYSTEM_PROMPT
     assert "即使控件未被几何遮挡" in MAIN_SYSTEM_PROMPT
     assert "hover 和 scroll 都必须填写当前截图中的 point_1000" in MAIN_SYSTEM_PROMPT
     assert "只有 back/wait 可为 null" in MAIN_SYSTEM_PROMPT

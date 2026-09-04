@@ -177,12 +177,34 @@ def _mark_done(
                 task_refs.append(task.task_id)
                 if ledger.current_task_id == task.task_id:
                     ledger.current_task_id = ""
+    closable_canonical_refs: set[str] = set()
+    for canonical_ref in canonical_refs:
+        identity = ledger.canonical_operations.get(canonical_ref)
+        if identity is None or not identity.representative_operation_ids:
+            closable_canonical_refs.add(canonical_ref)
+            continue
+        if (identity.representative_result == "same"
+                and all(
+                    ledger.operations[item].status == "verified"
+                    for item in identity.representative_operation_ids)):
+            closable_canonical_refs.add(canonical_ref)
     for operation in ledger.operations.values():
-        if (operation.canonical_operation_id not in canonical_refs
+        if (operation.canonical_operation_id not in closable_canonical_refs
                 or operation.status not in {"pending", "active", "deferred", "failed"}):
             continue
+        identity = ledger.canonical_operations.get(
+            operation.canonical_operation_id)
+        covered_by_probe = bool(
+            identity is not None
+            and identity.representative_result == "same"
+            and identity.representative_operation_ids)
         operation.status = "recorded"
-        operation.reason = "同一 CanonicalOperation 已有真实完成证据。"
+        operation.reason = (
+            "两个代表动作已有真实证据，Luna确认这些控件属于同类；"
+            "本项由代表覆盖，未执行该控件。"
+            if covered_by_probe else
+            "同一 CanonicalOperation 已有真实完成证据。"
+        )
         for task in ledger.tasks.values():
             if task.kind == "explore_operation" and task.operation_id == operation.operation_id:
                 task.status = "done"
@@ -260,6 +282,79 @@ def settle_completed_actions(
             )
         memory_updates.append((region, item.memory))
     unique_refs = tuple(dict.fromkeys(operation_refs))
+    representative_same_kind = report.representative_same_kind
+    representative_identity = None
+    if representative_same_kind is not None:
+        if len(unique_refs) != 1:
+            raise SettlementContractError(
+                code="REPRESENTATIVE_OWNER_MISMATCH",
+                field_path="previous_action.representative_same_kind",
+                expected="one completed representative owner",
+                received=f"completed operations {list(unique_refs)}",
+                message="representative result must settle one declared owner",
+            )
+        representative_identity = ledger.canonical_operations.get(
+            ledger.operations[unique_refs[0]].canonical_operation_id)
+        if (representative_identity is None
+                or not representative_identity.representative_operation_ids
+                or unique_refs[0]
+                not in representative_identity.representative_operation_ids):
+            raise SettlementContractError(
+                code="REPRESENTATIVE_PROBE_NOT_FOUND",
+                field_path="previous_action.representative_same_kind",
+                expected="an active representative probe",
+                received=str(representative_same_kind).lower(),
+                message="representative result has no matching probe",
+            )
+        completed_after = {
+            item for item in representative_identity.representative_operation_ids
+            if ledger.operations[item].status == "verified"
+            or item in unique_refs
+        }
+        if completed_after != set(
+                representative_identity.representative_operation_ids):
+            raise SettlementContractError(
+                code="REPRESENTATIVE_RESULT_TOO_EARLY",
+                field_path="previous_action.representative_same_kind",
+                expected="all declared representatives completed",
+                received=f"completed representatives {sorted(completed_after)}",
+                message="representative result was reported before both probes",
+            )
+        if not any(
+                region.region_id == representative_identity.region_id
+                for region, _memory in memory_updates):
+            raise SettlementContractError(
+                code="REPRESENTATIVE_MEMORY_REQUIRED",
+                field_path="previous_action.function_info",
+                expected=(
+                    f"a function summary for Region "
+                    f"{representative_identity.region_id}"),
+                received="no matching function_info",
+                message=(
+                    "same-kind decision requires a Region function summary"),
+            )
+    for operation_ref in unique_refs:
+        identity = ledger.canonical_operations.get(
+            ledger.operations[operation_ref].canonical_operation_id)
+        if (identity is None
+                or not identity.representative_operation_ids
+                or operation_ref not in identity.representative_operation_ids):
+            continue
+        completed_after = {
+            item for item in identity.representative_operation_ids
+            if ledger.operations[item].status == "verified"
+            or item in unique_refs
+        }
+        if (completed_after == set(identity.representative_operation_ids)
+                and representative_same_kind is None):
+            raise SettlementContractError(
+                code="REPRESENTATIVE_RESULT_REQUIRED",
+                field_path="previous_action.representative_same_kind",
+                expected="same_kind true or false after the final representative",
+                received="null",
+                message=(
+                    "the final representative needs an explicit same-kind result"),
+            )
     if report.parameter_info is not None and len(unique_refs) != 1:
         raise SettlementContractError(
             code="PARAMETER_WITHOUT_COMPLETED_OWNER",
@@ -299,6 +394,18 @@ def settle_completed_actions(
                 operation.parameter_evidence_refs.append(attempt.after_ref)
     for region, memory in memory_updates:
         region.memory = memory
+    if representative_identity is not None:
+        representative_identity.representative_result = (
+            "same" if representative_same_kind else "different")
+        ledger.event(
+            "representative_probe_settled",
+            canonical_operation_id=(
+                representative_identity.canonical_operation_id),
+            result=representative_identity.representative_result,
+            representative_operation_ids=list(
+                representative_identity.representative_operation_ids),
+            reason=report.reason,
+        )
     task_refs = _mark_done(ledger, unique_refs, reason=report.reason)
     return SettlementResult(unique_refs, task_refs)
 

@@ -1,6 +1,6 @@
 # 内部 Operation Task 与探索焦点
 
-最后更新：2026-09-03
+最后更新：2026-09-04
 
 ## 层级与真值
 
@@ -38,6 +38,18 @@ Region memory 即时投影自然语言路径与目标。Focus 不分配新 ID、
 
 错误落点、候选外 owner、primitive 不同或 before Variant 中不唯一时不结算。Region memory、reason、
 screen identity 和 target 文本都不能替代 owner/action binding。
+
+## 两个代表共同完成一次探索
+
+普通同质项仍只选一个代表。只有一个代表无法回答明确的交互关系时，Luna才在动作前为当前
+CanonicalOperation 声明两个当前可见的 Element owner 和一个简短问题；这只是现有 Focus 对两个既有
+Operation Task 的组合，不新增 Task 类型。第一个代表成功后，Scheduler继续派发第二个，不按普通重复
+binding提前关闭。
+
+第二个代表的 after 图必须同时给出 `representative_same_kind=true/false` 和对应 Region memory。确认同类后，两个真实
+执行的 binding 为 `verified`，其余同一 CanonicalOperation 的未执行 binding 为 `recorded`；原始 Attempt
+仍只有两个。若结果不同或最后一次没有明确结论，框架不批量结算，剩余任务和 gap 保留。没有已登记
+Operation 的其他参数值只留在 memory/parameter summary，不为结算补造对象。
 
 ## 调度与终态
 

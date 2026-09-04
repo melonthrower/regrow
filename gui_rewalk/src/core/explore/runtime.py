@@ -28,6 +28,7 @@ from .contracts import (
     AgentTurn,
     PageReport,
     PreviousActionReport,
+    RepresentativeProbe,
 )
 from .inventory import apply_page_report
 from .ledger import ExplorationLedger
@@ -98,6 +99,80 @@ class ExplorationResult:
 
 class ExplorationRuntime:
     """Own only episode boundaries; semantics stay in Agent reports."""
+
+    def _register_representative_probe(
+        self,
+        task: Optional[Task],
+        proposal: RepresentativeProbe,
+    ) -> None:
+        identity = self.ledger.canonical_operations.get(
+            proposal.operation_ref)
+        if identity is None:
+            raise ValueError(
+                f"representative_probe.operation_ref "
+                f"{proposal.operation_ref} 不存在。")
+        if identity.scope != "element":
+            raise ValueError(
+                "representative_probe 只能引用 ElementOperation。")
+        focus_operation = self.ledger.operations.get(
+            task.operation_id if task is not None else "")
+        if (task is None
+                or task.kind != "explore_operation"
+                or focus_operation is None
+                or focus_operation.canonical_operation_id
+                != identity.canonical_operation_id):
+            raise ValueError(
+                "representative_probe 必须属于当前探索焦点的稳定 Operation。")
+        operation_ids: list[str] = []
+        for owner_ref in proposal.representative_owner_refs:
+            operation_id = resolve_action_operation(
+                self.ledger,
+                state_id=self.ledger.current_state_id,
+                owner_ref=owner_ref,
+                action=identity.action,
+            )
+            operation = self.ledger.operations[operation_id]
+            if operation.canonical_operation_id != identity.canonical_operation_id:
+                raise ValueError(
+                    f"代表控件 {owner_ref} 不属于 {proposal.operation_ref}。")
+            if operation.status not in OPEN_OPERATION_STATES:
+                raise ValueError(
+                    "代表探索必须在任一代表动作执行前提出。")
+            operation_ids.append(operation_id)
+        if identity.representative_operation_ids:
+            if (identity.representative_operation_ids == operation_ids
+                    and identity.representative_goal == proposal.goal):
+                return
+            raise ValueError("当前稳定 Operation 已有另一项代表探索。")
+        identity.representative_goal = proposal.goal
+        identity.representative_operation_ids = operation_ids
+        identity.representative_result = ""
+        self.ledger.event(
+            "representative_probe_registered",
+            canonical_operation_id=identity.canonical_operation_id,
+            goal=proposal.goal,
+            representative_operation_ids=operation_ids,
+        )
+
+    def _apply_representative_probe(
+        self,
+        task: Optional[Task],
+        turn: AgentTurn,
+    ) -> None:
+        proposal = turn.representative_probe
+        if proposal is None:
+            return
+        if turn.previous_action is not None or turn.page_report is not None:
+            raise ValueError(
+                "representative_probe 必须在无待结算动作、无 page_report 的"
+                "独立动作轮提出。")
+        if turn.action is None:
+            raise ValueError(
+                "representative_probe 必须同时执行第一个代表动作。")
+        if turn.action.owner_ref not in proposal.representative_owner_refs:
+            raise ValueError(
+                "本轮 action.owner_ref 必须是已声明的两个代表控件之一。")
+        self._register_representative_probe(task, proposal)
 
     def __init__(
         self,
@@ -2911,6 +2986,7 @@ class ExplorationRuntime:
                     action=None,
                     current_task_result="",
                     finish=False,
+                    representative_probe=None,
                 )
             if task is not None:
                 task.strategy = turn.strategy
@@ -3286,6 +3362,17 @@ class ExplorationRuntime:
                     )
                     self.artifacts.checkpoint(self.ledger)
                     continue
+            try:
+                self._apply_representative_probe(task, turn)
+            except ValueError as exc:
+                self.correction = str(exc)[:500]
+                self.ledger.event(
+                    "representative_probe_rejected",
+                    task_id=(task.task_id if task is not None else ""),
+                    reason=self.correction,
+                )
+                self.artifacts.checkpoint(self.ledger)
+                continue
             current_survey = self.ledger.survey_task(self.ledger.current_state_id)
             survey_observation = bool(
                 turn.action is not None

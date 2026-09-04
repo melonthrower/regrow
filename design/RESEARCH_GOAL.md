@@ -195,7 +195,7 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
   binding，runtime 校验 Region/scope/action/direction；真正新功能仍提交空 operation ref。
   同一 `owner + action + direction` 多 Operation 会被拒绝，参数值域写
   Region memory。该实现有本地测试，仍需固定 Prompt 的 Luna-only live 验收。
-- [ ] 验证 Operation 参数确认合同：新 v5 run 的每个 Operation 必须显式为
+- [ ] 验证 Operation 参数确认合同：新 v5/v6 run 的每个 Operation 必须显式为
   `none/observed/unknown`；直接可见的无参数、参数形式、当前值或代表值不执行，安全且连参数形式与
   代表值都隐藏的选择器只执行一个入口，
   普通参数值不逐项建立 Operation。`record + unknown` 必须保留参数 gap 且不能扩大动作授权。
@@ -206,7 +206,9 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
 - [x] 用 `Semantic Exploration Focus` 作为 scheduler/context projection：当前 Page、Region、
   目标操作和同 Page Region memory 形成自然语言嵌套焦点；全局图、ID、Operation 和证据仍只有
   一份，不新增持久 Task/子图。Region memory 同时投影到正式 Region bundle，供后续指令生成
-  检索，但不替代 Capability 前置条件、effect、对象 binding 或成功谓词。
+  检索，但不替代 Capability 前置条件、effect、对象 binding 或成功谓词。2026-09-04 增加两个代表
+  共同回答一个交互问题的窄扩展：任务提出时引用两个当前 owner；只在两次真实动作和最终同类结论齐全时
+  把其他 binding 记为代表覆盖，且不新增任务类型或图。当前证据仅为离线合同测试，尚非 Luna/API 或 live 验收。
 - [ ] 实现 Region 路线编译快路径：一次规划已验证 RegionEvent 链，每步只从 fresh screenshot
   grounding 下一 Operation；仅在目标缺失、候选边、外部/失败落点和最终结果时调用高层 Luna。
   当前 pilot 的每个动作仍由高层 Luna 逐轮选择，不能作为该快路径的运行证据。主框架已有一条

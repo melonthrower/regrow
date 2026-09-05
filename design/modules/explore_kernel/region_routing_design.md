@@ -1,10 +1,10 @@
 # Region 可见性关系与路由
 
-最后更新：2026-09-01
+最后更新：2026-09-05
 
 状态：2026-09-02 已实现 Transition reveal/hide、Page Region并集、上下文相关 Region BFS、精确任务卡、`modular_region_routes.json`
 和 Region-first resume 离线合同。resume 一律清空旧位置，不比较旧 State 截图或经过 Page/State Reviewer，而是由主 Agent 清点当前 Region、
-Region Reviewer 全局复核后作为路线起点。该恢复改动尚未进行真实 Luna/API 续跑验收。先前 supervised Clock partial run
+Region Reviewer 全局复核后作为路线起点。已有保存帧与2026-09-05定点实机试跑，尚未通过完整恢复验收；风险见下文。先前 supervised Clock partial run
 中出现40个 ready、34个 ambiguous 与23个 unreachable Region 路线输入，不是完整验收。
 
 ## 目标
@@ -92,6 +92,22 @@ Variant 上具有相同 reveal/hide 效果，新出现的 Variant 可通过当�
 7. 实际落地没有出现预期 Region、按钮不唯一或前景改变时，停止路线并重新规划。
 
 Page 不作为路由节点，只提供候选 Region 分组与语义上下文。
+
+## 当前已确认风险
+
+2026-09-05 固定 `e3ed04c1` 的 Settings 试验中，保存帧生成的路线为 Applications -> 返回 -> Network。
+第二跳实际借用旧 a28：Privacy/Connectivity 的 o317 返回后确实出现 Network。旧 ev256 仅把
+o317 与 Applications 的 o279 以 identity 级别共享。当前路由没有区分该授权与 result 共享，因同 co
+只有一个已观测效果签名，便将 Privacy 的完整落点用于 Applications Variant。
+
+本机人工控制的两次点击证明：从 Date & Time 搜索界面进入 Applications/Accerciser，再点击返回，
+只恢复了 Settings 主导航，Applications 仍选中，右侧 Accerciser 内容保留，没有出现 Network。
+这是与 Luna 自主试跑分开的因果检查；没有回滚原 VM 快照，结论限定为该计划在当前环境不成立。
+原 a28 的截图和边本身正确，不应删除或改写；需要审查的是跨 Variant 的效果复用范围。
+
+共享 Region、共享命令身份以及未观察到冲突，都不能单独证明某个具体落点可复用。该风险目前只记录，
+没有修改路由算法、引入按钮名例外或增加模型角色。证据见
+`artifacts/runs/settings_shared_route_live_e3ed04c1_20260905/` 的 controlled 图组、summary.json 与原 a28 图。
 
 ## 输出
 

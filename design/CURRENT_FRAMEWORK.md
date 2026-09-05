@@ -320,6 +320,11 @@ entry surface、recipe和到达最终目标 Region的 Region链表达，不反�
 runtime 另从 Transition 编译带 source RegionVariant、CanonicalOperation 和 reveal/hide 效果的
 `RegionRoutingView`。任务不在来源时以目标 Region和目标 canonical binding规划；Page只提供 Region
 逻辑分组，State occurrence仍是每跳可执行性的真值。同一 Region中上下文不同的 Add不共享错误路线。
+已确认风险：2026-09-05 的固定 `e3ed04c1` Settings 定点实机检查中，路由把 Privacy/Connectivity 的
+返回落点 Network 用到了 Applications 返回；实际后者只恢复主导航，右侧仍为应用详情。相关操作仅有
+identity 共享，当前“跨 Variant 且历史效果签名唯一”的筛选不足以证明落点可复用，尚未修复。
+同轮 Luna 通过搜索实际进入 Network，但虚构 Back 候选和跨 Variant Element ref 导致清单纠正耗尽，
+账本保守停留在原位置并留下 uncertain/gap。该试跑不是成功恢复或完整遍历验收，见路由及 pending 纠正文档。
 Scheduler 选择前确定性对齐 open Task 与 terminal Operation：verified/recorded -> done、failed -> failed、
 cancelled -> cancelled，并清除相应 current ref，避免 Region/Variant 合并后出现 Operation 已终态但
 Task 仍 active 的 orphan gap。

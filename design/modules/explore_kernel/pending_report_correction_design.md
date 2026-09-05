@@ -74,6 +74,18 @@ restore 时清除，不写入 ledger，不增加模型输出字段。主 Prompt 
 
 框架不从自然语言 reason 判断成功，不伪造 Operation evidence。
 
+## 2026-09-05 定点实机观察
+
+固定 `e3ed04c1` 的 Settings a303 点击搜索结果后，真实截图已显示 Network，但本次报告仍未被接受。
+主 Luna 将左上角实际的搜索图标报成 Back；Element Reviewer 正确返回 uncertain，其他10个候选均复用。
+runtime 的第一条反馈只保留 `Element candidate remains uncertain`，未指出具体 Back 候选及模型理由。
+下一轮又使用了来源 rv102 的 el1346 作为目标 rv10 中的导航控件，第二次被拒后预算耗尽。
+
+最终 a303 为 uncertain，正式当前位置仍是 Date & Time；真实前后图保留，错误控件未写入正式图。
+这证明拒绝与保守释放生效，也暴露了模型看图/引用错误及纠正信息不够具体的问题，不能把 GUI 已到达
+当作清单已经合法。本轮只记录证据，没有增加纠正次数或改写结果。证据位于
+`artifacts/runs/settings_shared_route_live_e3ed04c1_20260905/route/`。
+
 ## 验收
 
 - 同一错误报告重复二十次的 fake Luna 最多只被消费两轮；

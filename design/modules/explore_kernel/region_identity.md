@@ -15,7 +15,9 @@
 主 Agent仍逐帧登记：引用旧 Region 补元素，或提出新区块。普通调查期间先累计本 State 尚未复核的新区块，
 在 survey_complete=true 时统一送入现有 Region Reviewer，不只取完成当轮的 new_region_ids。
 已完成 State 后续又出现新区块时，同样在该轮处理；只补旧 Region 的元素不重审 Region 身份。
-重启定位可只提前处理当前报告涉及的待审核区块，不要求把整页调查完。
+重启定位会提前批量处理当前 State 已积累的全部待审区块，不要求当轮再次逐项重报或完成整页调查。
+这些区块已有观察帧和操作目录；仍由现有 Reviewer 看保存帧决定身份。历史区块完成身份审核不表示其控件
+在当前帧全部可交互，执行仍依赖当前 owner 和最新截图。其他 State 的待审核记录不进入本批。
 
 待审核清单从既有 ledger.events 的 region_review_observed / region_review_batch_finished 推导。
 观察事件保存新 Region 编号、本帧实际报告的 Operation 编号、已有截图引用、明确旧 Region 提示和该轮已结算 Attempt 引用；

@@ -3,6 +3,10 @@
 
 import pytest
 
+from gui_rewalk.src.core.explore.contracts import parse_turn
+from gui_rewalk.src.core.explore.inventory import apply_page_report
+from gui_rewalk.src.core.explore.models import CanonicalOperation, Region
+from gui_rewalk.src.core.explore.region_review import pending_region_reviews
 from gui_rewalk.src.core.explore.status import build_task_view
 from gui_rewalk import run_visual_traversal
 from gui_rewalk.src.core.explore.models import ActionAttempt, Operation, PageState, Task
@@ -407,7 +411,8 @@ def test_resume_can_recover_before_finding_a_route_region(tmp_path):
     assert runtime.resume_region_rediscovery_required is True
 
 
-def test_resume_can_route_from_partial_inventory(tmp_path):
+@pytest.mark.parametrize("pending_peer", [False, True])
+def test_resume_can_route_from_partial_inventory(tmp_path, pending_peer):
     ledger = _contextual_region_route_ledger()
     ledger.states["s-unseen"].survey_complete = False
     ledger.operations["o-duration"].status = "pending"
@@ -417,7 +422,6 @@ def test_resume_can_route_from_partial_inventory(tmp_path):
     ledger.tasks["t-survey"] = Task(
         "t-survey", "survey_page", "pending", "s-unseen", created_seq=2)
     ledger.current_task_id = "t-target"
-    ledger.save(tmp_path / "exploration_ledger.json")
     screen = {
         **_known_screen(), "page_ref": "p-unseen", "state_ref": "s-unseen",
     }
@@ -434,13 +438,76 @@ def test_resume_can_route_from_partial_inventory(tmp_path):
             }], "region_operations": [],
         }], "survey_complete": False, "coverage_note": "其余内容仍未清点",
     }
-    agent = _Agent([
+    if pending_peer:
+        known = ledger.regions["r-nav"]
+        ledger.regions["r-pending"] = Region(
+            "r-pending", "待审导航", "已有保存帧但尚未审核身份",
+            ["o-unseen"], ["ro-nav-unseen"], ["rv-nav-unseen"],
+            ["co-pending"], ["el-unseen"])
+        for refs, ref in [
+            (known.operation_ids, "o-unseen"),
+            (known.occurrence_ids, "ro-nav-unseen"),
+            (known.variant_ids, "rv-nav-unseen"),
+            (known.element_ids, "el-unseen"),
+        ]:
+            refs.remove(ref)
+        for record in [ledger.occurrences["ro-nav-unseen"],
+                       ledger.region_variants["rv-nav-unseen"],
+                       ledger.elements["el-unseen"], ledger.operations["o-unseen"]]:
+            record.region_id = "r-pending"
+        ledger.operations["o-unseen"].canonical_operation_id = "co-pending"
+        ledger.canonical_operations["co-alarm"].operation_ids.remove("o-unseen")
+        ledger.canonical_operations["co-pending"] = CanonicalOperation(
+            "co-pending", "r-pending", "click", "Add Alarm", ["o-unseen"])
+        partial = {
+            "regions": [{"name": "其他已知区域", "summary": "本轮只补充此处说明",
+                         "elements": [], "region_operations": []}],
+            "survey_complete": False, "coverage_note": "尚未完整清点",
+        }
+        inventory = apply_page_report(
+            ledger, state_id="s-unseen",
+            report=parse_turn(_turn(screen=screen, page_report=partial),
+                              has_pending_action=False).page_report,
+            screenshot_ref="saved.png")
+        assert inventory.ok
+        ledger = inventory.ledger
+        partial["regions"][0]["region_ref"] = inventory.new_region_ids[0]
+        (tmp_path / "saved.png").write_bytes(_png("white"))
+        for state in ledger.states.values():
+            state.screenshot_ref = "saved.png"
+        for state_id, region_id, operations in [
+            ("s-unseen", "r-pending", ["o-unseen"]),
+            ("s-world", "r-world-body", []),
+        ]:
+            ledger.event(
+                "region_review_observed", state_id=state_id,
+                new_region_ids=[region_id], observed_operations={region_id: operations},
+                screenshot_ref="saved.png", source_attempt_ref="",
+                suggested_region_ids=["r-nav"])
+    ledger.save(tmp_path / "exploration_ledger.json")
+
+    class ReviewAgent(_Agent):
+        review_calls = 0
+
+        def correspond_regions(self, **kwargs):
+            self.review_calls += 1
+            assert {r["current_region_ref"] for r in kwargs["payload"]["current_regions"]} == {"r-pending"}
+            return {"decisions": [{
+                "current_region_ref": "r-pending", "decision": "reuse",
+                "component_relation": "same_complete_component", "causal_relation": "none",
+                "known_region_ref": "r-nav", "reason": "保存帧确认同一导航组件",
+                "shared_operations": [{"current_operation_ref": "o-unseen",
+                                       "known_operation_ref": "o-alarm", "reuse_level": "identity"}],
+            }]}
+
+    agent = ReviewAgent([
         (_turn(screen=screen, page_report=partial), False),
         (_turn(screen=screen, action={
             "kind": "click", "owner_ref": "el-unseen",
             "point_1000": [200, 100],
         }), False),
     ])
+    agent.turns[0][0]["strategy"] = "本轮只确认入口，不执行动作。"
     runtime = ExplorationRuntime(
         env=_Env(_png("white"), _png("gray")), app_name="clocks",
         platform="desktop", output_root=str(tmp_path), agent=agent,
@@ -455,11 +522,16 @@ def test_resume_can_route_from_partial_inventory(tmp_path):
     assert runtime.ledger.states["s-unseen"].survey_complete is False
     assert runtime.ledger.tasks["t-survey"].status in {"pending", "active"}
     assert agent.contexts[1]["当前任务精确卡"]["region_route"]["status"] == "ready"
+    assert "本轮只确认入口，不执行动作" not in agent.contexts[1]["状态栏"]
     assert runtime.ledger.attempts["a1"].action["operation_ref"] == "o-unseen"
     assert not any(
         event["kind"] == "redundant_page_report_without_progress_rejected"
         for event in runtime.ledger.events
     )
+    assert agent.review_calls == int(pending_peer)
+    if pending_peer:
+        assert pending_region_reviews(runtime.ledger, "s-unseen") == {}
+        assert "r-world-body" in pending_region_reviews(runtime.ledger, "s-world")
 
 
 @pytest.mark.parametrize("new_parameter", [False, True])

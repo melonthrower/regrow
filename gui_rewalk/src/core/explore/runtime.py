@@ -2180,11 +2180,6 @@ class ExplorationRuntime:
                 pending_reviews = pending_region_reviews(
                     self.ledger,
                     self.ledger.current_state_id)
-                if rediscovering and not confirmed_state.survey_complete:
-                    pending_reviews = {
-                        region_id: record for region_id, record in pending_reviews.items()
-                        if region_id in inventory.observed_operations
-                    }
                 if pending_reviews and (confirmed_state.survey_complete or rediscovering):
                     hints = list(dict.fromkeys(
                         region_id
@@ -2209,6 +2204,9 @@ class ExplorationRuntime:
                              or self._current_region_route_ready(
                                  self.ledger.current_task()))):
                     self.resume_region_rediscovery_required = False
+                    resumed_task = self.ledger.current_task()
+                    if resumed_task is not None:
+                        resumed_task.strategy = ""
                     self.ledger.event(
                         "resume_region_rediscovery_completed",
                         state_id=self.ledger.current_state_id,

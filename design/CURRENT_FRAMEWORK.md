@@ -108,7 +108,9 @@ pending 输入只为动作来源、最近真实进入边的来源及同一 Opera
 Reviewer 明确完整组件复用后，只在本次所审 Variant 的 State 中收束重复 occurrence；不按名称或截图相似度自动合并。
 普通长页仍由主 Agent每滚动一次观察一次；新 Region 在调查期间逐帧登记并累计，survey_complete=true 后
 批量复核全部待审候选，不只取最后一轮新增项。ledger.events 保存候选、实际观察操作、截图和来源 Attempt 引用，
-随 checkpoint 恢复；重启定位可先审当前需要的区块。只补旧 Region 元素不重审 Region 身份。
+随 checkpoint 恢复；重启定位时，批量处理当前 State 已积累的全部待审区块，不要求主 Agent 当轮逐项重报，
+避免工具栏/导航一直未审核而无法接上已有共享路线。审核使用保存帧，不证明所有历史控件当前可点；其他 State 不受影响。
+恢复条件满足后清空当前 Task 的旧策略，下一轮使用正常任务卡的目标绑定或已有路线；只补旧 Region 元素不重审 Region 身份。
 Reviewer 输入按 Region/Operation 标明对应保存帧，按区块分别绑定已有来源 Transition；不假定所有控件同时出现在图1。
 本改动不减少逐帧主 Agent调用；只合并额外的身份审核批次，真实调用量、token 和效果仍待 live 验证。
 Reviewer 现在先明确 `same_complete_component / reconstructing_fragment / member_or_subregion /

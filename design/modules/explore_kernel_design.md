@@ -78,7 +78,8 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 模块整理之后，已按用户批准完成桌面输入替换、pending 新观察及位置/回执/清单的提交边界修复；
 上述三项修复只有本地离线验证。同 State Region 候选另已修复，并用 Luna 保存帧调用及离线落账验证；
 尚未重新进行完整应用遍历。进展判断已覆盖恢复阶段并排除纯措辞变化，沿用原拒绝预算；
-Luna 的重复恢复报告现可收束为 failed gap，但该样例尚未恢复到目标。独立工作区实验提交没有整体并入。
+Luna 的重复恢复报告可收束为 failed gap。恢复时补齐同 State 待审身份并清除旧策略后，保存帧已能接上
+共享路线并提出合法首跳；尚未实机验证到达目标。独立工作区实验提交没有整体并入。
 
 跨页面清点、Region/Operation identity、Task 物化与 Scheduler 的下一版已批准设计见
 [Foreground Region、任务复用与覆盖优先调度设计](explore_kernel/foreground_task_reuse_design.md)。

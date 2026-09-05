@@ -78,7 +78,8 @@ Region Reviewer 的 `trigger_or_result` 因果关系连接，不能把新结果 
 返回已知 State 时，可从 pending 输入的历史 Region ref/名称目录取回引用，再按最新截图确认可见性。
 仍提交空 Region ref 而产生新候选时，既有 Reviewer 必带该 State 原有 Region；只有其明确确认完整组件
 相同才复用并收束同 State 重复 occurrence，不按名称或截图相似度自动决定身份。
-普通不完整清单不因这类提示立即加一次审核；重启定位仍可提前处理当前需要的区块。
+普通不完整清单不因这类提示立即加一次审核；重启定位提前批量处理当前 State 已积累的全部待审区块，
+使用既有观察记录，不让当轮只重报一个局部区块阻塞其他区块的共享身份和路线。
 实际落账时，非空region_ref必须属于当前State occurrence，非空
 element_ref必须属于该Region当前Variant，跨State/Variant引用fail closed。
 已知Variant中的空element_ref不直接创建：框架把本批候选与该Variant已有Element连同当前完整截图交给一次

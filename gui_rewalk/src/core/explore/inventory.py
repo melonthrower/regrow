@@ -38,6 +38,7 @@ class InventoryResult:
     issue: str = ""
     new_region_ids: Sequence[str] = ()
     observed_operations: Dict[str, List[str]] = field(default_factory=dict)
+    reported_region_ids: Sequence[str] = ()
 
 
 def _find_occurrence(
@@ -304,6 +305,7 @@ def apply_page_report(
     was_survey_complete = bool(state.survey_complete)
     new_region_ids: List[str] = []
     observed_operations: Dict[str, List[str]] = {}
+    reported_region_ids: List[str] = []
     reported: set[Tuple[str, ...]] = set()
 
     for region_report in report.regions:
@@ -346,6 +348,7 @@ def apply_page_report(
                 staged.regions[occurrence.region_id].memory = region_report.memory
         variant = staged.ensure_occurrence_variant(occurrence.occurrence_id)
         observed = observed_operations.setdefault(occurrence.region_id, [])
+        reported_region_ids.append(occurrence.region_id)
 
         for element_report in region_report.elements:
             element = _find_element(staged, variant.variant_id, element_report)
@@ -475,6 +478,7 @@ def apply_page_report(
         staged,
         new_region_ids=tuple(new_region_ids),
         observed_operations=observed_operations,
+        reported_region_ids=tuple(reported_region_ids),
     )
 
 

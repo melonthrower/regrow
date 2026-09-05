@@ -108,5 +108,32 @@ def action_dict(action: ActionRequest) -> Dict[str, Any]:
 
 
 __all__ = [
-    "action_dict", "is_android", "to_primitive", "validate_for_platform",
+    "execute_action", "action_dict", "is_android", "to_primitive", "validate_for_platform",
 ]
+
+
+def execute_action(env, action, *, screenshot, platform, pause=2.0, executed_actions=None):
+    """Execute the same semantic input/action sequence for explore and collect."""
+    import time
+    primitive = to_primitive(action, screenshot=screenshot, platform=platform)
+    if primitive is None:
+        time.sleep(pause)
+        return env._get_obs() or {}
+    steps = [primitive]
+    if action.kind == "input_text" and not is_android(platform):
+        parameters = primitive["parameters"]
+        steps = [
+            {"action_type": "CLICK", "parameters": {
+                "x": parameters["x"], "y": parameters["y"], "button": "left"}},
+            {"action_type": "HOTKEY", "parameters": {"keys": ["ctrl", "a"]}},
+            ({"action_type": "TYPING", "parameters": {"text": action.text}} if action.text
+             else {"action_type": "PRESS", "parameters": {"key": "backspace"}}),
+        ]
+    observation = {}
+    for index, step in enumerate(steps):
+        observation = env.step(step, pause=pause if index == len(steps) - 1 else 0) or {}
+        if executed_actions is not None:
+            executed_actions.append(step)
+        if observation.get("action_error"):
+            break
+    return observation

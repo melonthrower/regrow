@@ -1,5 +1,18 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+## 2026-09-06 已实现的最小对齐
+
+- previous_action 新增 region_effects 数组，每项只有 region_ref/report_index、change、cause；
+  前两者二选一定位旧 Region 或本轮清单行，后两者表示变化与原因。空数组表示没有可报告的区块变化。
+  不重复描述整屏，解释继续使用原 reason；Region/Operation 身份复用仍由原流程处理。
+- 原 function_info/memory 明确用于新增经验、失败原因的暂定性、适用上下文与例外修正；不新增反思调用。
+  recent_actions 在原六条上限内还可取同一目标 Region 的其他历史焦点结果，不只当前 Task。
+- 顶层 next_operation_ref 通常为空；Luna 可依据经验选一个当前可见、开放且唯一的 co。
+  原待办回到 pending，新目标使用已有 Task，strategy 保存理由；先结算 pending，未完成普通清点时不改向。
+  只有这两个小报告扩展，没有新增持久 Schema 或第二套任务/记忆数据库。
+- 这些接线已做离线验证，尚未证明真实 Luna 的探索效率或经验质量提升。
+
+
 最后更新：2026-09-05
 
 ## 当前原则

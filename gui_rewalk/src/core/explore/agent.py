@@ -183,7 +183,10 @@ class QwenExplorerAgent:
         system_prompt: str,
         user_prompt: str,
         screenshots: Sequence[bytes],
+        response_schema: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
+        if response_schema is not None:
+            user_prompt += "\nJSON Schema: " + json.dumps(response_schema, ensure_ascii=False)
         raw, prompt_tokens, completion_tokens, attempts = (
             self.transport.predict_mm_with_policy(
                 user_prompt,
@@ -345,6 +348,7 @@ class CodexExplorerAgent(QwenExplorerAgent):
         system_prompt: str,
         user_prompt: str,
         screenshots: Sequence[bytes],
+        response_schema: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         schemas = {
             "modular_main_agent": RESPONSE_SCHEMA,
@@ -352,7 +356,7 @@ class CodexExplorerAgent(QwenExplorerAgent):
             "modular_operation_identity": OPERATION_IDENTITY_SCHEMA,
             "modular_element_identity": ELEMENT_IDENTITY_SCHEMA,
         }
-        response_schema = schemas.get(role)
+        response_schema = response_schema or schemas.get(role)
         if response_schema is None:
             raise ValueError(f"unsupported modular Codex role: {role}")
         result = self.codex.invoke_specialist(

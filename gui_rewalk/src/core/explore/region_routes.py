@@ -30,18 +30,48 @@ def refresh_transition_region_effects(
     ))
     source_set = set(source_regions)
     target_set = set(target_regions)
-    reviewed = [
+    # Visibility differences are observations, not proof of action causality.
+    transition.revealed_region_ids = list(dict.fromkeys(
         item for item in transition.revealed_region_ids
-        if item in target_set and item not in source_set
-    ]
-    transition.revealed_region_ids = list(dict.fromkeys([
-        *reviewed,
-        *(item for item in target_regions if item not in source_set),
-    ]))
+        if item in target_set and item not in source_set))
     transition.hidden_region_ids = [
-        item for item in source_regions if item not in target_set
+        item for item in transition.hidden_region_ids
+        if item in source_set and item not in target_set
     ]
     return True
+
+
+def record_region_effects(ledger, attempt_id, changes, reported_region_ids):
+    """Resolve a compact causal report after inventory assigned its refs."""
+    attempt = ledger.attempts[attempt_id]
+    source = {x.region_id for x in ledger.state_occurrences(attempt.source_state_id)}
+    target = {x.region_id for x in ledger.state_occurrences(attempt.target_state_id)}
+    resolved = []
+    for item in changes:
+        index = item.get("report_index")
+        ref = item.get("region_ref", "")
+        if index is not None:
+            if (isinstance(index, bool) or not isinstance(index, int)
+                    or not 0 <= index < len(reported_region_ids) or ref):
+                raise ValueError("region_effects: use a valid page_report index OR a Region ref")
+            ref = reported_region_ids[index]
+        change, cause = item.get("change"), item.get("cause")
+        if change not in {"appeared", "disappeared", "updated"} or cause not in {
+                "action", "external", "uncertain"}:
+            raise ValueError("region_effects: invalid change or cause")
+        if (ref not in (source if change == "disappeared" else target)
+                or (change == "disappeared" and ref in target)):
+            raise ValueError(f"region_effects: {ref} does not match the before/after Region visibility")
+        resolved.append({"region_ref": ref, "change": change, "cause": cause})
+    ledger.event("region_effects_reported", attempt_ref=attempt_id, changes=resolved)
+    for edge in ledger.transitions:
+        if edge.attempt_id != attempt_id:
+            continue
+        edge.revealed_region_ids = [x["region_ref"] for x in resolved
+                                    if x["cause"] == "action" and x["change"] == "appeared"]
+        edge.hidden_region_ids = [x["region_ref"] for x in resolved
+                                  if x["cause"] == "action" and x["change"] == "disappeared"]
+        refresh_transition_region_effects(ledger, edge)
 
 
 def page_region_refs(
@@ -266,5 +296,5 @@ def plan_region_route(
 
 __all__ = [
     "page_region_refs", "plan_region_route", "refresh_transition_region_effects",
-    "region_relations",
+    "region_relations", "record_region_effects",
 ]

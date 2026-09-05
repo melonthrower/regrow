@@ -131,6 +131,7 @@ class PreviousActionReport:
     corrected_target: str = ""
     satisfied_operation_refs: Sequence[str] = ()
     representative_same_kind: Optional[bool] = None
+    region_effects: Optional[Sequence[Mapping[str, Any]]] = None
 
 
 @dataclass(frozen=True)
@@ -158,6 +159,7 @@ class AgentTurn:
     finish: bool
     reason: str
     representative_probe: Optional[RepresentativeProbe] = None
+    next_operation_ref: str = ""
 
 
 def _parse_screen(raw: Any) -> Optional[ScreenReport]:
@@ -374,6 +376,9 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
                 summary=_text(
                     parameter_info_raw.get("summary"), required=True),
             )
+        if "region_effects" in raw and any(not isinstance(item, Mapping) for item in
+                _array(raw["region_effects"], "previous_action.region_effects")):
+            raise ValueError("previous_action.region_effects must contain objects")
         representative_same_kind = raw.get("representative_same_kind")
         if (representative_same_kind is not None
                 and not isinstance(representative_same_kind, bool)):
@@ -388,6 +393,8 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
             function_info=tuple(function_info),
             parameter_info=parameter_info,
             representative_same_kind=representative_same_kind,
+            region_effects=(tuple(_array(raw["region_effects"], "previous_action.region_effects"))
+                            if "region_effects" in raw else None),
         )
 
     # Legacy parser support for saved fixtures. The live schema no longer
@@ -560,6 +567,7 @@ def parse_turn(
         current_task_result=current_task_result,
         finish=finish,
         reason=_text(raw.get("reason"), required=True),
+        next_operation_ref=_text(raw.get("next_operation_ref"), limit=40),
         representative_probe=_parse_representative_probe(
             raw.get("representative_probe")),
     )

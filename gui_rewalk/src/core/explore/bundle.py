@@ -414,6 +414,8 @@ def compile_modular_bundle(
     _write_json(entries_path, entries)
     _write_json(regions_path, _region_snapshot(ledger, projected_names))
     _write_json(region_routes_path, _region_route_snapshot(ledger))
+    from ..scenario.region_function_research import region_function_inventory
+    _write_json(root / "function_inventory.json", region_function_inventory(ledger))
     graph = _build_graph(
         ledger,
         output_root=root,

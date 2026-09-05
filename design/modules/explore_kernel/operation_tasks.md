@@ -1,5 +1,13 @@
 # 内部 Operation Task 与探索焦点
 
+## 2026-09-06 显式改选当前可见待办
+
+TaskScheduler.select_visible_operation 接受主 Agent 的 next_operation_ref 和 strategy。
+当前 State 清点完成后，可选择唯一的当前可见 pending/active/deferred 操作；旧 active Task 保留为 pending，
+新 Task 为 active。选择不产生动作证据、不结算旧目标，也不把 failed/recorded/verified 操作重开。
+不选择时沿用现有 scheduler。模型仍需通过原动作 owner 校验；改向并不解除动作或前景约束。
+
+
 最后更新：2026-09-05
 
 ## 层级与真值

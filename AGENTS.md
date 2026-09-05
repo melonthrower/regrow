@@ -83,6 +83,13 @@ document instead of retaining an obsolete-plan section; Git and
 `design/changelog/` provide history. Unchecked goals are not current framework
 truth and must not override `design/CURRENT_FRAMEWORK.md` or module documents.
 
+When understanding or changing Region traversal, experience reuse, instruction
+generation, or graph-guided collection, also read
+`design/REGION_TRAVERSAL_ALIGNMENT.md`. Keep its worked examples (including the
+Gmail monthly-report if/else task), code locations, and implementation status
+current in the same task as relevant changes. Examples explain the intended
+design; they are not application-specific rules to encode in the framework.
+
 ## Single-agent workflow
 
 Use the root agent directly for investigation, planning, implementation, tests,

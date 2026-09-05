@@ -468,6 +468,20 @@ class CollectionWriter:
                     step[key] = self._json_safe(raw_step.get(key))
             out_steps.append(step)
 
+        ref_results = []
+        for index, raw in enumerate(result.get("ref_results") or []):
+            item = {key: self._json_safe(value) for key, value in raw.items() if key != "observation"}
+            if raw.get("observation") is not None:
+                item["frame"] = self._write_observation_frame(
+                    raw["observation"], ss_dir, f"goal{index:03d}.png")
+            ref_results.append(item)
+        branch_decisions = []
+        for index, decision in enumerate(result.get("branch_decisions") or []):
+            frame = self._write_observation_frame(
+                decision.get("observation"), ss_dir, f"condition{index:03d}.png")
+            branch_decisions.append({key: self._json_safe(value) for key, value in decision.items()
+                                     if key != "observation"})
+            branch_decisions[-1]["frame"] = frame
         apps_involved = []
         source_meta = instruction_meta or {}
         for app_id in (
@@ -480,7 +494,10 @@ class CollectionWriter:
 
         meta = {
             "schema_version": "m13.visual_collection.v1",
-            "executor": "VisualCollectionExecutor",
+            "executor": result.get("executor", "VisualCollectionExecutor"),
+            "model_calls": result.get("model_calls"),
+            "final_frame": self._write_observation_frame(
+                result.get("final_observation"), ss_dir, "final.png"),
             "instruction_id": instruction_id,
             "instruction": str(result.get("instruction") or ""),
             "app": self.app,
@@ -526,7 +543,12 @@ class CollectionWriter:
                 result.get("capability_refs")
                 or source_meta.get("capability_refs")
                 or []),
-            "ref_results": self._json_safe(result.get("ref_results") or []),
+            "ref_results": ref_results,
+            "branch_taken": result.get("branch_taken"),
+            "branch_decisions": branch_decisions,
+            "region_task": self._json_safe({key: source_meta[key] for key in
+                                           ("before", "condition", "if_true", "if_false", "after")
+                                           if key in source_meta}),
             "graph_provenance": self._json_safe(
                 result.get("graph_provenance") or []),
             "agent_audit": self._json_safe(result.get("agent_audit") or {}),

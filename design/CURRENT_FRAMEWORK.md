@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-09-05
+最后更新：2026-09-06
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -13,6 +13,17 @@
 本轮已对齐的 Region 遍历、共享组件、动作因果、经验复用及分支采集设计，连同当前代码位置和实现差距，
 见 [REGION_TRAVERSAL_ALIGNMENT.md](REGION_TRAVERSAL_ALIGNMENT.md)。其中目标描述不代表已实现行为。
 
+## 2026-09-06 已接通的 Region 主链
+
+主 Agent 的 region_effects 明确变化与 cause，框架不再把集合差自动归为动作效果；
+next_operation_ref 可依据经验改选当前可见开放待办，原 Task 不丢失。同 Region 近期结果进入已有上下文。
+modular bundle 新增 function_inventory.json，零动作发现可直接用于任务生成。
+run_capability_task_synthesis.py --region-ledger 生成 before/condition/if_true/if_false/after；
+run_visual_collection.py --region-ledger 使用 RegionGuidedCollector，图关系指导到区块，Agent 在实时界面
+选择分支并完成目标，未知中间 State 不阻止执行。原动作执行、模型 transport 和 CollectionWriter 复用。
+新模式是单应用；失去前景则 partial，不执行 seed/delta setup；旧 M13 模式保留。
+当前只有离线接线验证，没有新增 Luna/API/VM 实机验收，不宣称任意应用覆盖和成本提升。
+
 ## 本分支流程速读（2026-09-05 对齐）
 
 本分支主要开发入口是 `--modular-explore`。下面区分可执行现状与研究目标，避免把旧机制当成不可更改要求。
@@ -23,15 +34,15 @@
   -> scheduler 派发 survey / explore_operation，Luna 决定本轮动作
   -> 执行并保存 before/action/after -> Luna 报告结果 -> 校验通过后写 ledger/Transition
   -> 新内容继续清点，已知内容复用；预算或失败留下 partial/gap
-输出：ledger -> bundle.py -> State 执行图 + Region/Operation 清单、路线 + Capability 图
-指令：选择已有 Capability -> 单能力骨架（可由模型润色）-> instruction
-采集：加载 instruction 和图 -> executor 安排 State 路线/recipe
-  -> 模型看实时截图定位与核对 -> 执行动作 -> 验证结果 -> 写轨迹
+输出：ledger -> bundle.py -> State/Region/Operation 证据 + Region 关系 + function_inventory + 旧 Capability 图
+指令：--region-ledger 从已发现功能提出 Region 目标与分支 -> instruction
+采集：--region-ledger 由 Region 关系提供历史指导 -> Agent 根据当前截图到达并完成目标
+  -> 实时判断条件、执行选中分支与共同后续 -> 验证结果 -> 写轨迹
 ```
 
-当前采集器没有直接调用探索内核的 `plan_region_route()`；它仍用 State 图最短路径及 recipe。
-模型并非持有完整 Region 图自由完成任意目标。一般多能力组合与“零动作清点直接进入 modular 能力图”
-仍未接通；解除 discovery 状态限制不等于这两项已经实现。
+旧采集模式仍用 State 图最短路径及 recipe。新 Region 模式从同一账本的 region_relations 提供候选历史路线，
+不伪造当前 State，也不把候选 BFS 路线视为已验证落点。零动作功能目录和运行时分支已接通，
+但一般业务能力组合质量、真实条件任务成功率和多应用效果仍需实测。
 
 会影响运行的主要规则（便于审查，不宣称这是所有边界检查的清单）：
 
@@ -41,11 +52,11 @@
 | 首帧清点、后续增量；完整清点同轮不执行功能动作 | 将登记与执行分轮，增加轮次，但防止未取得 owner 就执行 |
 | `explore / record / defer` 及帮助/About 等仅记录边界 | Prompt 决定探索范围；登记的操作并非全部自动执行 |
 | 代表项及已确认的结果复用 | 减少同质操作；身份相同不等于结果相同 |
-| scheduler 保持当前任务，再按清点、祖先待办、可达距离等选择 | 遍历顺序部分由代码决定，不是 Luna 自由选全图功能 |
+| scheduler 默认保持当前任务；Luna 可明确选择当前可见的另一开放 co | 保留旧待办，不无限重选同一焦点；非可见全图改向尚不支持 |
 | 同 Task/源 State/规范操作累计 2 次 no_effect；pending 报告 2 次拒绝；连续动作拒绝 4 次 | 固定停止策略，会留下 gap；不是通用 GUI 定律 |
 | 操作任务/清点各 12 次动作上限，以及全局动作/轮次预算 | 防止不结束，也可能中断有效探索 |
 | 指令与采集接收 discovered/executable | 本轮已解除事前重复执行要求；状态不晋升，本次成功仍须验证 |
-| 独立能力图还需入口、recipe、结果条件；参数组合仍受历史样例限制 | 旧采集器仍有强约束，后续需要与用户逐项对齐 |
+| 旧独立能力图路径仍需 recipe、参数历史样例 | 新 --region-ledger 路径以 Region goal 为目标，不套用旧门禁 |
 | 路线偏航可重规划；轨迹被标为 route_tainted 后默认完整重采一次 | 与两份效果证据无关；不是每个成功任务都执行两遍 |
 
 研究目标是根据图中发现的功能设计指令，图提供执行依据与经验，由本次真实采集验证结果。
@@ -1172,7 +1183,7 @@ Attempt 链、相反 State 路径以及可验证参数对应时，才在能力�
 
 任务生成与采集入口接受 `discovered|executable|effect_verified|composable`，不要求先执行或重复验证。
 原证据状态保持不变，正式采集仍校验图引用、执行信息及本次实际结果；尝试不等于成功。
-现有 modular bundle 的能力归纳仍来自效果记录，因此仅清点、零动作的 Operation 尚不自动成为独立能力图候选。
+旧独立能力图仍从效果归纳；新 function_inventory 投影零动作发现，--region-ledger 可直接生成和采集 Region 目标。
 普通选择生成单能力 instruction；
 `cleanup_cycle` 仍要求已验证成员，生成现有格式的两个 `capability_refs`，保持固定顺序，并让 cleanup ref
 依赖 creation ref。M13 不增加 cleanup 专用执行器：它要求 capability digest 精确匹配

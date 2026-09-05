@@ -387,9 +387,13 @@ def recent_actions(
         operation_identity_ref(ledger, task.operation_id)
         if task is not None and task.kind == "explore_operation" else ""
     )
+    focus_region = (ledger.operations[task.operation_id].region_id
+                    if task is not None and task.operation_id in ledger.operations else "")
     relevant = [
         item for item in ledger.attempts.values()
         if item.task_id == task_id
+        or (focus_region and item.action.get("operation_ref") in ledger.operations
+            and ledger.operations[item.action["operation_ref"]].region_id == focus_region)
     ]
     result = []
     for item in relevant[-limit:]:

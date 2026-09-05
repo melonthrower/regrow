@@ -81,10 +81,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--instruction", required=True, metavar="INSTRUCTION_JSON")
     parser.add_argument(
-        "--graph", action="append", required=True, metavar="APP_ID=GRAPH_JSON",
+        "--graph", action="append", default=[], metavar="APP_ID=GRAPH_JSON",
         help="Independent app graph; repeat once per application.")
     parser.add_argument(
-        "--node-dir", action="append", required=True, metavar="APP_ID=NODE_DIR",
+        "--node-dir", action="append", default=[], metavar="APP_ID=NODE_DIR",
         help="Directory containing */page_capabilities.json; repeat per app.")
     parser.add_argument(
         "--capability-graph", action="append", default=[],
@@ -95,6 +95,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--launch-name", action="append", default=[], metavar="APP_ID=APP_NAME",
         help="Lifecycle launch name when it differs from APP_ID.")
     parser.add_argument("--initial-app", default="")
+    parser.add_argument("--region-ledger", default="", help="Use Region guidance and live goal execution")
+    parser.add_argument("--max-turns", type=int, default=40)
     parser.add_argument("--validate-only", action="store_true",
                         help="Validate graphs/catalog/instruction without a VM or model.")
 
@@ -121,9 +123,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="Desktop seconds to wait after env.reset (0 for an already-ready VM).")
 
     parser.add_argument("--model", default="Qwen")
-    parser.add_argument("--model-version", default="qwen3.7-plus")
+    parser.add_argument("--model-version", default=None)
     parser.add_argument(
-        "--model-backend", choices=("qwen_api", "codex_cli"),
+        "--model-backend", choices=("qwen_api", "codex_cli", "openai_api"),
         default="qwen_api",
         help="VLM transport for collection (default: qwen_api).",
     )
@@ -897,14 +899,14 @@ def _build_collection_model_agent(args: argparse.Namespace) -> Any:
     if args.model_backend == "codex_cli":
         from gui_rewalk.env.codex_gui_gen_agent import CodexGUIGenAgent
         return CodexGUIGenAgent(
-            model_version=args.model_version,
+            model_version=args.model_version or "gpt-5.6-luna",
             output_root=args.output_root,
             action_space="gen_data",
         )
     from gui_rewalk.env.gui_gen_agent import GUIGenAgent
     return GUIGenAgent(
         model=args.model,
-        model_version=args.model_version,
+        model_version=args.model_version or "qwen3.7-plus",
         max_tokens=args.max_tokens,
         temperature=args.temperature,
         enable_thinking=args.enable_thinking,
@@ -1271,6 +1273,62 @@ def execute_prepared(
         runtime.close()
 
 
+
+def run_region_collection(args):
+    from gui_rewalk.src.core.explore.ledger import ExplorationLedger
+    from gui_rewalk.src.core.explore.scope import ScopeGuard
+    from gui_rewalk.src.core.app_lifecycle import DesktopWindowOwner, launch_app, wait_for_app
+    from gui_rewalk.src.core.scenario.function_collection_research import (
+        RegionGuidedCollector, build_region_model_agent, validate_region_instruction)
+    from gui_rewalk.src.core.scenario.collection_writer import CollectionWriter
+    if args.scenario_delta or args.seed_manifest:
+        raise ValueError("Region collection does not apply scenario delta or seed setup")
+    ledger = ExplorationLedger.load(Path(args.region_ledger))
+    instruction = validate_region_instruction(
+        _load_json_object(Path(args.instruction), "instruction"), ledger)
+    digest = hashlib.sha256(Path(args.region_ledger).read_bytes()).hexdigest()
+    if instruction.get("source_ledger_digest") not in (None, digest):
+        raise ValueError("Region instruction belongs to a different exploration ledger")
+    if args.validate_only:
+        print(json.dumps({"valid": True, "mode": "region_guided", "regions": len(ledger.regions)}))
+        return 0
+    app = args.initial_app
+    if not app:
+        raise ValueError("Region collection requires --initial-app")
+    agent = build_region_model_agent(args.model_backend, args.model_version, args.output_root)
+    mobile = args.vm_provider == "android"
+    if mobile:
+        from gui_rewalk.env.android_gui_gen_env import AndroidGUIGenEnv
+        env = AndroidGUIGenEnv(**_android_environment_kwargs(args, "gen_data"))
+    else:
+        from gui_rewalk.env.desktop_gui_gen_env import DesktopGUIGenEnv
+        env = DesktopGUIGenEnv(provider_name=args.vm_provider, path_to_vm=args.path_to_vm,
+                               action_space="gen_data", headless=args.headless,
+                               screen_size=(args.screen_width, args.screen_height), os_type="Ubuntu")
+    try:
+        owner = None if mobile else DesktopWindowOwner(env)
+        launch_app(env, app, desktop_window_owner=owner)
+        if not wait_for_app(env, app, desktop_window_owner=owner):
+            raise RuntimeError("Target application did not appear")
+        scope = ScopeGuard(env=env, app_name=app, platform="android" if mobile else "desktop",
+                           desktop_window_owner=owner)
+        result = RegionGuidedCollector(ledger, agent, env, scope,
+                                       platform="android" if mobile else "desktop",
+                                       max_turns=args.max_turns).execute(instruction)
+        result["graph_provenance"] = [{"source_ledger": str(Path(args.region_ledger).resolve()),
+                                       "source_ledger_digest": digest}]
+        writer = CollectionWriter(args.output_root, "android" if mobile else "desktop", args.date,
+                                  _safe_path_component(app, "app"))
+        episode = writer.write_visual_episode(result, args.uid or datetime.now().strftime("%H%M%S"),
+                                              instruction_meta=instruction)
+        writer.finalize()
+        print(json.dumps({"success": result["success"], "final_status": result["final_status"],
+                          "branch_taken": result["branch_taken"], "episode_dir": episode,
+                          "errors": result["errors"]}, ensure_ascii=False))
+        return 0 if result["success"] else 4
+    finally:
+        env.close()
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     logging.basicConfig(
         level=logging.INFO,
@@ -1279,6 +1337,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.region_ledger:
+            return run_region_collection(args)
+        if args.model_backend == "openai_api":
+            raise ValueError("openai_api collection currently requires --region-ledger")
         prepared = prepare_collection(args)
         if args.validate_only:
             print(json.dumps({

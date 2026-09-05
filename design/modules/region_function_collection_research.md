@@ -1,5 +1,28 @@
 # Region-function collection research prototype
 
+## 2026-09-06 可执行入口（离线验证，未实机验收）
+
+本文件原有的 State 图片到达、调用方 branch_taken 辅助类保留为旧原型。
+当前新增消费路径位于同一模块：region_function_inventory 从 ledger 导出零动作发现；
+design_region_instruction 复用现有模型 transport 生成 Region 目标和可在运行时选择的分支；
+RegionGuidedCollector 复用 GUI action 与 CollectionWriter 完成实时循环，不要求未知中间 State 被原图识别。
+没有新增独立图真值、插件或执行脚本。
+
+```powershell
+python gui_rewalk/run_capability_task_synthesis.py --region-ledger <ledger.json> --request "设计3至5个子操作、带if/else与共同后续的任务" --model-backend openai_api --output <instruction.json>
+python gui_rewalk/run_visual_collection.py --region-ledger <ledger.json> --instruction <instruction.json> --validate-only
+python gui_rewalk/run_visual_collection.py --region-ledger <ledger.json> --instruction <instruction.json> --initial-app <app> --model-backend openai_api --path-to-vm <vmx> --headless --max-turns 40 --output-root <collection-output>
+```
+
+示例命令是入口说明，本轮没有执行 VM 或模型调用。生成器传入已登记功能、参数说明和 Region memory；
+允许新的用户目标值，不以历史参数组合为硬门槛，但 Prompt 要求以已观察功能为依据。
+这依赖模型语义判断，不能宣称任意生成目标都有可执行证明。
+条件不明确时不把它当 false；只有目标区块可见且当前目标完成，才推进下一个目标。
+Graph relations 提供候选历史路线，当前截图与任务对象优先；不把 Region BFS 候选标为当前上下文已验证路线。
+
+以下章节描述旧离线辅助 API，不代表上述新模式仍要求预先指定分支或每步已知 State。
+
+
 ## Scope
 
 This is an offline-first research path beside the existing capability and M13
@@ -11,7 +34,7 @@ The implementation files are:
 - `gui_rewalk/src/core/scenario/live_state_locator.py`
 - `gui_rewalk/src/core/scenario/agent_trajectory_audit.py`
 
-There is intentionally no CLI yet. Callers inject VLM-like objects exposing
+The older helper API has no standalone CLI. Its callers inject VLM-like objects exposing
 `predict_mm(prompt, images)` and supply a directed NetworkX routing graph.
 
 ## Region function extraction

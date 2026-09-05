@@ -282,6 +282,31 @@ def task_source_states(ledger: ExplorationLedger, task: Task) -> Set[str]:
 class TaskScheduler:
     """Choose work only from persisted task state and verified transitions."""
 
+    @staticmethod
+    def select_visible_operation(ledger, canonical_ref, reason):
+        """Honor an explicit model choice without completing the old task."""
+        state = ledger.states.get(ledger.current_state_id)
+        if state is None or not state.survey_complete:
+            raise ValueError("先完成当前区块清点，再选择新的探索操作。")
+        candidates = [task for task in ledger.tasks.values()
+                      if task.kind == "explore_operation" and task.status in {"pending", "active", "deferred"}
+                      and ledger.current_state_id in task_source_states(ledger, task)
+                      and ledger.operations[task.operation_id].canonical_operation_id == canonical_ref]
+        if len(candidates) != 1:
+            raise ValueError(f"{canonical_ref} 不是当前可见的唯一开放操作。")
+        selected = candidates[0]
+        old = ledger.current_task()
+        if old is not None and old.task_id == selected.task_id:
+            raise ValueError("该操作已经是当前焦点；next_operation_ref 留空并继续执行。")
+        if old is not None and old.task_id != selected.task_id and old.status == "active":
+            old.status = "pending"
+        selected.status = "active"
+        selected.strategy = reason
+        ledger.current_task_id = selected.task_id
+        ledger.event("exploration_focus_selected", operation_ref=canonical_ref,
+                     previous_task_ref=old.task_id if old else "", task_ref=selected.task_id, reason=reason)
+        return selected
+
     def choose(self, ledger: ExplorationLedger) -> Optional[Task]:
         _reconcile_terminal_operation_tasks(ledger)
         _suppress_verified_canonical_siblings(ledger)

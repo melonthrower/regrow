@@ -64,6 +64,7 @@ from .tasks import (
 from .region_routes import (
     plan_region_route,
     refresh_transition_region_effects,
+    record_region_effects,
 )
 
 
@@ -1692,30 +1693,10 @@ class ExplorationRuntime:
             action=attempt.action,
             before_ref=before_ref,
         )
-        if primitive is None:
-            time.sleep(1.0)
-            observation = self.env._get_obs()
-        elif action.kind == "input_text" and not is_android(self.platform):
-            parameters = primitive["parameters"]
-            # A coordinate-bearing TYPING would click again and clear selection.
-            text_action = (
-                {"action_type": "TYPING", "parameters": {"text": action.text}}
-                if action.text else
-                {"action_type": "PRESS", "parameters": {"key": "backspace"}}
-            )
-            steps = (
-                {"action_type": "CLICK", "parameters": {
-                    "x": parameters["x"], "y": parameters["y"], "button": "left"}},
-                {"action_type": "HOTKEY", "parameters": {"keys": ["ctrl", "a"]}},
-                text_action,
-            )
-            for index, step in enumerate(steps):
-                observation = self.env.step(
-                    step, pause=2.0 if index == len(steps) - 1 else 0) or {}
-                if observation.get("action_error"):
-                    break
-        else:
-            observation = self.env.step(primitive, pause=2.0)
+        from .actions import execute_action
+        observation = execute_action(
+            self.env, action, screenshot=screenshot, platform=self.platform,
+            pause=1.0 if primitive is None else 2.0)
         self.pending_action_error = str(
             (observation or {}).get("action_error") or "")
         self.actions_used += 1
@@ -1829,6 +1810,7 @@ class ExplorationRuntime:
                     current_task_result="",
                     finish=False,
                     representative_probe=None,
+                    next_operation_ref="",
                 )
             if task is not None:
                 task.strategy = turn.strategy
@@ -2143,6 +2125,24 @@ class ExplorationRuntime:
                     suggested_region_ids=suggested_region_ids,
                 )
 
+            if (self.pending_attempt_id and turn.previous_action is not None
+                    and turn.previous_action.region_effects is not None):
+                try:
+                    record_region_effects(
+                        self.ledger, self.pending_attempt_id,
+                        turn.previous_action.region_effects,
+                        inventory.reported_region_ids if page_report is not None else (),
+                    )
+                except (TypeError, ValueError) as exc:
+                    self._reject_observation_report(
+                        report_baseline, turn, task,
+                        SettlementContractError(
+                            code="REGION_EFFECT_INVALID", field_path="previous_action.region_effects",
+                            expected="before refs or current page_report indices with explicit cause",
+                            received=str(exc), message=str(exc)),
+                        screenshot=screenshot, frame_ref=frame_ref)
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
             self._finish_pending_settlement()
             if self.taskless_recovery_error:
                 stop_reason = "recovery_no_effect_budget_exhausted"
@@ -2319,9 +2319,19 @@ class ExplorationRuntime:
 
             if inventory_progress:
                 self._clear_action_rejections()
+            if turn.next_operation_ref:
+                try:
+                    task = self.scheduler.select_visible_operation(
+                        self.ledger, turn.next_operation_ref, turn.strategy)
+                    self._clear_action_rejections()
+                except ValueError as exc:
+                    self._record_action_rejection(self.ledger.current_task(), str(exc))
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
             active_task = self.ledger.current_task()
             if (active_task is not None
                     and active_task.kind == "explore_operation"
+                    and not turn.next_operation_ref
                     and turn.previous_action is None
                     and page_report is None
                     and turn.action is None

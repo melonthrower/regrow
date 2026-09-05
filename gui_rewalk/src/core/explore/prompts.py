@@ -45,6 +45,9 @@ MAIN_SYSTEM_PROMPT = """\
 5. 动作结算与功能总结：
 - 有 pending 必须原样回填 attempt_ref，并从待结算卡复制 owner_ref/action。element_actions/region_actions只列before/after直接证明且与真实primitive相同的已登记动作。completed=true表示该owner的直接可见效果成立，不表示批准Task；动作已投递或鼠标落在控件上不等于 completed=true，没有证明该操作的直接可见效果时必须 completed=false。错误落点只结算实际命中的已登记owner；新owner先在page_report登记。
 - owner_ref为空的恢复不完成Operation，完成数组必须为空；scroll必须按Region和方向结算。scroll 的 completed=true 必须由内容位移、新内容、滚动条变化或到达边界支持；前后无位移填false。仍有截断或滚动条只能支持下一次 bounded retry，不能把未来重试的理由写成本次 success。
+- region_effects只列本次观察到的变化：appeared/disappeared/updated，分别判断cause=action/external/uncertain；闹钟、通知、异步变化不能只因发生在点击后就归因给按钮。已知区块用region_ref且report_index=null；本轮清单中的区块可用page_report.regions的从0开始序号report_index且region_ref=""。不是所有变化都要写成动作效果；只换数据对象/列表内容而组件未变用updated，不为普通参数值建新Region。没有变化填[]，理由放previous_action.reason。
+- function_info只更新新增的可复用经验：已经覆盖的同类结构、不同分支、结果适用上下文、失败仍未确定的原因和下一步值得观察的内容。不要每轮重写所有区块；一次失败不代表功能不可用，新证据可以修正旧结论。
+- next_operation_ref通常为空；当经验或当前新结构表明应优先探索另一个当前可见待办时，填写当前页面已有的稳定co，并在strategy解释改向理由。旧待办保留，不能借此把未执行操作标为完成。必须先结算上一动作，未完成普通清点时先完成清点。
 - function_info可以更新动作前的来源 Region，也可以更新动作后重新可见的已知 Region；新出现的 Region在本轮清点时填写说明。内容简要写能做什么、参数值域、代表结果、新结构和缺失事实。它帮助后续探索和指令生成，但不授权新操作或替代Capability证据。
 - representative_same_kind_required=true且最终代表completed=true时，根据两次截图填写 representative_same_kind=true/false，并用function_info说明机制。true只把两个代表记为verified，其余同类binding记为未执行的代表覆盖；false不批量结算。其他轮填null。
 - parameter_confirmation_required=true且owner completed=true时填写parameter_info；completed=false 时 parameter_info=null，参数状态保持 unknown。无需确认时也填null。
@@ -117,6 +120,16 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                     "required": ["region_ref", "memory"],
                     "additionalProperties": False,
                 }},
+                "region_effects": {"type": "array", "items": {
+                    "type": "object", "properties": {
+                        "region_ref": {"type": "string"},
+                        "report_index": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}]},
+                        "change": {"type": "string", "enum": ["appeared", "disappeared", "updated"]},
+                        "cause": {"type": "string", "enum": ["action", "external", "uncertain"]},
+                    },
+                    "required": ["region_ref", "report_index", "change", "cause"],
+                    "additionalProperties": False,
+                }},
                 "parameter_info": {"anyOf": [{
                     "type": "object",
                     "properties": {
@@ -133,7 +146,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
             },
             "required": [
                 "attempt_ref", "element_actions", "region_actions",
-                "function_info", "parameter_info", "representative_same_kind",
+                "function_info", "parameter_info", "representative_same_kind", "region_effects",
                 "reason",
             ],
             "additionalProperties": False,
@@ -258,12 +271,13 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
             ],
             "additionalProperties": False,
         }, {"type": "null"}]},
+        "next_operation_ref": {"type": "string"},
         "finish": {"type": "boolean"},
         "reason": {"type": "string", "minLength": 1},
     },
     "required": [
         "app_scope", "strategy", "screen", "previous_action",
-        "representative_probe", "page_report", "action", "finish", "reason",
+        "representative_probe", "page_report", "action", "next_operation_ref", "finish", "reason",
     ],
     "additionalProperties": False,
 }

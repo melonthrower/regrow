@@ -19,8 +19,12 @@ from gui_rewalk.src.core.scenario.capability_task_synthesis import (
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--capability-graph", required=True)
-    selection = parser.add_mutually_exclusive_group(required=True)
+    parser.add_argument("--capability-graph")
+    parser.add_argument("--region-ledger", help="Generate a Region-guided task from discovered functions")
+    parser.add_argument("--request", default="")
+    parser.add_argument("--model-backend", choices=["openai_api", "codex_cli", "qwen_api"], default="openai_api")
+    parser.add_argument("--model-version", default=None)
+    selection = parser.add_mutually_exclusive_group()
     selection.add_argument("--capability-id")
     selection.add_argument("--relation-id")
     parser.add_argument("--output", required=True)
@@ -45,6 +49,24 @@ def _write_json(path: Path, value: object) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.region_ledger:
+        from gui_rewalk.src.core.explore.ledger import ExplorationLedger
+        from gui_rewalk.src.core.scenario.function_collection_research import (
+            build_region_model_agent, design_region_instruction)
+        source = Path(args.region_ledger).expanduser().resolve()
+        output = Path(args.output).expanduser().resolve()
+        if source == output:
+            raise ValueError("Task output must not overwrite the exploration ledger")
+        ledger = ExplorationLedger.load(source)
+        agent = build_region_model_agent(args.model_backend, args.model_version, str(output.parent))
+        task = design_region_instruction(ledger, agent, args.request)
+        import hashlib
+        task["source_ledger_digest"] = hashlib.sha256(source.read_bytes()).hexdigest()
+        task["instruction_id"] = output.stem
+        _write_json(output, task)
+        return 0
+    if not args.capability_graph or not (args.capability_id or args.relation_id):
+        raise ValueError("Use --region-ledger, or --capability-graph with a capability/relation id")
     graph_path = Path(args.capability_graph).expanduser().resolve()
     output = Path(args.output).expanduser().resolve()
     try:

@@ -93,11 +93,11 @@ def test_region_identity_accepts_trigger_result_as_separate_surface(tmp_path):
         current_region_ids=["r2"])
 
     assert runtime.ledger.transitions[0].revealed_region_ids == ["r2"]
-    assert runtime.ledger.transitions[0].hidden_region_ids == ["r1"]
+    assert runtime.ledger.transitions[0].hidden_region_ids == []  # No hidden-effect attribution.
     runtime.ledger.save(tmp_path / "ledger.json")
     restored = ExplorationLedger.load(tmp_path / "ledger.json")
     assert restored.transitions[0].revealed_region_ids == ["r2"]
-    assert restored.transitions[0].hidden_region_ids == ["r1"]
+    assert restored.transitions[0].hidden_region_ids == []
 
 
 def test_region_review_collapses_duplicate_levels_for_same_operation_pair():

@@ -1,5 +1,25 @@
 # M13 纯视觉采集执行器
 
+## 2026-09-06 Region 指导模式
+
+同一 CLI 使用 --region-ledger <exploration_ledger.json> 进入 RegionGuidedCollector；
+此模式只需 --instruction，不要求 --graph/--node-dir/--capability-graph，也不要求预先执行的 recipe。
+--validate-only 在 VM 和模型构造前校验任务 Region 引用及可选来源 ledger digest。
+正式执行需 --initial-app；--model-backend 可选 openai_api、codex_cli、qwen_api，
+openai_api 复用被忽略的本地 API 配置和原 transport/debug 记录，不输出凭据。
+
+任务使用 before、condition（Region 与问题，或 null）、if_true、if_false、after。
+条件在采集当前图中才判定，null 继续观察；条件截图、分支、目标完成截图与实际 primitive 动作使用原 CollectionWriter 保存。
+Region 关系只作为有上下文的历史指导；到达目标区块后，Agent 执行当前 goal，未知 State/新控件不要求预先入图。
+模型每轮至多一个语义动作并回填前一结果，所有目标完成后再做一次带完成截图的最终核对。
+max-turns 是决策预算，不增加逐步反思、固定次数效果复验或路线偏航后的自动完整重采。
+新模式记录 executor=RegionGuidedCollector，原 M13 路径与默认 Qwen 行为保留。
+
+本次只做离线链路验证。当前是单应用模式，目标前景丢失或模型无法确认时保存 partial；
+尚未增加跨应用业务操作、外部前景自动恢复或预置数据 setup 支持。启动不会调用 env.reset 回滚桌面快照。
+以下原 M13 的 State/recipe、前置与重采规则仅适用于未使用 --region-ledger 的路径。
+
+
 ## 按需 SeedPlan 与单任务 scenario delta（离线合同）
 
 Android collection 可选 `--seed-manifest`。它只在 `--android-snapshot-name` 精确绑定的 clean base 上，将 capability

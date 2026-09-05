@@ -1,11 +1,11 @@
 # Region 遍历、经验复用与图指导采集：设计对齐及代码位置
 
-日期：2026-09-05。代码核对基线：`8d18dd2a`。
+日期：2026-09-06。设计于 2026-09-05 对齐；代码位置已随本次实现更新。
 
 本文整理本轮用户已确认的设计思路，回答框架想做什么，以及相关功能目前在哪里。
 研究目标仍以 [RESEARCH_GOAL.md](RESEARCH_GOAL.md) 为总入口；当前实现索引为
 [CURRENT_FRAMEWORK.md](CURRENT_FRAMEWORK.md)。本文的目标描述不表示已经实现或实机验证。
-代码位置表区分已有机制、部分实现、离线原型和缺口；行号按上述基线核对，后续优先按函数名定位。
+代码位置表区分已有机制、部分实现、旧离线原型和缺口；行号按当前工作区核对，后续优先按函数名定位。
 Gmail 场景是简化示例，不假定产品固定布局，也不是应用专用规则。
 
 ## 1. 整体目标与职责
@@ -153,7 +153,46 @@ Luna 根据实际动作、前后图和必要近期上下文判断因果；同一
 | E：共同后续 | 归档 |
 
 共五个逻辑节点，每条实际路径是条件观察和三个业务操作，不按鼠标点击数计子操作。
-指令示例：找到财务发来的、主题为“六月报表”的邮件；有附件则执行 B，否则执行 C，然后 D、E。
+完整自然指令：
+
+> 在 Gmail 中找到财务发来的、主题为“六月报表”的邮件。如果邮件包含附件，回复“已收到附件，谢谢。”；
+> 否则回复“邮件中没有看到附件，请补发，谢谢。”。回复后，为该邮件添加“报表待核对”标签，再将其归档。
+
+```text
+共享导航 / 搜索区
+  -> 邮件列表（可能是搜索结果，同一列表组件的数据变化）
+  -> 打开匹配邮件，出现阅读区
+       -> A：查看当前邮件的附件信息
+          -> 有附件：进入回复区，发送确认收到的回复
+          -> 无附件：进入回复区，发送请求补发的回复
+       -> 进入标签选择区，给同一邮件添加“报表待核对”
+       -> 回到可用邮件操作区，归档同一邮件
+```
+
+这些导航、填写和发送可能分布在不同页面、弹层或内联区块，不要求恰好五次点击。
+切换搜索结果或邮件内容不能造成无数新 Region；共享导航保持同一组件身份。
+如果发送后回到列表，应重新核对目标邮件，而不是在相似列表中误操作另一封。
+二级设置返回按钮与邮件返回按钮即使外观相同，也不能按名称共享固定落点。
+从搜索结果进入邮件后的返回，应结合进入上下文和实际后图判断，不能预设总回收件箱。
+任务途中闹钟响起，不把提醒的出现挂到回复或标签按钮的动作边。
+
+下面用示意 Region ref 展示新入口可消费的结构。这些 ref 不是实际 Gmail 运行数据；真实任务必须使用所选 ledger 的编号。
+
+```json
+{
+  "instruction": "找到六月报表邮件；有附件则回复确认收到，否则请求补发；然后加报表待核对标签并归档。",
+  "before": [{"region_ref": "r_read", "goal": "找到财务发来的六月报表邮件并打开，核对发件人和主题"}],
+  "condition": {"region_ref": "r_read", "goal": "当前这封目标邮件是否包含附件？"},
+  "if_true": [{"region_ref": "r_reply", "goal": "向该邮件发送回复：已收到附件，谢谢。"}],
+  "if_false": [{"region_ref": "r_reply", "goal": "向该邮件发送回复：邮件中没有看到附件，请补发，谢谢。"}],
+  "after": [
+    {"region_ref": "r_labels", "goal": "为同一目标邮件添加已存在的报表待核对标签"},
+    {"region_ref": "r_mail_actions", "goal": "将同一目标邮件归档"}
+  ]
+}
+```
+
+before 包含条件判定前的准备目标；业务核心仍是 A/B/C/D/E。动作数、模型轮数与逻辑目标数分别记录。
 生成阶段检查功能依据、共同目标、对象一致、分支互斥和后续依赖；不提前决定真实分支。
 
 图指导到达搜索区、列表、阅读区、回复区和标签区。采集时根据最新截图判断 A：
@@ -171,47 +210,66 @@ Luna 根据实际动作、前后图和必要近期上下文判断因果；同一
 | 图的数据对象 | [explore/models.py](../gui_rewalk/src/core/explore/models.py#L37) 第 37 行，`Region` | 已有 Region/Variant/Occurrence/Element/CanonicalOperation/Transition；这些是记录基础，不代表身份判断一定正确。 |
 | 编号与事件 | [explore/ledger.py](../gui_rewalk/src/core/explore/ledger.py#L31) 第 31 行，`ExplorationLedger` | 已有唯一账本和事件记录，避免第二份图真值。 |
 | 页面与状态 | [explore/location.py](../gui_rewalk/src/core/explore/location.py#L26) 第 26 行，`bind_screen` | 已有位置报告绑定和引用校验；页面语义由主 Agent 判断。 |
-| 清点与省略 | [explore/inventory.py](../gui_rewalk/src/core/explore/inventory.py#L286) 第 286 行，`apply_page_report` | 已有功能登记、handling、参数、memory 和增量合并；只记录功能不必执行。 |
+| 清点与省略 | [explore/inventory.py](../gui_rewalk/src/core/explore/inventory.py#L287) 第 287 行，`apply_page_report` | 已有功能登记、handling、参数、memory 和增量合并；只记录功能不必执行。 |
 | 主 Agent 指导 | [explore/prompts.py](../gui_rewalk/src/core/explore/prompts.py#L1) 第 1 行 | 现有主提示包含 Region 边界、同类代表和探索范围；尚未按本文全部对齐。 |
 | 身份审核提示 | [explore/agent.py](../gui_rewalk/src/core/explore/agent.py#L1) 第 1 行 | REGION_IDENTITY_PROMPT / OPERATION_IDENTITY_PROMPT；模型判断组件、操作和因果，不能当成确定性真值。 |
 | 候选与截图 | [explore/region_review.py](../gui_rewalk/src/core/explore/region_review.py#L94) 第 94 行，`build_region_identity_payload` | 已有相关旧 Region、来源动作和观察截图输入；shortlist 不证明相同。 |
-| 组件与因果判断落账 | [explore/region_review.py](../gui_rewalk/src/core/explore/region_review.py#L673) 第 673 行，`apply_region_identity_result` | 已有明确身份配对及 known_operation_reveals_current；不等于每个显隐变化都经过因果过滤。 |
+| 组件与因果判断落账 | [explore/region_review.py](../gui_rewalk/src/core/explore/region_review.py#L681) 第 681 行，`apply_region_identity_result` | 已有明确身份配对及 known_operation_reveals_current；不等于每个显隐变化都经过因果过滤。 |
 | 共享身份合并 | [explore/regions.py](../gui_rewalk/src/core/explore/regions.py#L473) 第 473 行，`merge_region_identity` | 已有共享 Region/操作处理及当前局部记录保留；同一组件不自动继承全部结果。 |
 | 同 State 重复区块 | [explore/regions.py](../gui_rewalk/src/core/explore/regions.py#L439) 第 439 行，`coalesce_complete_region_occurrences` | 已有经审核的 occurrence 收束，不按名字自动合并。 |
 | 当前动作 owner | [explore/settlement.py](../gui_rewalk/src/core/explore/settlement.py#L118) 第 118 行，`resolve_action_operation` | 已有当前 Variant 的 owner/action 绑定；避免名称或旧坐标替代身份。 |
 | 结果与经验写入 | [explore/settlement.py](../gui_rewalk/src/core/explore/settlement.py#L216) 第 216 行，`settle_completed_actions` | 已有完成动作、参数和 Region memory 更新；memory 仍依赖模型报告质量。 |
-| 显隐集合差：已确认偏差 | [explore/region_routes.py](../gui_rewalk/src/core/explore/region_routes.py#L13) 第 13 行，`refresh_transition_region_effects` | 代码仍把 source/target 区块集合差补为显露/隐藏；不能据此排除闹钟等独立原因。 |
-| Region 路线 | [explore/region_routes.py](../gui_rewalk/src/core/explore/region_routes.py#L141) 第 141 行，`plan_region_route` | 已有目标 Region/操作路线，精确上下文或明确结果复用；不是对任意新情境的通用保证。 |
+| 显隐集合差：已确认偏差 | [explore/region_routes.py](../gui_rewalk/src/core/explore/region_routes.py#L13) 第 13 行，`refresh_transition_region_effects` | 已改为仅校验显式因果声明；record_region_effects 消费主 Agent 的变化归因，外部/不确定变化不进入动作边。 |
+| Region 路线 | [explore/region_routes.py](../gui_rewalk/src/core/explore/region_routes.py#L171) 第 171 行，`plan_region_route` | 已有目标 Region/操作路线，精确上下文或明确结果复用；不是对任意新情境的通用保证。 |
 | 代表项 | [explore/tasks.py](../gui_rewalk/src/core/explore/tasks.py#L14) 第 14 行，`register_representative_probe` | 已有明确同类成员和代表机制；不要求所有普通功能做两次。 |
-| 探索方向 | [explore/tasks.py](../gui_rewalk/src/core/explore/tasks.py#L285) 第 285 行，`TaskScheduler.choose` | 已有当前任务、清点、祖先来源与距离等调度；仍偏固定任务，经验驱动改向尚未充分接通。 |
-| 完成与缺口 | [explore/tasks.py](../gui_rewalk/src/core/explore/tasks.py#L442) 第 442 行，`TaskScheduler.gaps` | 已有失败及参数缺口；逻辑闭合不证明任意应用全覆盖。 |
-| 取出 Region 经验 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L234) 第 234 行，`semantic_exploration_focus` | 已有焦点及同 Page 的 Region memory 投影；不是完整的相关经验选择与验证机制。 |
-| 近期操作经验 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L379) 第 379 行，`recent_actions` | 已有当前焦点近期结果和真实 owner；不能凭有限回执推断所有历史已覆盖。 |
-| 组装 Luna 上下文 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L644) 第 644 行，`build_agent_context` | 已有截图以外的任务、图、路由和反馈输入；可复用，不必新建记忆系统。 |
-| 动作、观察、恢复协调 | [explore/runtime.py](../gui_rewalk/src/core/explore/runtime.py#L1728) 第 1728 行，`ExplorationRuntime.run` | 现有主循环、pending、预算与纠正；本轮不改固定次数和动作边界。 |
+| 探索方向 | [explore/tasks.py](../gui_rewalk/src/core/explore/tasks.py#L310) 第 310 行，`TaskScheduler.choose` | 新增 select_visible_operation：主 Agent 可明确改选当前可见开放 co，旧 Task 保留；默认调度继续可用，实机效率未验证。 |
+| 完成与缺口 | [explore/tasks.py](../gui_rewalk/src/core/explore/tasks.py#L467) 第 467 行，`TaskScheduler.gaps` | 已有失败及参数缺口；逻辑闭合不证明任意应用全覆盖。 |
+| 取出 Region 经验 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L234) 第 234 行，`semantic_exploration_focus` | 已有 Region memory 投影；同区块近期证据及显式改向已接入，真实经验质量仍待验证。 |
+| 近期操作经验 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L379) 第 379 行，`recent_actions` | 近期窗口还可包含同一 Region 的其他任务结果；不增加历史窗口大小或反思调用。 |
+| 组装 Luna 上下文 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L648) 第 648 行，`build_agent_context` | 已有截图以外的任务、图、路由和反馈输入；可复用，不必新建记忆系统。 |
+| 动作、观察、恢复协调 | [explore/runtime.py](../gui_rewalk/src/core/explore/runtime.py#L1709) 第 1709 行，`ExplorationRuntime.run` | 现有主循环、pending、预算与纠正；本轮不改固定次数和动作边界。 |
 | 证据文件 | [explore/artifacts.py](../gui_rewalk/src/core/explore/artifacts.py#L13) 第 13 行，`ArtifactStore` | 已有截图、Attempt 前后帧、checkpoint 和 completion 落盘。 |
-| 导出采集资料 | [explore/bundle.py](../gui_rewalk/src/core/explore/bundle.py#L393) 第 393 行，`compile_modular_bundle` | 已有 State 图、Region/操作及路线侧文件、能力图输出；不等于已接通 Region 自主采集。 |
-| 从效果归纳能力 | [scenario/capability_induction.py](../gui_rewalk/src/core/scenario/capability_induction.py#L1166) 第 1166 行，`induce_capability_graph` | 当前由 probe/effect 归纳，仍记录两份匹配证据的晋升等级；零动作 Operation 自动成为候选尚未接通。 |
+| 导出采集资料 | [explore/bundle.py](../gui_rewalk/src/core/explore/bundle.py#L393) 第 393 行，`compile_modular_bundle` | 另导出 function_inventory.json；从已登记 Region/操作直接生成含零动作功能的目录，不依赖效果晋升。 |
+| 从效果归纳能力 | [scenario/capability_induction.py](../gui_rewalk/src/core/scenario/capability_induction.py#L1166) 第 1166 行，`induce_capability_graph` | 旧效果归纳保留为证据视图；新 Region 任务生成直接用 region_function_inventory，不经过此晋升门槛。 |
 | 主线指令骨架 | [scenario/capability_task_synthesis.py](../gui_rewalk/src/core/scenario/capability_task_synthesis.py#L387) 第 387 行，`synthesize_single_capability_instructions` | 8d18dd2a 已允许 discovered/executable；主要是单能力骨架，仍要求 recipe 等信息。 |
 | 指令文案与按需上下文 | [scenario/capability_task_synthesis.py](../gui_rewalk/src/core/scenario/capability_task_synthesis.py#L155) 第 155 行，`compose_instruction_drafts` | 模型润色固定骨架；同文件 selected_capability_context 只取已选功能信息，不是完整分支生成采集。 |
-| Region 功能提取原型 | [scenario/region_function_research.py](../gui_rewalk/src/core/scenario/region_function_research.py#L202) 第 202 行，`RegionFunctionExtractor` | 离线原型：从 Region 图像和成员信息提取功能；没有自动接入 modular 主链。 |
-| 条件任务原型 | [scenario/function_collection_research.py](../gui_rewalk/src/core/scenario/function_collection_research.py#L291) 第 291 行，`FunctionInstructionDesigner.select` | 离线原型支持条件描述，但要求调用方提供 branch_taken；未实现采集时看图决定分支的完整流程。 |
-| 到达后自由执行原型 | [scenario/function_collection_research.py](../gui_rewalk/src/core/scenario/function_collection_research.py#L413) 第 413 行，`FunctionCollectionCoordinator` | 离线协调器到达后撤掉 navigation_guidance；仍按目标节点截图判断到达，多功能之间要求已知节点，无完整 GUI 驱动。 |
-| 旧采集控制 | [scenario/visual_collection_executor.py](../gui_rewalk/src/core/scenario/visual_collection_executor.py#L1364) 第 1364 行，`VisualCollectionExecutor._plan_route` | 现役 M13 按 State 最短路径和 recipe 执行，非直接消费探索内核 Region 路由。 |
+| Region 功能提取原型 | [scenario/region_function_research.py](../gui_rewalk/src/core/scenario/region_function_research.py#L227) 第 227 行，`RegionFunctionExtractor` | 离线原型：从 Region 图像和成员信息提取功能；没有自动接入 modular 主链。 |
+| 条件任务原型 | [scenario/function_collection_research.py](../gui_rewalk/src/core/scenario/function_collection_research.py#L291) 第 291 行，`FunctionInstructionDesigner.select` | 旧辅助 API 仍接受调用方 branch_taken；新 design_region_instruction/RegionGuidedCollector 在同文件中独立处理生成与实机条件判断。 |
+| 到达后自由执行原型 | [scenario/function_collection_research.py](../gui_rewalk/src/core/scenario/function_collection_research.py#L413) 第 413 行，`FunctionCollectionCoordinator` | 旧 State 协调器保留；同文件 RegionGuidedCollector 已接 GUI 循环，不要求未知中间 State 命中图节点。 |
+| 旧采集控制 | [scenario/visual_collection_executor.py](../gui_rewalk/src/core/scenario/visual_collection_executor.py#L1364) 第 1364 行，`VisualCollectionExecutor._plan_route` | 此函数仍用于旧 M13；--region-ledger 选择 RegionGuidedCollector，Region 关系是历史指导，Agent 根据当前界面执行。 |
 | 轨迹保存 | [scenario/collection_writer.py](../gui_rewalk/src/core/scenario/collection_writer.py#L390) 第 390 行，`CollectionWriter.write_visual_episode` | 已有实际步骤、截图和结果落盘，可作为后续采集基础。 |
-| 正式采集入口 | [gui_rewalk/run_visual_collection.py](../gui_rewalk/run_visual_collection.py#L776) 第 776 行，`prepare_collection` | discovery 状态已放开；图绑定、recipe、参数样例等旧限制仍在，成功还需本次结果验证。 |
+| 正式采集入口 | [gui_rewalk/run_visual_collection.py](../gui_rewalk/run_visual_collection.py#L778) 第 778 行，`prepare_collection` | 同文件 run_region_collection 是新 --region-ledger 入口；prepare_collection 保留旧能力图路径。validate-only 不启动 VM 或模型。 |
 
-## 9. 尚未对齐的重点，不在本轮顺手实现
+| 主 Agent 变化归因 | [gui_rewalk/src/core/explore/region_routes.py](../gui_rewalk/src/core/explore/region_routes.py#L44) 第 44 行，`record_region_effects` | 将本轮清单序号解析为框架 ref；独立事件和 updated 进 events，只有已归因显隐进入动作边。 |
+| 显式探索改向 | [gui_rewalk/src/core/explore/tasks.py](../gui_rewalk/src/core/explore/tasks.py#L286) 第 286 行，`TaskScheduler.select_visible_operation` | 只选择另一个当前可见开放目标；保留旧待办，非法或重复选择沿用原拒绝预算。 |
+| 零动作功能目录 | [gui_rewalk/src/core/scenario/region_function_research.py](../gui_rewalk/src/core/scenario/region_function_research.py#L202) 第 202 行，`region_function_inventory` | 包含已登记操作和只读 Region 信息，不要求历史 Attempt。 |
+| 新分支任务生成 | [gui_rewalk/src/core/scenario/function_collection_research.py](../gui_rewalk/src/core/scenario/function_collection_research.py#L586) 第 586 行，`design_region_instruction` | 同一调用从发现目录生成 Region 目标、条件与共同后续，不预先选择分支。 |
+| 新 Region 采集 | [gui_rewalk/src/core/scenario/function_collection_research.py](../gui_rewalk/src/core/scenario/function_collection_research.py#L604) 第 604 行，`RegionGuidedCollector` | 根据最新截图完成目标，运行时判断条件；结果、分支和完成截图进入原 writer。 |
+| 新采集 CLI | [gui_rewalk/run_visual_collection.py](../gui_rewalk/run_visual_collection.py#L1277) 第 1277 行，`run_region_collection` | --region-ledger 选择新模式；validate-only 不创建环境或模型，来源 digest 可核对。 |
+| 共用 GUI 动作 | [gui_rewalk/src/core/explore/actions.py](../gui_rewalk/src/core/explore/actions.py#L115) 第 115 行，`execute_action` | 探索和采集共用 fresh 坐标、桌面单次全选替换输入；记录已投递 primitive。 |
 
-1. 动作因果：显隐集合差不能自动归给最近按钮；现有 Reviewer 因果报告与统一建边仍有偏差。
-2. 区块内部变化：搜索替换列表、切换邮件对象如何被复用，需要在现有结果与经验中表达，避免状态膨胀。
-3. 发现到指令：解除发现状态门槛后，零动作功能候选和入口投影仍有衔接缺口。
-4. 采集控制：图应指导到 Region，Agent 允许处理未知中间状态；旧 M13 的固定步骤/已知 State 约束尚未统一。
-5. 条件分支：离线原型的调用方 branch_taken 不能冒充 Agent 在实机上根据 A 选分支。
-6. 经验使用：已有 memory 和近期记录，但“适用范围、例外修正、相关取用、改变方向”的闭环仍需最小真实验证。
+## 9. 2026-09-06 实现状态与剩余验证
 
-本文只标注方向和位置，不批准一次性实现以上全部改造。验证应直接检查当前目标是否实现，
-不堆叠生产级抽象和边缘测试，也不因为旧代码或旧测试存在就默认其规则合理。
+已接通：主 Agent 的 region_effects 将变化分为 action/external/uncertain，清单行在运行期解析为 ref；
+显隐集合差不再自动填入动作边。updated 与独立事件进入已有 events；身份合并保持现有机制。
+Luna 可用 next_operation_ref 改选当前可见的开放待办，旧待办保留；同区块历史结果进入既有近期上下文。
+这些字段已有消费者，不增加逐步反思调用或持久任务类型。
+
+已接通：账本中的零动作操作可进入 function_inventory；生成器通过 --region-ledger 生成 Region 目标、
+条件和共同后续；同一采集 CLI 的 --region-ledger 模式由 Agent 实时选分支，允许未知中间 State。
+图关系提供候选历史指导，不能当成当前情境已经验证的自动执行路线。
+条件截图、目标完成截图、实际 primitive、分支和最后一次结果核对都使用原轨迹 writer 落盘。
+
+新模式目前是单应用；失去目标前景时保留 partial，不包含跨应用业务动作、外部前景自动恢复或 seed/delta setup。
+旧 M13 State/recipe 模式和旧 FunctionCollectionCoordinator/FunctionInstructionDesigner 辅助 API 仍保留，
+其限制不应误写成新 Region 模式的要求。原历史图不回写，也不宣称旧自动生成边全部满足新因果合同。
+
+验证仅为离线：141 项直接相关测试通过，原 CLI 与 writer 脚本通过；另强化原子提交用例后 9 项通过。
+真实 Settings 保存账本可导出 52 个 Region / 330 个操作并通过新 CLI validate-only；没有 API/VM/GUI 动作。
+尚未验收：真实 Luna 归因准确率、经验驱动效率、完整 Gmail 两条分支、跨应用泛化和论文比较实验。
+
+后续相关代码修改必须同步更新本文流程、完整例子、代码位置与证据状态；维护要求已写入 AGENTS.md。
+保持最小可用实现，不因要投 ICLR 就把开发变成生产级防御工程，也不把离线结果说成实机成功。
 
 ## 10. 相关当前模块文档
 
@@ -224,4 +282,4 @@ Luna 根据实际动作、前后图和必要近期上下文判断因果；同一
 - [现役 M13 采集](modules/visual_collection.md)
 - [Region-function 离线原型](modules/region_function_collection_research.md)
 
-本轮核验为只读代码定位和文档检查。没有运行 VM、模型 API 或 GUI 实验；不据此新增任何 live 成功声明。
+本轮完成代码接线和离线验证；没有运行 VM、模型 API 或 GUI 实验，不据此新增 live 成功声明。

@@ -1,5 +1,15 @@
 # 运行与产物
 
+## 2026-09-06 当前增量
+
+pending 的 Region 归因在位置/清单的临时 ledger 中解析，校验通过后再按原机制结算；
+InventoryResult.reported_region_ids 仅是运行期的清单行到框架 ref 映射，不写入持久 Schema。
+同一 Region 更新与外部事件写入 events，不从可见集合差自动生成因果。
+每次 bundle 编译另导出 function_inventory.json（Region、已有操作、参数说明、memory 与位置），
+包括零 Attempt 的已发现操作；它是账本派生视图，不取代原独立能力图和原始证据。
+execute_action 与 Region 采集共享桌面点击/一次全选/纯文本输入执行方式，不复用历史坐标。
+
+
 ## 主循环职责
 
 `runtime.py` 只编排固定顺序：前景检查、选择内部 Task、投影 Semantic Exploration Focus、调用主 Agent、

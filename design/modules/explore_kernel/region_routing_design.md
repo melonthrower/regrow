@@ -42,14 +42,20 @@ source RegionVariant/local Operation
   -> target State
 ```
 
-目标 State 完成清点与 Region identity 合并后，框架用规范 Region 集合计算：
+2026-09-06：前后 Region 集合差不再自动写为动作效果。主 Agent 在原 pending 回复的
+`region_effects` 中列变化，使用 `appeared/disappeared/updated` 和 `action/external/uncertain`。
+已知区块用 region_ref；当前清单新区块用从 0 开始的 report_index，框架在清单登记后解析为稳定 ref。
+报告在原临时 ledger 中校验；失败沿用 pending 纠正，正式图不接收半份结果。
 
-- `revealed = target visible Regions - source visible Regions`，并保留 Reviewer 已确认的显露项；
-- `hidden = source visible Regions - target visible Regions`；
-- 相同 Region 的普通值/选中变化只形成 Variant，不制造 reveal/hide。
+- 只有 action 原因的 appeared/disappeared 写入 Transition 已有的 revealed/hidden 字段。
+- updated、external、uncertain 保留在既有 ledger.events 的 region_effects_reported 事件中；不制造导航边。
+- refresh_transition_region_effects 只检查已有声明与可见集合的一致性，不从集合差补因果。
+- 有显式归因报告时，未归给动作的目标不会再通过 Region Reviewer 的 source_transition 继承该动作。
+  缺少新字段的历史报告仍可走旧 Reviewer 显露判断，原始运行不回写、不宣称旧边都经过新归因。
+- 相同组件的数据/参数更新用 updated 和 memory 表达，不按每个值建立全局 Region。
 
 一次 Operation 可以显露或隐藏多个 Region。关系保存真实 `attempt_ref/source_state/target_state`
-证据；失败、uncertain、外部画面和未完成清点不生成关系。
+证据；失败或不确定 Attempt 不生成可路由关系。新报告只引用已实际登记的局部区块，不必等待整页所有内容清点完才保存观察。
 
 ## 上下文相关按钮
 

@@ -44,6 +44,41 @@ from .explore_fixtures import (
 )
 
 
+def test_region_effects_keep_external_changes_out_of_action_edges():
+    from gui_rewalk.src.core.explore.region_routes import record_region_effects
+    ledger = _contextual_region_route_ledger()
+    edge = ledger.transitions[0]
+    edge.revealed_region_ids = []
+    edge.hidden_region_ids = []
+    target = ledger.state_occurrences(edge.target_state_id)[0].region_id
+    source = ledger.state_occurrences(edge.source_state_id)[0].region_id
+    refresh_transition_region_effects(ledger, edge)
+    assert edge.revealed_region_ids == []
+    record_region_effects(ledger, edge.attempt_id, [
+        {"region_ref": target, "report_index": None, "change": "appeared", "cause": "action"},
+        {"region_ref": source, "report_index": None, "change": "disappeared", "cause": "external"},
+    ], [])
+    refresh_transition_region_effects(ledger, edge)
+    assert edge.revealed_region_ids == [target]
+    assert edge.hidden_region_ids == []
+    assert ledger.events[-1]["payload"]["changes"][1]["cause"] == "external"
+
+
+def test_model_can_change_visible_focus_without_completing_old_work():
+    from dataclasses import replace
+    ledger = _seed_ledger()
+    old = ledger.tasks["t2"]
+    old.status = "active"
+    ledger.current_task_id = old.task_id
+    operation = ledger.operations[old.operation_id]
+    ledger.operations["o-next"] = replace(operation, operation_id="o-next", canonical_operation_id="co-next")
+    ledger.tasks["t-next"] = Task("t-next", "explore_operation", "pending", "s1", "o-next")
+    selected = TaskScheduler.select_visible_operation(ledger, "co-next", "The other visible branch adds new information")
+    assert selected.task_id == "t-next"
+    assert old.status == "pending"
+    assert not ledger.attempts
+
+
 def test_v5_completion_reports_one_canonical_parameter_gap():
     ledger = _parameter_ledger("unknown")
     operation = next(iter(ledger.operations.values()))
@@ -337,6 +372,7 @@ def test_transition_region_effects_record_revealed_and_hidden_regions(tmp_path):
     runtime, _payload = _region_reveal_runtime()
     transition = runtime.ledger.transitions[0]
     transition.revealed_region_ids = ["r2"]
+    transition.hidden_region_ids = ["r1"]  # Explicitly reported action effect.
 
     assert refresh_transition_region_effects(
         runtime.ledger, transition) is True

@@ -140,6 +140,14 @@ def build_region_identity_payload(
         source_candidate, source = _region_review_source(
             ledger,
             state_id, record["source_attempt_ref"] if record is not None else None)
+        if source is not None:
+            effects = next((event["payload"] for event in reversed(ledger.events)
+                            if event["kind"] == "region_effects_reported"
+                            and event["payload"]["attempt_ref"] == source["attempt_ref"]), None)
+            if effects is not None and not any(
+                    item["region_ref"] == region.region_id and item["cause"] == "action"
+                    for item in effects["changes"]):
+                source_candidate, source = None, None
         if source_candidate is not None:
             if source_candidate[0] not in current_region_ids:
                 source_candidates.append(source_candidate)

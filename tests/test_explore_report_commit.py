@@ -51,6 +51,10 @@ def test_pending_report_commits_location_inventory_and_result_together(tmp_path,
         page_report=_result_report(complete=complete) if invalid_part == "page_report" else None,
     )
 
+    for reply in (rejected, corrected):
+        reply["previous_action"]["region_effects"] = [
+            {"region_ref": "", "report_index": 0, "change": "appeared", "cause": "action"}]
+
     class CheckingAgent(_Agent):
         def decide(self, **kwargs):
             if len(self.contexts) == 3:
@@ -79,6 +83,8 @@ def test_pending_report_commits_location_inventory_and_result_together(tmp_path,
     assert runtime.ledger.states["s2"].survey_complete is complete
     assert runtime.ledger.attempts["a1"].outcome == "success"
     assert len(runtime.ledger.transitions) == 1
+    assert runtime.ledger.transitions[0].revealed_region_ids
+    assert sum(e["kind"] == "region_effects_reported" for e in runtime.ledger.events) == 1
     assert sum(e["kind"] == "state_registered" for e in runtime.ledger.events) == 2
     assert sum(e["kind"] == "action_settled" for e in runtime.ledger.events) == 1
     field = agent.contexts[3]["合同纠正卡"]["field_path"]

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from .ledger import ExplorationLedger
 from .models import OPEN_OPERATION_STATES, Operation, Task
+from .region_routes import plan_region_route
 from .tasks import directed_state_distances, task_source_states
 
 
@@ -417,7 +418,300 @@ def recent_actions(
     return result
 
 
+def build_task_view(
+    ledger: ExplorationLedger,
+    task: Optional[Task],
+    *,
+    rediscovering: bool = False,
+) -> Dict[str, Any]:
+    if rediscovering:
+        result: Dict[str, Any] = {
+            "kind": "resume_region_rediscovery",
+            "instruction": (
+                "这是重启后的最新截图，不沿用旧位置。只需在 page_report "
+                "确认目标或路线起点的当前可交互 Region 和操作；若认为是"
+                "已知区块，引用其 region_ref 供审核。Page/State 只作组织，"
+                "不必重新完整清点。其余内容未清点时保持 survey_complete=false，"
+                "提交清单时 action=null，取得当前 binding 后即可继续原任务。"
+                "找不到目标或路线起点时，可先用空 owner 的非滚动恢复动作；"
+                "恢复结果正常结算，之后再根据新截图确认区块。"
+            ),
+        }
+        if task is not None:
+            result["task_ref"] = task.task_id
+            result["resume_task_kind"] = task.kind
+            operation = ledger.operations.get(task.operation_id)
+            if operation is not None:
+                result.update({
+                    "target_region_ref": operation.region_id,
+                    "target_operation_ref": operation_identity_ref(
+                        ledger, operation.operation_id),
+                    "target_action": operation.action,
+                    "target": operation.target,
+                })
+        return result
+    if task is None:
+        if not ledger.current_state_id:
+            return {
+                "kind": "survey_page",
+                "instruction": "首次识别当前 Page/State，并提交完整 page_report",
+            }
+        return {
+            "kind": "completion_check",
+            "instruction": (
+                "任务队列为空只表示已登记账本闭合。结束前再看最新截图："
+                "若仍有未登记的前景区块或操作，补交当前 State 的完整 "
+                "page_report；只有当前可见结构已经完整登记时才 finish=true。"
+            ),
+        }
+    result: Dict[str, Any] = {
+        "task_ref": task.task_id,
+        "kind": task.kind,
+        "source_state_ref": task.state_id,
+        "current_page_ref": ledger.current_page_id,
+        "current_state_ref": ledger.current_state_id,
+        "attempt_count": task.attempt_count,
+    }
+    source_state = ledger.states.get(task.state_id)
+    source_page = (
+        ledger.pages.get(source_state.page_id)
+        if source_state is not None else None
+    )
+    if source_page is not None:
+        result["source_page_ref"] = source_page.page_id
+        result["source_page_name"] = source_page.name
+    if (task.kind == "survey_page"
+            and ledger.current_state_id != task.state_id):
+        result["instruction"] = (
+            "当前已经离开本调查任务的来源状态。不要重复提交当前位置的 "
+            "page_report；先令 page_report=null，但 screen 仍须按最新截图报告"
+            "当前位置的 known Page/State。根据截图和已知页面图用 purpose=route "
+            "返回 source_state_ref，operation_ref 留空；真实到达后再完成清点。"
+        )
+    elif task.kind == "survey_page":
+        result["instruction"] = (
+            "清点最新截图的可交互前景 Region、ElementOperation 和 "
+            "RegionOperation，不执行功能。首帧列全，后续只补新内容或"
+            "变化。普通纵向 Region scroll 用 handling=record；仅有截断、"
+            "滚动条或连续内容证据才滚动。完整静态视图直接 "
+            "survey_complete=true；survey_complete=true 时 action 必须为 "
+            "null。未完整时按固定合同用已登记 Region 滚动或恢复；菜单等"
+            "新前景先登记。"
+        )
+    if task.kind == "explore_operation":
+        source_operation = ledger.operations.get(task.operation_id)
+        source_states = sorted(task_source_states(ledger, task))
+        current_binding = current_operation_binding(
+            ledger, task.operation_id)
+        operation = current_binding or source_operation
+        region = ledger.regions.get(
+            source_operation.region_id) if source_operation else None
+        element = (
+            ledger.elements.get(operation.element_id)
+            if operation else None
+        )
+        result.update({
+            "operation_ref": operation_identity_ref(
+                ledger, task.operation_id),
+            "region_ref": (
+                source_operation.region_id if source_operation else ""),
+            "element_ref": (
+                operation.element_id
+                if operation is not None
+                and (current_binding is not None
+                     or ledger.current_state_id in source_states)
+                else ""),
+            "region": region.name if region else "",
+            "scope": operation.scope if operation else "",
+            "element": element.name if element else "",
+            "action": operation.action if operation else "",
+            "direction": operation.direction if operation else "",
+            "target": operation.target if operation else "",
+            "known_reason": operation.reason if operation else "",
+            "parameter_status": (
+                operation.parameter_status if operation else ""),
+            "parameter_summary": (
+                operation.parameter_summary if operation else ""),
+            "parameter_confirmation_required": bool(
+                operation is not None
+                and operation.parameter_status == "unknown"),
+        })
+        result["source_state_refs"] = source_states
+        result["required_region_ref"] = (
+            source_operation.region_id if source_operation else "")
+        region_route = plan_region_route(
+            ledger,
+            current_state_id=ledger.current_state_id,
+            target_region_id=(
+                source_operation.region_id if source_operation else ""),
+            target_operation_id=(
+                source_operation.operation_id if source_operation else ""),
+        )
+        region_route["steps"] = [_agent_region_route_step(
+            step) for step in region_route.get("steps", [])]
+        result["region_route"] = region_route
+        binding_instruction = ""
+        if current_binding is not None:
+            owner_ref = (
+                current_binding.element_id
+                if current_binding.scope == "element"
+                else current_binding.region_id
+            )
+            binding_instruction = (
+                f"目标操作归属于 Region {current_binding.region_id}；"
+                f"当前 State 已有同一稳定 Operation 的可执行 owner_ref="
+                f"{owner_ref}。只使用这个当前绑定和最新截图定位；"
+                "Page/State 只提供可见上下文，不创建新的操作身份。"
+                "当前目标已确认，不必为执行它重新完整清点当前页面。"
+            )
+        if (current_binding is None
+                and ledger.current_state_id not in source_states):
+            result["required_source_state_ref"] = (
+                task.state_id if task.state_id in source_states
+                else source_states[0] if source_states else task.state_id)
+            region_route = result["region_route"]
+            if (region_route.get("status") == "ready"
+                    and region_route.get("steps")):
+                first = region_route["steps"][0]
+                result["instruction"] = (
+                    "当前目标 Region binding 不在前景；Region 路线第一跳是 "
+                    f"{first['source_region_ref']} 中的稳定 Operation "
+                    f"{first['operation_ref']}（{first['target']}），当前可执行 "
+                    f"owner_ref={first['owner_ref']}。"
+                    "当前路线起点已确认，不必为导航重新完整清点整个页面。"
+                    "只在最新截图确认该 owner 可交互时执行；动作后必须"
+                    "验证 expected_revealed_region_refs，再重新规划，不能"
+                    "沿用旧坐标或用同 Region 的其他上下文按钮替代。"
+                )
+                return result
+            if region_route.get("status") == "ambiguous":
+                result["instruction"] = (
+                    "当前 Region 的同一命令在不同 Variant 有冲突效果，"
+                    "不能猜测路线。请先依据最新截图清点或导航到有直接"
+                    "Transition 证据的 Variant。"
+                )
+                return result
+            result["instruction"] = (
+                "当前 State 不能完成这个操作任务；先根据截图和已知页面图"
+                "导航到准确的来源 State，确认该任务的本地 owner 可见后再执行。"
+                "同一 Region 在其他 State 中已经结束或已经选中的按钮，不能"
+                "替代当前任务。"
+            )
+        elif operation is not None and operation.status == "deferred":
+            result["instruction"] = (
+                binding_instruction +
+                "其他可用任务已完成，现在重新检查这个曾被推后的操作。"
+                "若已可执行就直接执行；若仍缺前置，可先用 purpose=route "
+                "完成必要的局部准备，再执行原操作。若复查后确认没有可行"
+                "路线或前置，使用 current_task_result=failed 记录原因并释放"
+                "任务，不能再次 deferred。"
+            )
+        elif (operation is not None
+                and operation.parameter_status == "unknown"):
+            result["instruction"] = (
+                binding_instruction +
+                "当前 Operation 的参数形式或代表值尚未确认。本轮只执行这一个已登记"
+                " owner 来打开选择器或参数表面；下一轮根据 before/after 在 "
+                "previous_action.parameter_info 填 none 或 observed 及简短自然语言"
+                "说明。普通同质参数只记录值域和一个代表，不逐项执行。"
+            )
+        else:
+            result["instruction"] = (
+                binding_instruction +
+                "该操作已经由框架派发，本轮就是页面清单后的执行轮，"
+                "不要再等待下一轮派发。先在最新截图中确认精确目标可见且能直接"
+                "接收交互。若打开的菜单或模态弹层仍在前景，不执行其后的背景控件，"
+                "即使控件未被几何遮挡；先用 route/recover 关闭临时层。否则满足时"
+                "用 purpose=execute，不可见时先准备，不能沿用旧 State 的坐标。"
+            )
+    return result
+
+
+def _agent_region_route_step(
+    step: Mapping[str, Any],
+) -> Dict[str, Any]:
+    """Hide local binding identity from the Region-led Agent view."""
+    projected = dict(step)
+    projected["operation_ref"] = str(
+        projected.pop("canonical_operation_ref", "")
+        or projected.get("operation_ref") or "")
+    projected.pop("source_variant_ref", None)
+    return projected
+
+
+def build_agent_context(
+    ledger: ExplorationLedger,
+    task: Optional[Task],
+    system_scope: str,
+    *,
+    app_name: str,
+    platform: str,
+    pending_attempt_id: str,
+    correction: str,
+    rejection_count: int,
+    rejection_limit: int,
+    pending_report_correction: Optional[Mapping[str, Any]] = None,
+    rediscovering: bool = False,
+) -> Dict[str, Any]:
+    graph = known_graph(ledger)
+    needs_route = bool(
+        task is not None
+        and not (task.kind == "explore_operation"
+                 and current_operation_binding(
+                     ledger, task.operation_id) is not None)
+        and ledger.current_state_id not in task_source_states(
+            ledger, task)
+    )
+    if not needs_route:
+        graph["connections"] = []
+    status_bar = render_status_bar(
+        ledger,
+        task,
+        system_scope=system_scope,
+        pending_attempt_id=pending_attempt_id,
+        correction=correction,
+        rejection_count=rejection_count,
+        rejection_limit=rejection_limit,
+    )
+    if pending_attempt_id:
+        status_bar += (
+            "\n- 页面清点证据：page_report 只根据图2；图1只用于"
+            "结算，动作前页面的详细控件清单已省略。"
+        )
+    context = {
+        "图片": (
+            ["图1：待结算动作前完整截图", "图2：当前最新完整截图"]
+            if pending_attempt_id else ["图1：当前最新完整截图"]
+        ),
+        "目标应用": app_name,
+        "平台": platform,
+        "状态栏": status_bar,
+        "探索焦点": semantic_exploration_focus(ledger, task),
+        "当前任务精确卡": build_task_view(ledger, task, rediscovering=rediscovering),
+        "当前页面已登记内容": (
+            {} if pending_attempt_id else current_page_record(
+                ledger)),
+        "已知页面图": graph,
+        "当前焦点动作回执": recent_actions(
+            ledger, task_id=task.task_id if task else ""),
+    }
+    correction_card = dict(
+        pending_report_correction or {})
+    if (correction_card
+            and correction_card.get("pending_attempt_ref")
+            == pending_attempt_id):
+        context["合同纠正卡"] = correction_card
+    if pending_attempt_id:
+        context["待结算动作详情"] = pending_action_record(
+            ledger, pending_attempt_id)
+        attempt = ledger.attempts.get(pending_attempt_id)
+        if attempt is not None and attempt.agent_reason:
+            context["动作前说明（含预测，不是已验证事实）"] = attempt.agent_reason
+    return context
+
+
 __all__ = [
+    "build_agent_context", "build_task_view",
     "current_operation_binding", "current_page_record", "known_graph",
     "operation_identity_ref", "pending_action_record", "recent_actions",
     "render_status_bar", "semantic_exploration_focus",

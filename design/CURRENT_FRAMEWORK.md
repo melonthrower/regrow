@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-最后更新：2026-09-03
+最后更新：2026-09-05
 
 本文只保存跨模块的当前真值和文档入口，不保存逐次实验历史。修改代码时先读本文，
 然后只读“模块文档地图”中与改动相关的文档。历史证据位于 `design/changelog/`；除非
@@ -53,7 +53,11 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 
 `--modular-explore` 是 2026-08-21 起在独立分支实现的新探索内核入口。代码位于
 `gui_rewalk/src/core/explore/`，不导入旧 guided 或 autonomous 主循环。它把问题拆为位置、页面清点、
-区块身份、操作任务、动作连接、Agent 上下文和运行产物七个模块；同一主 Agent 先清点新页面状态，
+区块身份、操作任务、动作连接、Agent 上下文和运行产物七个模块。`region_review.py` 负责身份审核的候选、
+截图、模型调用与结果校验，`regions.py` 负责已批准身份的合并；`status.py` 统一构造任务卡和 Agent 上下文，
+`tasks.py` 负责代表项登记与任务调度。`runtime.py` 持有当前运行状态并协调这些模块，不向它们传递整个 runtime。
+对应测试按 `tests/test_explore_*.py` 拆分，具体入口见内核模块索引。本次只整理职责，模型合同、账本与遍历行为不变。
+同一主 Agent 先清点新页面状态，
 再执行框架从 `Page State -> canonical Region -> Region-owned CanonicalOperation -> current Element/Region binding`
 账本派发的操作。Page/State 只组织可见 Region 和当前 binding，不拥有或重新分配稳定操作身份。模型传输默认仍为 `--explore-backend qwen_api`；显式选择 `codex_cli` 时复用现有
 Codex CLI 结构化多模态调用器，可用 `--explore-model gpt-5.6-luna` 运行同一 Prompt、Schema 和运行时，

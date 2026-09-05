@@ -41,6 +41,10 @@ screen identity 和 target 文本都不能替代 owner/action binding。
 
 ## 两个代表共同完成一次探索
 
+提案入口为 `tasks.apply_representative_probe()`，成员校验与登记由 `tasks.register_representative_probe()` 完成。
+两者接收当前 ledger、Task 和既有报告，不持有 runtime，也不判断控件的 GUI 含义；
+runtime 仍在原动作轮调用入口。此职责搬迁不改变代表项优先级、预算或结算条件。
+
 普通同质项仍只选一个代表。只有一个代表无法回答明确的交互关系时，Luna才在动作前列出当前 Region的
 全部同类 Element owner，并从中声明两个代表和一个简短问题。成员可以在首次清点时拥有不同的临时
 CanonicalOperation；框架只验证同 Region、同 owner类型、同动作、尚未执行，再把原先 recorded 的第二个

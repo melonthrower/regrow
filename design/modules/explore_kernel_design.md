@@ -1,6 +1,6 @@
 # 模块化探索内核索引
 
-最后更新：2026-09-03
+最后更新：2026-09-05
 
 状态：2026-08-29 已在 owner-centered 合同上增加 Operation 参数确认：Luna 只选当前
 Element/Region owner、回填 completed owner action、Region memory 与本轮参数信息；框架绑定本地
@@ -45,13 +45,37 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 |---|---|---|
 | 当前是否仍在目标应用、属于哪个页面状态 | `scope.py`、`location.py` | [位置与页面状态](explore_kernel/location.md) |
 | 当前页面是否完整登记了区块和操作 | `inventory.py` | [页面清点](explore_kernel/page_inventory.md) |
-| 不同页面中的区块是否为同一稳定组件 | `regions.py`、`agent.py` 的批量判断 | [区块身份](explore_kernel/region_identity.md) |
-| 下一项做什么、延期和完成如何保存 | `tasks.py` | [操作任务](explore_kernel/operation_tasks.md) |
+| 不同页面中的区块是否为同一稳定组件 | `region_review.py` 组织审核、`agent.py` 调用模型、`regions.py` 合并身份 | [区块身份](explore_kernel/region_identity.md) |
+| 代表项如何登记、下一项做什么、延期和完成如何保存 | `tasks.py` | [操作任务](explore_kernel/operation_tasks.md) |
 | 一个动作是否执行、产生什么真实连接 | `actions.py`、`runtime.py` | [动作与连接](explore_kernel/action_transition.md) |
 | pending报告不合法时如何精确纠正且避免模型死锁 | `settlement.py`、`runtime.py` | [Pending报告纠正](explore_kernel/pending_report_correction_design.md) |
 | Region如何出现/消失、Page如何分组、未知State如何按Region起步 | `region_routes.py`、`runtime.py` | [Region可见性关系与路由](explore_kernel/region_routing_design.md) |
 | Agent 每轮看到什么、提示词是否重复 | `status.py`、`prompts.py`、`contracts.py` | [提示词与状态栏](explore_kernel/agent_context.md) |
 | 主循环、证据文件、完成结果和正式编译 | `runtime.py`、`artifacts.py`、`bundle.py` | [运行与产物](explore_kernel/runtime_and_artifacts.md) |
+
+从 `runtime.run()` 看处理顺序，再按上表进入对应模块。运行期位置、pending、预算和纠正状态仍由 runtime
+持有；模块只接收实际使用的 ledger、Agent、证据读取器或标量，不新增共享上下文对象、基类或第二份账本。
+身份审核返回处理后的 ledger，由 runtime 接受；上下文投影返回字典，代表项登记使用现有 Operation/Task。
+
+### 测试入口
+
+原 `tests/test_explore_kernel.py` 的测试函数与参数化用例已按职责搬迁，没有增加或删除用例。
+公共图片、账本和 fake Agent/environment 夹具统一在 `tests/explore_fixtures.py`。
+
+| 范围 | 测试文件（均位于 `tests/`） |
+|---|---|
+| 模型、Prompt、解析和传输 | `test_explore_agent.py`、`test_explore_api_backend.py` |
+| 图结构和清点 | `test_explore_ledger.py`、`test_explore_inventory.py` |
+| 身份候选与确定性合并 | `test_explore_regions.py` |
+| 截图审核调用与审核结果校验 | `test_explore_region_review.py` |
+| 调度与 Region 路线 | `test_explore_tasks_routes.py` |
+| 任务卡和模型上下文 | `test_explore_status.py` |
+| 动作、结算与代表项 | `test_explore_actions.py`、`test_operation_centered_settlement.py` |
+| 主循环、恢复与范围 | `test_explore_runtime.py`、`test_explore_resume.py`、`test_explore_scope.py` |
+| 产物和环境 checkpoint | `test_explore_artifacts.py`、`test_run_checkpoint.py` |
+
+旧实验日志和实施计划中的 `test_explore_kernel.py::test_name` 是历史定位；当前可按同一函数名在上述文件查找。
+模块整理不改变输入替换、pending 原子提交、同 State 候选或等待等行为；独立工作区的实验补丁仍需逐项审批。
 
 跨页面清点、Region/Operation identity、Task 物化与 Scheduler 的下一版已批准设计见
 [Foreground Region、任务复用与覆盖优先调度设计](explore_kernel/foreground_task_reuse_design.md)。
@@ -71,7 +95,7 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 最新截图
   -> 系统前景归属
   -> 主 Agent 报告 Page/State
-  -> 待结算落地用来源/邻居/全局 PageCard 做纯文字 Page 关系复核
+  -> runtime 校验主 Agent 的位置报告、已知引用和 State 归属
   -> 新 State 先完成整页清点
   -> 为 occurrence 建立 Region Variant、Element 和本地 Element/Region Operation
   -> 批量复用共享 Region；当前侧列可见操作，候选侧列完整 Region canonical Operation 目录，并把已确认的“来源 Operation 显露当前 Region”写回真实 Transition；合法重构片段先合成同 State Variant

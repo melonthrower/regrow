@@ -5,8 +5,124 @@ from __future__ import annotations
 from collections import deque
 from typing import Dict, List, Optional, Set, Tuple
 
+from .contracts import AgentTurn, RepresentativeProbe
 from .ledger import ExplorationLedger
 from .models import Task
+from .settlement import resolve_action_operation
+
+
+def register_representative_probe(
+    ledger: ExplorationLedger,
+    task: Optional[Task],
+    proposal: RepresentativeProbe,
+) -> None:
+    identity = ledger.canonical_operations.get(
+        proposal.operation_ref)
+    if identity is None:
+        raise ValueError(
+            f"representative_probe.operation_ref "
+            f"{proposal.operation_ref} 不存在。")
+    if identity.scope != "element":
+        raise ValueError(
+            "representative_probe 只能引用 ElementOperation。")
+    focus_operation = ledger.operations.get(
+        task.operation_id if task is not None else "")
+    if (task is None
+            or task.kind != "explore_operation"
+            or focus_operation is None
+            or focus_operation.canonical_operation_id
+            != identity.canonical_operation_id):
+        raise ValueError(
+            "representative_probe 必须属于当前探索焦点的稳定 Operation。")
+    member_operation_ids: list[str] = []
+    for owner_ref in proposal.member_owner_refs:
+        operation_id = resolve_action_operation(
+            ledger,
+            state_id=ledger.current_state_id,
+            owner_ref=owner_ref,
+            action=identity.action,
+        )
+        operation = ledger.operations[operation_id]
+        if (operation.region_id != identity.region_id
+                or operation.scope != identity.scope
+                or operation.action != identity.action
+                or operation.direction != identity.direction):
+            raise ValueError(
+                f"同类成员 {owner_ref} 与 {proposal.operation_ref} 的 "
+                "Region/owner/action/direction 不一致。")
+        if (operation.status not in {"pending", "active", "recorded"}
+                or operation.attempt_count):
+            raise ValueError(
+                f"同类成员 {owner_ref} 已执行、失败、延期或结束，"
+                "不能在事后加入代表探索。")
+        member_operation_ids.append(operation_id)
+    operation_ids = [
+        member_operation_ids[proposal.member_owner_refs.index(owner_ref)]
+        for owner_ref in proposal.representative_owner_refs
+    ]
+    for operation_id in operation_ids:
+        operation = ledger.operations[operation_id]
+        if operation.status not in {"pending", "active", "recorded"}:
+            raise ValueError(
+                "代表探索必须在任一代表动作执行前提出。")
+    if identity.representative_operation_ids:
+        if (identity.representative_member_operation_ids
+                == member_operation_ids
+                and identity.representative_operation_ids == operation_ids
+                and identity.representative_goal == proposal.goal):
+            return
+        raise ValueError("当前稳定 Operation 已有另一项代表探索。")
+    identity.representative_goal = proposal.goal
+    identity.representative_member_operation_ids = member_operation_ids
+    identity.representative_operation_ids = operation_ids
+    identity.representative_result = ""
+    for operation_id in operation_ids:
+        operation = ledger.operations[operation_id]
+        if operation.status == "recorded":
+            operation.status = "pending"
+        operation_task = ledger.operation_task(operation_id)
+        if operation_task is None:
+            task_id = ledger.mint("task")
+            ledger.tasks[task_id] = Task(
+                task_id=task_id,
+                kind="explore_operation",
+                status="pending",
+                state_id=ledger.current_state_id,
+                operation_id=operation_id,
+                reason=proposal.goal,
+                created_seq=len(ledger.tasks) + 1,
+            )
+        elif operation_task.status == "done" and operation.status == "pending":
+            operation_task.status = "pending"
+            operation_task.reason = proposal.goal
+    ledger.event(
+        "representative_probe_registered",
+        canonical_operation_id=identity.canonical_operation_id,
+        goal=proposal.goal,
+        member_operation_ids=member_operation_ids,
+        representative_operation_ids=operation_ids,
+    )
+
+
+def apply_representative_probe(
+    ledger: ExplorationLedger,
+    task: Optional[Task],
+    turn: AgentTurn,
+) -> None:
+    proposal = turn.representative_probe
+    if proposal is None:
+        return
+    if turn.previous_action is not None or turn.page_report is not None:
+        raise ValueError(
+            "representative_probe 必须在无待结算动作、无 page_report 的"
+            "独立动作轮提出。")
+    if turn.action is None:
+        raise ValueError(
+            "representative_probe 必须同时执行第一个代表动作。")
+    if turn.action.owner_ref not in proposal.representative_owner_refs:
+        raise ValueError(
+            "本轮 action.owner_ref 必须是已声明的两个代表控件之一。")
+    register_representative_probe(ledger, task, proposal)
 
 
 def _operation_task_groups(
@@ -407,6 +523,7 @@ class TaskScheduler:
 
 
 __all__ = [
+    "apply_representative_probe", "register_representative_probe",
     "TaskScheduler", "ancestor_state_distances", "directed_state_distances",
     "logical_task_count", "task_source_states",
 ]

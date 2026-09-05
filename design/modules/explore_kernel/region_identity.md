@@ -6,6 +6,12 @@
 
 ## 当前方法
 
+实现分为两处：`region_review.py` 从 ledger 和保存截图准备候选，调用现有 Agent 的身份审核接口，
+校验结果并返回处理后的 ledger；`regions.py` 负责引用与已批准身份的确定性合并。
+`runtime.py` 只决定何时调用和接受返回账本，不把整个运行对象传入审核模块。
+审核条件、候选排序、错误文字、两次纠正和批量调用方式均保持原合同。
+对应测试是 `tests/test_explore_region_review.py` 与 `tests/test_explore_regions.py`。
+
 主 Agent仍逐帧登记：引用旧 Region 补元素，或提出新区块。普通调查期间先累计本 State 尚未复核的新区块，
 在 survey_complete=true 时统一送入现有 Region Reviewer，不只取完成当轮的 new_region_ids。
 已完成 State 后续又出现新区块时，同样在该轮处理；只补旧 Region 的元素不重审 Region 身份。

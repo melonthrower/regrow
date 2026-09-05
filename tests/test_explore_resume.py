@@ -1,0 +1,458 @@
+"""Existing modular exploration contracts: resume."""
+
+
+import pytest
+
+from gui_rewalk.src.core.explore.status import build_task_view
+from gui_rewalk import run_visual_traversal
+from gui_rewalk.src.core.explore.models import ActionAttempt, Operation, Task
+from gui_rewalk.src.core.explore.resume import prepare_resume_region_rediscovery
+from gui_rewalk.src.core.explore.runtime import (
+    ExplorationRuntime,
+    run as run_exploration,
+)
+from gui_rewalk.src.core.explore.scope import ScopeGuard
+from gui_rewalk.src.core.explore.tasks import TaskScheduler
+
+from .explore_fixtures import (
+    _Agent,
+    _Env,
+    _contextual_region_route_ledger,
+    _known_screen,
+    _png,
+    _report,
+    _seed_ledger,
+    _turn,
+)
+
+
+def test_prepare_resume_preserves_pending_attempt_as_failed_gap():
+    ledger = _seed_ledger()
+    task = TaskScheduler().choose(ledger)
+    operation = ledger.operations[task.operation_id]
+    operation.status = "active"
+    task.attempt_count = 1
+    ledger.attempts["a1"] = ActionAttempt(
+        "a1", task.task_id, "s1", "execute",
+        {"kind": "click", "purpose": "execute", "operation_ref": "o1"},
+        "action_attempts/a1/before.png",
+    )
+    another = Task(
+        "t-extra", "explore_operation", "active", "s1", "o-extra",
+        created_seq=99)
+    ledger.tasks[another.task_id] = another
+    ledger.operations["o-extra"] = Operation(
+        "o-extra", "r1", "click", "Extra", "active",
+        source_occurrence_ids=["ro1"])
+
+    prepare_resume_region_rediscovery(ledger)
+
+    assert ledger.attempts["a1"].outcome == "uncertain"
+    assert task.status == "failed"
+    assert operation.status == "failed"
+    assert another.status == "pending"
+    assert ledger.operations["o-extra"].status == "pending"
+    assert ledger.current_task_id == ""
+    assert (ledger.current_page_id, ledger.current_state_id) == ("", "")
+    assert any(
+        item["kind"] == "resume_pending_attempt_abandoned"
+        and item["payload"]["attempt_id"] == "a1"
+        for item in ledger.events)
+
+
+def test_prepare_resume_reopens_interrupted_auxiliary_task():
+    ledger = _seed_ledger()
+    task = TaskScheduler().choose(ledger)
+    operation = ledger.operations[task.operation_id]
+    operation.status = "active"
+    task.attempt_count = 1
+    ledger.attempts["a1"] = ActionAttempt(
+        "a1", task.task_id, "s1", "recover",
+        {"kind": "click", "purpose": "recover", "operation_ref": ""},
+        "action_attempts/a1/before.png",
+    )
+
+    prepare_resume_region_rediscovery(ledger)
+
+    assert ledger.attempts["a1"].outcome == "uncertain"
+    assert task.status == "pending"
+    assert operation.status == "pending"
+    assert ledger.current_task_id == ""
+
+
+def test_prepare_resume_leaves_position_unbound_for_region_discovery():
+    ledger = _seed_ledger()
+    task = TaskScheduler().choose(ledger)
+
+    prepare_resume_region_rediscovery(ledger)
+
+    assert (ledger.current_page_id, ledger.current_state_id) == ("", "")
+    assert ledger.current_task_id == ""
+    assert task.status == "pending"
+    assert any(
+        item["kind"] == "resume_region_rediscovery_required"
+        for item in ledger.events)
+
+
+def test_runtime_resume_always_requires_fresh_region_discovery(tmp_path):
+    ledger = _seed_ledger()
+    task = ledger.operation_task("o1")
+    task.status = "done"
+    ledger.operations["o1"].status = "recorded"
+    ledger.current_task_id = ""
+    ledger.attempts["a1"] = ActionAttempt(
+        "a1", task.task_id, "s1", "execute",
+        {"kind": "click", "purpose": "execute", "operation_ref": "o1"},
+        "action_attempts/a1/before.png", after_ref="action_attempts/a1/after.png",
+        outcome="success", visible_result="Already explored", target_state_id="s1")
+    ledger.save(tmp_path / "exploration_ledger.json")
+    (tmp_path / "screenshots").mkdir(exist_ok=True)
+    live = _png("white")
+    (tmp_path / "screenshots" / "first.png").write_bytes(live)
+    (tmp_path / "modular_completion.json").write_text(
+        '{"status":"partial"}', encoding="utf-8")
+    rediscovered_screen = {
+        **_known_screen(),
+        "identity": "new_state",
+        "state_ref": "",
+        "state_name": "恢复后的当前状态",
+        "state_summary": "从最新截图重新清点 Region",
+    }
+    agent = _Agent([
+        (_turn(screen=_known_screen(), finish=True), False),
+        (_turn(
+            screen=rediscovered_screen,
+            page_report=_report(include_start=False),
+        ), False),
+        (_turn(screen={
+            **rediscovered_screen,
+            "identity": "known",
+            "state_ref": "s2",
+        }, finish=True), False),
+    ])
+    runtime = ExplorationRuntime(
+        env=_Env(live, live), app_name="clocks", platform="desktop",
+        output_root=str(tmp_path), agent=agent, max_actions=10)
+
+    restored = runtime.restore(str(tmp_path / "exploration_ledger.json"))
+    assert not (tmp_path / "modular_completion.json").exists()
+    assert (tmp_path / "modular_completion.pre_resume_001.json").read_text(
+        encoding="utf-8") == '{"status":"partial"}'
+    result = runtime.run({"screenshot": live})
+
+    assert restored is True
+    assert runtime.actions_used == 1
+    assert runtime.ledger.current_state_id == "s2"
+    assert result.status == "complete"
+    assert agent.contexts[0]["当前任务精确卡"]["kind"] == (
+        "resume_region_rediscovery")
+    assert "不要求完整清点" in (
+        agent.contexts[1]["状态栏"])
+    assert any(
+        item["kind"] == "resume_started" for item in runtime.ledger.events)
+
+
+def test_runtime_changed_resume_frame_loads_ledger_for_region_rediscovery(
+        tmp_path):
+    ledger = _seed_ledger()
+    path = tmp_path / "exploration_ledger.json"
+    ledger.save(path)
+    (tmp_path / "screenshots").mkdir(exist_ok=True)
+    (tmp_path / "screenshots" / "first.png").write_bytes(b"known")
+    agent = object()
+    runtime = ExplorationRuntime(
+        env=_Env(b"live", b"live"), app_name="clocks", platform="desktop",
+        output_root=str(tmp_path), agent=agent, max_actions=10)
+
+    restored = runtime.restore(str(path))
+
+    assert restored is True
+    assert runtime.resume_error == ""
+    assert runtime.ledger.current_page_id == ""
+    assert runtime.ledger.current_state_id == ""
+    task = TaskScheduler().choose(runtime.ledger)
+    card = build_task_view(
+        runtime.ledger,
+        task,
+        rediscovering=getattr(runtime, "resume_region_rediscovery_required", False),
+    )
+    assert card["kind"] == "resume_region_rediscovery"
+    assert card["target_region_ref"] == "r1"
+    assert card["target_operation_ref"] == "co1"
+    assert any(
+        item["kind"] == "resume_region_rediscovery_required"
+        for item in runtime.ledger.events)
+
+
+def test_runtime_resume_does_not_require_saved_state_screenshots(tmp_path):
+    ledger = _seed_ledger()
+    path = tmp_path / "exploration_ledger.json"
+    ledger.save(path)
+    runtime = ExplorationRuntime(
+        env=_Env(b"live", b"live"), app_name="clocks", platform="desktop",
+        output_root=str(tmp_path), agent=object(), max_actions=10)
+
+    restored = runtime.restore(str(path))
+
+    assert restored is True
+    assert runtime.ledger.current_page_id == ""
+    assert runtime.ledger.current_state_id == ""
+    assert runtime.resume_region_rediscovery_required is True
+
+
+def test_top_level_resume_recovers_target_scope_before_location(
+    tmp_path, monkeypatch,
+):
+    ledger = _seed_ledger()
+    task = ledger.operation_task("o1")
+    task.status = "done"
+    ledger.operations["o1"].status = "recorded"
+    ledger.current_task_id = ""
+    ledger.save(tmp_path / "exploration_ledger.json")
+    (tmp_path / "screenshots").mkdir(exist_ok=True)
+    target = _png("white")
+    (tmp_path / "screenshots" / "first.png").write_bytes(target)
+    external = _png("black")
+    rediscovered_screen = {
+        **_known_screen(), "identity": "new_state", "state_ref": "",
+        "state_name": "恢复状态", "state_summary": "最新 Region 清点",
+    }
+    agent = _Agent([
+        (_turn(
+            screen=rediscovered_screen,
+            page_report=_report(include_start=False),
+        ), False),
+        (_turn(screen={
+            **rediscovered_screen, "identity": "known", "state_ref": "s2",
+        }, finish=True), False),
+    ])
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime._build_explorer_agent",
+        lambda **_kwargs: agent)
+    checks = iter(["external", "target", "target", "target"])
+    recoveries = []
+    monkeypatch.setattr(ScopeGuard, "check", lambda _self: next(checks))
+    monkeypatch.setattr(
+        ScopeGuard, "recover",
+        lambda _self: recoveries.append(True) or {"screenshot": target})
+
+    result = run_exploration(
+        env=_Env(external, external), app_name="clocks", output_root=str(tmp_path),
+        initial_obs={"screenshot": external}, model="fixture", transport_agent=None,
+        max_actions=10, backend="codex_cli",
+        resume_path=str(tmp_path / "exploration_ledger.json"),
+    )
+
+    assert result.status == "complete"
+    assert recoveries == [True]
+    assert agent.contexts[0]["当前任务精确卡"]["kind"] == (
+        "resume_region_rediscovery")
+    assert agent.contexts[1]["当前页面已登记内容"]["state_ref"] == "s2"
+
+
+def test_top_level_resume_scope_failure_does_not_read_or_mutate_ledger(
+    tmp_path, monkeypatch,
+):
+    ledger = _seed_ledger()
+    path = tmp_path / "exploration_ledger.json"
+    ledger.save(path)
+    (tmp_path / "screenshots").mkdir(exist_ok=True)
+    (tmp_path / "screenshots" / "first.png").write_bytes(_png("white"))
+    before = path.read_bytes()
+    agent = object()
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.runtime._build_explorer_agent",
+        lambda **_kwargs: agent)
+    monkeypatch.setattr(ScopeGuard, "check", lambda _self: "external")
+    monkeypatch.setattr(
+        ScopeGuard, "recover", lambda _self: {"screenshot": _png("black")})
+
+    result = run_exploration(
+        env=_Env(_png("black"), _png("black")), app_name="clocks",
+        output_root=str(tmp_path), initial_obs={"screenshot": _png("black")},
+        model="fixture", transport_agent=None, max_actions=10,
+        backend="codex_cli", resume_path=str(path),
+    )
+
+    assert result.status == "partial"
+    assert result.stop_reason == "resume_scope_unresolved"
+    assert path.read_bytes() == before
+
+
+def test_modular_cli_accepts_exploration_ledger_resume(tmp_path, monkeypatch):
+    ledger_path = tmp_path / "exploration_ledger.json"
+    ledger_path.write_text("{}", encoding="utf-8")
+    captured = {}
+    monkeypatch.setattr(
+        run_visual_traversal, "run_full",
+        lambda args: captured.update(vars(args)) or 0)
+    monkeypatch.setattr("sys.argv", [
+        "run_visual_traversal.py", "--modular-explore",
+        "--explore-backend", "codex_cli", "--explore-model", "gpt-5.6-luna",
+        "--resume", str(ledger_path),
+    ])
+
+    assert run_visual_traversal.main() == 0
+    assert captured["resume"] == str(ledger_path)
+
+
+def test_modular_cli_rejects_legacy_graph_resume_path(tmp_path, monkeypatch):
+    graph_path = tmp_path / "graph.json"
+    graph_path.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        run_visual_traversal, "run_full",
+        lambda _args: pytest.fail("invalid modular resume reached run_full"))
+    monkeypatch.setattr("sys.argv", [
+        "run_visual_traversal.py", "--modular-explore",
+        "--explore-backend", "codex_cli", "--explore-model", "gpt-5.6-luna",
+        "--resume", str(graph_path),
+    ])
+
+    assert run_visual_traversal.main() == 2
+
+
+def test_resume_partial_region_can_execute_before_full_inventory(tmp_path):
+    ledger = _seed_ledger()
+    ledger.save(tmp_path / "exploration_ledger.json")
+    (tmp_path / "screenshots").mkdir()
+    (tmp_path / "screenshots" / "first.png").write_bytes(_png("white"))
+    partial = _report()
+    partial["survey_complete"] = False
+    partial["coverage_note"] = "找到目标区块，其余区域尚未清点"
+    partial["regions"][0]["region_ref"] = "r1"
+    new_screen = {
+        **_known_screen(), "identity": "new_state", "state_ref": "",
+        "state_name": "恢复后的新窗口组合",
+    }
+    known = {**new_screen, "identity": "known", "state_ref": "s2"}
+
+    class ReuseAgent(_Agent):
+        def correspond_regions(self, **kwargs):
+            current = kwargs["payload"]["current_regions"][0]
+            return {"decisions": [{
+                "current_region_ref": current["current_region_ref"],
+                "decision": "reuse",
+                "component_relation": "same_complete_component",
+                "causal_relation": "none", "known_region_ref": "r1",
+                "shared_operations": [{
+                    "current_operation_ref": current["operations"][0]["operation_ref"],
+                    "known_operation_ref": "o1", "reuse_level": "identity",
+                }], "reason": "完整截图确认同一目标区块",
+            }]}
+
+        def review_operation_identities(self, **kwargs):
+            return {"decisions": [{
+                "current_operation_ref": item["current_operation_ref"],
+                "known_operation_ref": item["known_operation_ref"],
+                "decision": "same", "reuse_level": "identity",
+                "reason": "当前操作的作用对象和效果相同",
+            } for item in kwargs["payload"]["candidate_pairs"]]}
+
+    agent = ReuseAgent([
+        (_turn(screen=new_screen, page_report=partial), False),
+        (_turn(screen=known, action={
+            "kind": "click", "owner_ref": "el2",
+            "point_1000": [500, 700],
+        }), False),
+        (_turn(screen=known, previous={
+            "attempt_ref": "a1", "outcome": "success",
+            "task_result": "completed", "visible_result": "目标操作生效",
+            "corrected_target": "", "reason": "前后截图证明操作完成",
+        }), True),
+    ])
+    runtime = ExplorationRuntime(
+        env=_Env(_png("white"), _png("gray")), app_name="clocks",
+        platform="desktop", output_root=str(tmp_path), agent=agent,
+        max_actions=1)
+    runtime.max_turns = 3
+    assert runtime.restore(str(tmp_path / "exploration_ledger.json"))
+
+    result = runtime.run(runtime.env._get_obs())
+
+    assert len(runtime.env.actions) == 1
+    assert runtime.ledger.attempts["a1"].outcome == "success"
+    assert runtime.ledger.operations["o2"].canonical_operation_id == "co1"
+    assert runtime.ledger.states["s2"].survey_complete is False
+    assert runtime.ledger.survey_task("s2").status in {"pending", "active"}
+    assert runtime.resume_region_rediscovery_required is False
+    assert agent.contexts[1]["当前任务精确卡"]["kind"] == "explore_operation"
+    assert result.status == "partial"
+
+
+def test_resume_can_recover_before_finding_a_route_region(tmp_path):
+    ledger = _seed_ledger()
+    ledger.save(tmp_path / "exploration_ledger.json")
+    agent = _Agent([
+        (_turn(screen=_known_screen(), action={
+            "kind": "back", "owner_ref": "", "target": "关闭遮挡",
+        }), False),
+        (_turn(screen=_known_screen(), previous={
+            "attempt_ref": "a1", "outcome": "success",
+            "task_result": "retry", "visible_result": "遮挡已关闭",
+            "corrected_target": "", "reason": "可以继续识别目标区块",
+        }), True),
+    ])
+    runtime = ExplorationRuntime(
+        env=_Env(_png("white"), _png("gray")), app_name="clocks",
+        platform="desktop", output_root=str(tmp_path), agent=agent,
+        max_actions=1)
+    runtime.max_turns = 2
+    assert runtime.restore(str(tmp_path / "exploration_ledger.json"))
+
+    runtime.run(runtime.env._get_obs())
+
+    assert len(runtime.env.actions) == 1
+    assert runtime.ledger.attempts["a1"].outcome == "success"
+    assert runtime.pending_attempt_id == ""
+    assert runtime.resume_region_rediscovery_required is True
+
+
+def test_resume_can_route_from_partial_inventory(tmp_path):
+    ledger = _contextual_region_route_ledger()
+    ledger.states["s-unseen"].survey_complete = False
+    ledger.operations["o-duration"].status = "pending"
+    ledger.tasks["t-target"] = Task(
+        "t-target", "explore_operation", "active",
+        "s-alarm-editor", "o-duration", created_seq=1)
+    ledger.tasks["t-survey"] = Task(
+        "t-survey", "survey_page", "pending", "s-unseen", created_seq=2)
+    ledger.current_task_id = "t-target"
+    ledger.save(tmp_path / "exploration_ledger.json")
+    screen = {
+        **_known_screen(), "page_ref": "p-unseen", "state_ref": "s-unseen",
+    }
+    partial = {
+        "regions": [{
+            "region_ref": "r-nav", "name": "主导航", "summary": "当前路线起点",
+            "elements": [{
+                "element_ref": "el-unseen", "name": "Add Alarm",
+                "operations": [{
+                    "operation_ref": "co-alarm", "action": "click",
+                    "target": "Add Alarm", "handling": "record",
+                    "reason": "可从当前导航进入目标区块",
+                }],
+            }], "region_operations": [],
+        }], "survey_complete": False, "coverage_note": "其余内容仍未清点",
+    }
+    agent = _Agent([
+        (_turn(screen=screen, page_report=partial), False),
+        (_turn(screen=screen, action={
+            "kind": "click", "owner_ref": "el-unseen",
+            "point_1000": [200, 100],
+        }), False),
+    ])
+    runtime = ExplorationRuntime(
+        env=_Env(_png("white"), _png("gray")), app_name="clocks",
+        platform="desktop", output_root=str(tmp_path), agent=agent,
+        max_actions=10)
+    runtime.max_turns = 2
+    assert runtime.restore(str(tmp_path / "exploration_ledger.json"))
+
+    runtime.run(runtime.env._get_obs())
+
+    assert len(runtime.env.actions) == 1
+    assert runtime.resume_region_rediscovery_required is False
+    assert runtime.ledger.states["s-unseen"].survey_complete is False
+    assert runtime.ledger.tasks["t-survey"].status in {"pending", "active"}
+    assert agent.contexts[1]["当前任务精确卡"]["region_route"]["status"] == "ready"
+    assert runtime.ledger.attempts["a1"].action["operation_ref"] == "o-unseen"

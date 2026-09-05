@@ -6,6 +6,11 @@
 暂存 Page/State、按 owner/action 自动结算上一动作、写页面清单、按需调用
 区块身份判断、绑定并投递一个动作、保存 checkpoint。语义判断不散落在循环分支中。
 
+任务卡和完整模型输入由 `status.py` 构造；Region/Element/Operation 身份审核的候选、保存帧与模型结果
+处理由 `region_review.py` 负责；代表提案的校验和 Task 登记位于 `tasks.py`。
+runtime 保留任务切换、pending、位置和纠正状态，通过显式参数调用模块并接受返回的 ledger。
+这次代码归位不改变上述执行顺序，不增加运行期状态、持久字段、模型调用或应用专用规则。
+
 模型动作的非空 `owner_ref` 在当前 State 的 Variant 中唯一解析本地 Operation；解析后的
 `operation_ref` 和内部 purpose 只写 ActionAttempt，不回显为模型决策字段。待结算时 runtime 校验模型报告的
 completed Element/Region action 与真实 primitive 一致，再关闭实际 Operation 的派生 Task。一次动作可完成另一个

@@ -1,9 +1,17 @@
+
+
+
 from dataclasses import replace
 from io import BytesIO
 
 import pytest
 from PIL import Image
 
+from gui_rewalk.src.core.explore.tasks import (
+    apply_representative_probe,
+    register_representative_probe,
+    TaskScheduler,
+)
 from gui_rewalk.src.core.explore.actions import to_primitive
 from gui_rewalk.src.core.explore.contracts import (
     ActionRequest,
@@ -47,7 +55,6 @@ from gui_rewalk.src.core.explore.status import (
     pending_action_record,
     semantic_exploration_focus,
 )
-from gui_rewalk.src.core.explore.tasks import TaskScheduler
 
 
 def _ledger() -> ExplorationLedger:
@@ -145,7 +152,7 @@ def _registered_representative_ledger() -> ExplorationLedger:
     ledger = _representative_ledger()
     runtime = ExplorationRuntime.__new__(ExplorationRuntime)
     runtime.ledger = ledger
-    runtime._register_representative_probe(ledger.tasks["t1"], _playback_probe())
+    register_representative_probe(runtime.ledger, ledger.tasks["t1"], _playback_probe())
     return ledger
 
 
@@ -330,7 +337,7 @@ def test_runtime_applies_declared_probe_before_its_first_action():
         representative_probe=proposal,
     )
 
-    runtime._apply_representative_probe(runtime.ledger.tasks["t1"], turn)
+    apply_representative_probe(runtime.ledger, runtime.ledger.tasks["t1"], turn)
 
     assert runtime.ledger.canonical_operations[
         "co1"].representative_operation_ids == ["o1", "o2"]
@@ -353,7 +360,7 @@ def test_probe_groups_new_same_region_members_before_representative_actions():
         representative_probe=_playback_probe(),
     )
 
-    runtime._apply_representative_probe(ledger.tasks["t1"], turn)
+    apply_representative_probe(runtime.ledger, ledger.tasks["t1"], turn)
 
     identity = ledger.canonical_operations["co1"]
     assert identity.representative_operation_ids == ["o1", "o2"]
@@ -367,7 +374,7 @@ def test_confirmed_probe_covers_members_that_started_with_separate_ids():
     ledger = _separate_identity_representative_ledger()
     runtime = ExplorationRuntime.__new__(ExplorationRuntime)
     runtime.ledger = ledger
-    runtime._register_representative_probe(ledger.tasks["t1"], _playback_probe())
+    register_representative_probe(runtime.ledger, ledger.tasks["t1"], _playback_probe())
     _settle_first_representative(ledger)
     _add_second_representative_attempt(ledger)
     report = PreviousActionReport(
@@ -406,7 +413,7 @@ def test_focus_and_final_pending_card_show_the_two_control_probe():
     ledger = _separate_identity_representative_ledger()
     runtime = ExplorationRuntime.__new__(ExplorationRuntime)
     runtime.ledger = ledger
-    runtime._register_representative_probe(ledger.tasks["t1"], _playback_probe())
+    register_representative_probe(runtime.ledger, ledger.tasks["t1"], _playback_probe())
     ledger.operations["o1"].status = "verified"
     ledger.tasks["t1"].status = "done"
     _add_second_representative_attempt(ledger)

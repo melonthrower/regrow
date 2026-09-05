@@ -18,6 +18,10 @@ API `cached_tokens`，不能从消息形状推断。
 
 ## 动态输入
 
+实现入口是 `status.build_task_view()` 和 `status.build_agent_context()`，只从传入账本和运行期信息投影字典。
+任务切换时清除旧纠正、更新当前任务等状态操作仍由 `runtime._context()` 完成，再调用上述投影；
+上下文模块不持有第二份 pending、计数器或 ledger。对应测试为 `tests/test_explore_status.py`。
+
 每轮只给主 Agent：
 
 - 最新完整截图；存在 pending Attempt 时再给 before 图；

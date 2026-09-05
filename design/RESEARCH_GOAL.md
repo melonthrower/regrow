@@ -1,6 +1,6 @@
 # GUI Agent 轨迹构造全局研究目标
 
-最后更新：2026-09-02
+最后更新：2026-09-05
 
 本文是本项目当前研究方向、贡献边界和验收目标的唯一真值。它回答“我们要验证什么”，
 不替代 `design/CURRENT_FRAMEWORK.md` 和 `design/modules/*.md` 中的当前实现合同。
@@ -9,7 +9,7 @@
 ## 1. 北极星目标
 
 本项目研究一种**能力图支撑的目标先行 GUI 轨迹构造方法**：先通过黑盒视觉探索理解
-应用实际具备的功能，再从经过真实效果验证的能力中提出有意义、可实现且可观察验证的
+应用界面显示的功能及参数，再据此提出有意义、可尝试执行且可观察验证的
 用户目标；随后选择共同服务于该目标的必要能力，规划实机执行路线，重新采集并验证
 对应轨迹。
 
@@ -32,7 +32,7 @@
   -> Page / State 身份与真实状态连接
   -> canonical Region / Region-owned CanonicalOperation / current RegionVariant-Element binding
   -> before / action / after 与业务效果证据
-  -> evidence-backed Capability Graph
+  -> 保存界面发现、已观察结果及其证据状态的 Capability Graph
   -> 从可实现效果中提出有意义的最终目标
   -> 按 precondition / effect / object binding 选择必要 Capability
   -> 过滤撤销、冲突、冗余和无共同用户目的的组合
@@ -92,8 +92,9 @@ Region 路线只使用带真实 Transition/Attempt 证据的 reveal/hide 关系�
 
 ### 4.2 目标先行任务合成
 
-- [ ] 从 effect-verified / composable Capability 的可观察效果中提出最终目标，而不是先
-  随机抽取 Operation。
+- [ ] 从界面已发现的功能、参数与预期效果提出最终目标，不要求先执行或重复验证。
+  已观察的效果作为经验，未执行的预期不得标为已验证；采集成功由本次实际结果判断。
+  当前入口已解除 discovery 状态限制，但 modular 零动作 Operation 自动进入能力候选仍未接通。
 - [ ] 每个目标具有明确的 success predicate，并描述一个有持续用户价值的最终状态。
 - [ ] 每个被选 Capability 都对最终目标有必要的因果贡献。
 - [ ] 拒绝立即撤销整个目标的组合，例如“创建后立刻删除”“开启后立刻关闭”。
@@ -251,10 +252,10 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
 一个任务骨架只有同时满足下列条件才可交给模型润色：
 
 1. **有意义**：目标对应用户可理解且有持续价值的最终结果；
-2. **有依据**：每个 Capability 都具有允许进入任务合成的验证级别和完整 recipe；
+2. **有依据**：功能及参数来自界面发现或图中记录；无需历史成功次数，不编造未观察的功能；
 3. **有贡献**：每个 Operation 都是达成最终目标所必需，导航和 cleanup 不写入指令；
 4. **无冲突**：前置条件、效果、参数和对象绑定相容，最终目标未被后续操作撤销；
-5. **可到达**：存在已验证 State 路线和当前 Variant 的可执行 binding；
+5. **可尝试执行**：有可定位的功能入口；已有路线指导执行，未知步骤由实时观察处理，不伪造已验证边；
 6. **可验证**：最终结果具有可观察 success predicate / desired outcome；
 7. **安全**：只使用允许采集和重新执行的功能，敏感或不可逆目标不进入自动合成。
 
@@ -268,7 +269,7 @@ Page / Region / Element / Operation 图。Codex 只充当开发阶段的教师�
   指令，再用 BFS 连接 Screen，并在图路径上生成低层描述。
 - **BAGEL / instruction-first 方法**：先从初始 observation 或 action space 提出指令，
   但目标不一定由已验证应用能力和效果约束。
-- **本项目目标**：capability-graph-grounded goal-first；先从黑盒探索归纳的已验证能力中
+- **本项目目标**：capability-graph-grounded goal-first；先从黑盒探索发现的功能及已有经验中
   选择有意义的最终目标，再进行约束组合、实机采集和结果验证。
 
 不得仅以“有图”“先有指令”“存在拓扑关系”或“使用最短路径”声明创新。目标贡献是上述

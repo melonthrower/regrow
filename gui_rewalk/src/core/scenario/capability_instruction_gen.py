@@ -28,7 +28,10 @@ from typing import Any, Dict, List, Mapping, Optional
 logger = logging.getLogger("desktopenv.scenario.cap_instruction_gen")
 
 RUNTIME_PLACEHOLDER = "<runtime>"
-TASK_ELIGIBLE_VERIFICATION_LEVELS = frozenset({"effect_verified", "composable"})
+# Discovery is enough to propose and attempt a task; live results prove success.
+TASK_ELIGIBLE_VERIFICATION_LEVELS = frozenset({
+    "discovered", "executable", "effect_verified", "composable",
+})
 
 
 def _execution_recipe_from_mapping(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -44,8 +47,8 @@ def _execution_recipe_from_mapping(raw: Dict[str, Any]) -> List[Dict[str, Any]]:
     return [dict(step) for step in recipe if isinstance(step, dict)]
 
 
-def _is_verified_capability(raw: Mapping[str, Any]) -> bool:
-    """Keep legacy artifacts, but require explicit new lifecycle facts to pass."""
+def _is_task_eligible_capability(raw: Mapping[str, Any]) -> bool:
+    """Select known candidates without promoting their evidence status."""
     verification_level = str(
         raw.get("verification_level") or "").strip().casefold()
     if verification_level:
@@ -53,7 +56,8 @@ def _is_verified_capability(raw: Mapping[str, Any]) -> bool:
     lifecycle = str(raw.get("status") or "").strip().casefold()
     availability = str(
         raw.get("availability_status") or "").strip().casefold()
-    if lifecycle == "verified" or availability == "verified":
+    if lifecycle in {"discovered", "executable", "verified"} or availability in {
+            "discovered", "executable", "verified"}:
         return True
     return not lifecycle and not availability
 
@@ -330,7 +334,7 @@ class CapabilityInstructionGenerator:
     def load_capabilities(self) -> int:
         """Load every page_capabilities.json under node_dir."""
         self._caps = []
-        skipped_unverified = 0
+        skipped_ineligible = 0
         for p in sorted(glob.glob(os.path.join(self.node_dir, "*", "page_capabilities.json"))):
             try:
                 with open(p, "r", encoding="utf-8") as f:
@@ -341,14 +345,18 @@ class CapabilityInstructionGenerator:
             page_app_id = str(d.get("app_id", "") or self.app_id)
             page_name = self._short_page_name(d.get("page_name", ""), node_id)
             for c in d.get("capabilities", []) or []:
-                if not isinstance(c, Mapping) or not _is_verified_capability(c):
-                    skipped_unverified += 1
+                if not isinstance(c, Mapping) or not _is_task_eligible_capability(c):
+                    skipped_ineligible += 1
                     continue
                 name = str(c.get("name", "") or "").strip()
                 if not name:
                     continue
                 pm = c.get("param", {}) or {}
                 execution_recipe = _execution_recipe_from_mapping(c)
+                availability = str(c.get("availability_status") or c.get("status")
+                                   or c.get("verification_level") or "verified")
+                if availability in {"effect_verified", "composable"}:
+                    availability = "verified"
                 cap = _Cap(
                     node_id=node_id,
                     verification_level=str(
@@ -380,8 +388,7 @@ class CapabilityInstructionGenerator:
                               if isinstance(v, dict)],
                     cleanup=[dict(v) for v in (c.get("cleanup") or [])
                              if isinstance(v, dict)],
-                    availability_status=str(
-                        c.get("availability_status", "verified") or "verified"),
+                    availability_status=availability,
                     risk_level=str(c.get("risk_level", "normal") or "normal"),
                     action_steps=self._safe_action_steps(
                         c.get("action_steps", len(execution_recipe) or 1)),
@@ -409,10 +416,10 @@ class CapabilityInstructionGenerator:
                 self._by_key[f"{c.page_name}::{c.name}"] = c
                 self._by_key[c.name] = c
         logger.info("Loaded %d capabilities from %s", len(self._caps), self.node_dir)
-        if skipped_unverified:
+        if skipped_ineligible:
             logger.info(
-                "Skipped %d capability record(s) without verified action "
-                "evidence", skipped_unverified)
+                "Skipped %d capability record(s) without a recognized discovery "
+                "status", skipped_ineligible)
         return len(self._caps)
 
     @staticmethod

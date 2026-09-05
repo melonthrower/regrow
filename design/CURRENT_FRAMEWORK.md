@@ -10,6 +10,44 @@
 `design/RESEARCH_GOAL.md`。其中未勾选条目是目标或待验证设计，不代表当前框架能力；
 当前可执行真值仍以本文和对应模块文档为准。
 
+## 本分支流程速读（2026-09-05 对齐）
+
+本分支主要开发入口是 `--modular-explore`。下面区分可执行现状与研究目标，避免把旧机制当成不可更改要求。
+
+```text
+遍历：fresh screenshot -> Luna 报告位置与 Region/Element/Operation
+  -> 框架分配稳定 ref、校验归属，Reviewer 确认需复用的身份
+  -> scheduler 派发 survey / explore_operation，Luna 决定本轮动作
+  -> 执行并保存 before/action/after -> Luna 报告结果 -> 校验通过后写 ledger/Transition
+  -> 新内容继续清点，已知内容复用；预算或失败留下 partial/gap
+输出：ledger -> bundle.py -> State 执行图 + Region/Operation 清单、路线 + Capability 图
+指令：选择已有 Capability -> 单能力骨架（可由模型润色）-> instruction
+采集：加载 instruction 和图 -> executor 安排 State 路线/recipe
+  -> 模型看实时截图定位与核对 -> 执行动作 -> 验证结果 -> 写轨迹
+```
+
+当前采集器没有直接调用探索内核的 `plan_region_route()`；它仍用 State 图最短路径及 recipe。
+模型并非持有完整 Region 图自由完成任意目标。一般多能力组合与“零动作清点直接进入 modular 能力图”
+仍未接通；解除 discovery 状态限制不等于这两项已经实现。
+
+会影响运行的主要规则（便于审查，不宣称这是所有边界检查的清单）：
+
+| 规则 | 当前影响与性质 |
+| --- | --- |
+| 稳定 ref、当前 Variant owner、前景检查、pending 后帧结算 | 保持归属与证据真实；不应靠按钮名称猜测身份或成功 |
+| 首帧清点、后续增量；完整清点同轮不执行功能动作 | 将登记与执行分轮，增加轮次，但防止未取得 owner 就执行 |
+| `explore / record / defer` 及帮助/About 等仅记录边界 | Prompt 决定探索范围；登记的操作并非全部自动执行 |
+| 代表项及已确认的结果复用 | 减少同质操作；身份相同不等于结果相同 |
+| scheduler 保持当前任务，再按清点、祖先待办、可达距离等选择 | 遍历顺序部分由代码决定，不是 Luna 自由选全图功能 |
+| 同 Task/源 State/规范操作累计 2 次 no_effect；pending 报告 2 次拒绝；连续动作拒绝 4 次 | 固定停止策略，会留下 gap；不是通用 GUI 定律 |
+| 操作任务/清点各 12 次动作上限，以及全局动作/轮次预算 | 防止不结束，也可能中断有效探索 |
+| 指令与采集接收 discovered/executable | 本轮已解除事前重复执行要求；状态不晋升，本次成功仍须验证 |
+| 独立能力图还需入口、recipe、结果条件；参数组合仍受历史样例限制 | 旧采集器仍有强约束，后续需要与用户逐项对齐 |
+| 路线偏航可重规划；轨迹被标为 route_tainted 后默认完整重采一次 | 与两份效果证据无关；不是每个成功任务都执行两遍 |
+
+研究目标是根据图中发现的功能设计指令，图提供执行依据与经验，由本次真实采集验证结果。
+上表中调度、范围和次数均属于可讨论的实现策略，不是论文方法的必然前提。
+
 ## 1. 当前主链
 
 GUI-ReWalk 当前使用截图/VLM 主导的视觉路径：
@@ -978,7 +1016,7 @@ Region、entry、temporary-state 和最近 trace；旧帧 bbox 及旧 current pa
 | `gui_rewalk/run_visual_traversal.py` | 桌面、Android、Local HTML 的视觉遍历与单图 perception-only |
 | `gui_rewalk/run_capability_synth.py` | 可选离线 capability 归一或旧图补录；不能替代真实动作验证 |
 | `gui_rewalk/run_capability_induction.py` | 从真实 attempt/effect 证据离线生成独立能力图 |
-| `gui_rewalk/run_capability_task_synthesis.py` | 从能力图选择一个已验证能力或 cleanup relation，并生成 M13 instruction |
+| `gui_rewalk/run_capability_task_synthesis.py` | 从能力图选择一个已发现功能或已验证 cleanup relation，并生成 M13 instruction |
 | `gui_rewalk/run_graph_quality.py` | 只读图质量检查与可选证据标注 |
 | `gui_rewalk/run_visual_collection.py` | M13 capability-backed 视觉轨迹执行与落盘 |
 | `run_local_visual.ps1` | 本地 VMware 桌面遍历入口 |
@@ -1129,8 +1167,11 @@ Attempt 链、相反 State 路径以及可验证参数对应时，才在能力�
 `cleanup_cycle` relation。它引用两个 capability 与 effect evidence，不再复制一份
 `cleanup_recipe` 到 creation capability。
 
-任务生成器只接受 `effect_verified|composable`。普通选择生成单能力 instruction；
-`cleanup_cycle` 生成现有格式的两个 `capability_refs`，保持固定顺序，并让 cleanup ref
+任务生成与采集入口接受 `discovered|executable|effect_verified|composable`，不要求先执行或重复验证。
+原证据状态保持不变，正式采集仍校验图引用、执行信息及本次实际结果；尝试不等于成功。
+现有 modular bundle 的能力归纳仍来自效果记录，因此仅清点、零动作的 Operation 尚不自动成为独立能力图候选。
+普通选择生成单能力 instruction；
+`cleanup_cycle` 仍要求已验证成员，生成现有格式的两个 `capability_refs`，保持固定顺序，并让 cleanup ref
 依赖 creation ref。M13 不增加 cleanup 专用执行器：它要求 capability digest 精确匹配
 supplied annotated graph，逐 ref 重新验证 Page/Variant/State、formal Region、projected
 Entry/Element、参数域与完整 observed parameter tuple，并从能力图恢复

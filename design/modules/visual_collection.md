@@ -88,15 +88,16 @@ induction 的编译输入；M13 不读取这些 sidecar，也不接受任何模�
 若 fingerprint 为空，则从该本地截图补算。源 graph 文件不改写，digest 校验仍针对原始
 字节。
 
-历史 sidecar 路径仍要求 `availability_status=verified`。独立能力图路径只接受
-`verification_level=effect_verified|composable`，并重新检查能力 ID、入口
+历史 sidecar 路径接受 `availability_status=discovered|executable|verified`。独立能力图路径接受
+`verification_level=discovered|executable|effect_verified|composable`；发现即可尝试采集，不要求历史执行次数。
+原证据状态保持不变，不将发现改为 verified。入口仍重新检查能力 ID、入口
 Page/Variant/State、formal Region、projected Entry、参数域、完整 observed parameter
 tuple、recipe、effects 与 structured success predicate。entry surface 声明 `element_uid` 时，该 UID 必须在
 指定 State/Region 下唯一命中一个 projected Element；Entry 还必须精确命中
 `uid=autonomous-entry:<entry_id>`，Region probe 等普通已执行控件可以引用
 `uid=autonomous-element:<digest>`。`luna_autonomous` 只作为旧图读取兼容。未投影的
 raw graph 会在启动 GUI 前失败关闭。历史 bbox/click point 不参与这一校验或运行时定位。
-`discovered`、`executable`、未知或不完整记录同样失败；instruction 自带的
+未知状态或缺少执行必需信息的记录仍失败；instruction 自带的
 recipe/effects/predicate 不能覆盖能力图事实。
 
 `--validate-only` 验证上述 bundle、任务引用与 digest，不启动 VM、模型或执行动作。

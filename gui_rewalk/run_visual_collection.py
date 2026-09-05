@@ -466,7 +466,7 @@ def _hydrate_capability_graph_ref(
         raise ValueError(
             f"capability_refs[{index}] resolves to {verification_level or 'unknown'} "
             f"capability {identifier!r}; formal collection requires "
-            "effect_verified or composable evidence")
+            "a recognized discovery status")
 
     surfaces = _mapping_list(
         capability.get("entry_surfaces"),
@@ -627,7 +627,8 @@ def _hydrate_capability_graph_ref(
         "effects": effects,
         "success_predicate": dict(predicate),
         "execution_recipe": recipe,
-        "availability_status": "verified",
+        "availability_status": ("verified" if verification_level in {
+            "effect_verified", "composable"} else verification_level),
         "verification_level": verification_level,
         "action_steps": len(recipe),
         "entry_surfaces": surfaces,
@@ -718,12 +719,12 @@ def _hydrate_instruction(
 
         availability_status = str(
             getattr(atom, "availability_status", "") or "").strip().casefold()
-        if availability_status != "verified":
+        if availability_status not in {"discovered", "executable", "verified"}:
             raise ValueError(
                 f"capability_refs[{index}] resolves to "
                 f"{availability_status or 'unknown'} capability "
-                f"{atom.capability_id!r}; formal collection requires verified "
-                "action evidence")
+                f"{atom.capability_id!r}; formal collection requires "
+                "a recognized discovery status")
 
         base = atom.to_dict()
         param = dict(base.pop("param", {}) or {})

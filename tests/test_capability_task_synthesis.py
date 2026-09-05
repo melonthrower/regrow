@@ -13,7 +13,7 @@ from gui_rewalk.run_visual_collection import (
 )
 from gui_rewalk.src.core.graph.state_graph import StateGraph
 from gui_rewalk.src.core.scenario.capability_instruction_gen import (
-    _is_verified_capability,
+    _is_task_eligible_capability,
 )
 from gui_rewalk.src.core.scenario.capability_task_synthesis import (
     compose_instruction_drafts,
@@ -109,31 +109,32 @@ def _capability_graph(source_graph_digest: str = "digest") -> dict:
     }
 
 
-def test_task_synthesis_only_uses_effect_verified_or_composable() -> None:
+def test_task_synthesis_accepts_discovery_without_promoting_evidence() -> None:
     graph = _capability_graph()
 
     instructions = synthesize_single_capability_instructions(graph)
 
     assert [
         item.capability_refs[0].capability_id for item in instructions
-    ] == ["create_alarm", "set_alarm_enabled"]
-    first = instructions[0].to_dict()
+    ] == ["discovered_alarm", "executable_alarm", "create_alarm", "set_alarm_enabled"]
+    assert instructions[0].to_dict()["capability_refs"][0]["availability_status"] == "discovered"
+    first = instructions[2].to_dict()
     assert first["capability_refs"][0]["verification_level"] == "effect_verified"
     assert first["capability_refs"][0]["target_node"] == ""
     assert first["capability_refs"][0]["params"] == {"time": "07:30"}
     assert first["capability_refs"][0]["execution_recipe"][0][
         "selector"]["element_label"] == "Save"
-    second = instructions[1].to_dict()
+    second = instructions[3].to_dict()
     assert second["capability_refs"][0]["params"] == {"enabled": False}
     assert second["capability_refs"][0]["value"] == "false"
     assert second["params"] == {"enabled": "false"}
 
-    assert _is_verified_capability({"verification_level": "discovered"}) is False
-    assert _is_verified_capability({"verification_level": "executable"}) is False
-    assert _is_verified_capability({"verification_level": "effect_verified"}) is True
-    assert _is_verified_capability({"verification_level": "composable"}) is True
-    assert _is_verified_capability({"availability_status": "verified"}) is True
-    assert _is_verified_capability({}) is True
+    assert _is_task_eligible_capability({"verification_level": "discovered"}) is True
+    assert _is_task_eligible_capability({"verification_level": "executable"}) is True
+    assert _is_task_eligible_capability({"verification_level": "effect_verified"}) is True
+    assert _is_task_eligible_capability({"verification_level": "composable"}) is True
+    assert _is_task_eligible_capability({"availability_status": "verified"}) is True
+    assert _is_task_eligible_capability({}) is True
 
 
 class _CompositionAgent:
@@ -420,13 +421,15 @@ def test_task_synthesis_cli_selects_one_eligible_capability(tmp_path: Path) -> N
     ]) == 0
 
     instruction = json.loads(output.read_text(encoding="utf-8"))
-    assert instruction["instruction_id"] == "CAP001"
+    assert instruction["instruction_id"] == "CAP003"
     assert instruction["capability_refs"][0]["capability_id"] == "create_alarm"
     assert run_task_synthesis([
         "--capability-graph", str(graph_path),
         "--capability-id", "executable_alarm",
         "--output", str(output),
-    ]) == 2
+    ]) == 0
+    instruction = json.loads(output.read_text(encoding="utf-8"))
+    assert instruction["capability_refs"][0]["verification_level"] == "executable"
 
 
 def _collection_fixture(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
@@ -472,8 +475,8 @@ def _collection_fixture(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
     capability_graph_path.write_text(
         json.dumps(authority, ensure_ascii=False), encoding="utf-8")
     instruction_path = tmp_path / "instruction.json"
-    instruction = synthesize_single_capability_instructions(
-        authority)[0].to_dict()
+    instruction = next(item for item in synthesize_single_capability_instructions(
+        authority) if item.capability_refs[0].capability_id == "create_alarm").to_dict()
     ref = instruction["capability_refs"][0]
     ref["execution_recipe"] = [{
         "action_type": "CLICK",
@@ -611,12 +614,19 @@ def test_collection_rehydrates_from_capability_graph_authority(
     instruction["capability_refs"][0]["params"]["time"] = "07:30"
     instruction_path.write_text(json.dumps(instruction), encoding="utf-8")
     graph = _capability_graph(source_digest)
-    graph["capabilities"][2]["verification_level"] = "executable"
+    capability = graph["capabilities"][2]
+    capability["evidence_refs"] = []
+    capability["effect_refs"] = []
+    for level in ("discovered", "executable"):
+        capability["verification_level"] = level
+        capability_graph_path.write_text(json.dumps(graph), encoding="utf-8")
+        ref = prepare_collection(args).instruction["capability_refs"][0]
+        assert ref["verification_level"] == level
+        assert ref["availability_status"] == level
+        assert ref["evidence_refs"] == []
+    capability["verification_level"] = "unknown"
     capability_graph_path.write_text(json.dumps(graph), encoding="utf-8")
-    with pytest.raises(
-        ValueError,
-        match="formal collection requires effect_verified or composable evidence",
-    ):
+    with pytest.raises(ValueError, match="recognized discovery status"):
         prepare_collection(args)
 
 def test_autonomous_writer_bundle_reaches_m13_validate_only(

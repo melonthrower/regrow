@@ -446,7 +446,8 @@ def synthesize_single_capability_instructions(
                      if isinstance(item, Mapping)],
             success_predicate=raw.get("success_predicate") or "",
             execution_recipe=[dict(step) for step in recipe],
-            availability_status="verified",
+            availability_status=("verified" if verification_level in {
+                "effect_verified", "composable"} else verification_level),
             verification_level=verification_level,
             action_steps=len(recipe),
             params=params,
@@ -475,6 +476,7 @@ def synthesize_cleanup_cycle_instructions(
         item.capability_refs[0].capability_id:
         copy.deepcopy(item.capability_refs[0])
         for item in singles
+        if item.capability_refs[0].verification_level in {"effect_verified", "composable"}
     }
     raw_capabilities = capability_graph.get("capabilities") or []
     capabilities = {

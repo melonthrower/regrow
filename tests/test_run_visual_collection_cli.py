@@ -226,13 +226,9 @@ def main_test() -> int:
         })
         capability_path.write_text(
             json.dumps(unverified), encoding="utf-8")
-        try:
-            prepare_collection(args)
-        except ValueError as exc:
-            assert "formal collection requires verified action evidence" in str(exc)
-        else:
-            raise AssertionError(
-                "discovered capability must not enter formal collection")
+        prepared = prepare_collection(args)
+        assert prepared.instruction["capability_refs"][0][
+            "availability_status"] == "discovered"
 
     print("PASS M13 CLI offline config")
     return 0

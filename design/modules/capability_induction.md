@@ -184,18 +184,19 @@ capabilities and renders their parameter-bound successful steps plus the short
 completion description. This is an on-demand Agent context view, not a new
 field in the capability graph and not another evidence authority. Recipe-backed
 `discovered` records may appear in the drafting catalog so traversal discoveries
-can inform task ideas; this does not change the stricter M13 authority hydration
-or its `effect_verified|composable` execution gate. Raw traversal evidence stays
+can inform task ideas and enter M13 attempts. Discovery status is preserved;
+M13 still hydrates the selected graph references and verifies the live result. Raw traversal evidence stays
 in the graph bundle and is consulted only through existing debugging or
 verification paths.
 
 `capability_task_synthesis.py` consumes the independent capability graph directly.
-It admits only `verification_level=effect_verified` or `composable`; an explicit
-`discovered` or `executable` record cannot fall through the historical
-sidecar-status compatibility rule. A normal selection emits one single-capability
+It admits `discovered`, `executable`, `effect_verified`, and `composable` records.
+No prior execution count is required to propose or attempt a task; the source
+status and empty evidence references remain unchanged. Unknown status is rejected.
+A normal selection emits one single-capability
 instruction and chooses one complete `parameter_examples` tuple; a
 multi-parameter capability without such evidence fails closed. A `cleanup_cycle`
-selection instead emits the same existing instruction format with two ordinary
+selection still requires effect-verified/composable members and emits the same existing instruction format with two ordinary
 capability refs: source first, cleanup second, `fixed_order=true`, and cleanup
 `depends_on` source. It selects a source example whose linked cleanup values form
 an observed cleanup tuple; per-field domain membership is insufficient. Each ref

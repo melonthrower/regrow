@@ -88,17 +88,15 @@ resume/load 时，Variant 可用性以 capability 的 grounded
 
 `Capability.from_raw()` 继续读取历史 `action_recipe/actions`，但缺失执行字段时使用空列表或未知状态，不把描述性旧能力凭空升级为已验证能力。`bind_context(app_id,node_id,page_name)` 只补稳定 provenance。`capability_instruction_gen.py` 和联邦 catalog 继续传递上述字段给 M13；M13 的 prerequisite runtime 保留，和遍历期能力发现是不同阶段。
 
-正式 instruction 生成不会把显式标为 `discovered`、`unknown` 或其他非
-`verified` 状态的新能力作为候选。为兼容尚未写入生命周期字段的历史 artifact，只有
-`status` 和 `availability_status` 都缺失的旧记录继续进入生成器；这不把它升级为
-verified，正式 M13 加载时仍须通过更严格的 verified gate。
+正式 instruction 生成接受已发现功能，不要求先执行。显式 `discovered`、`executable`
+和已验证状态均可作为候选，`unknown` 仍不进入。缺少生命周期字段的历史 artifact
+沿用既有读取行为；有状态的记录保留原状态，不能因生成指令或进入采集而晋升。
 
 ## Current task-eligibility boundary
 
 `capability_instruction_gen.py` now treats an explicit `verification_level` as
-authoritative: only `effect_verified` and `composable` enter task candidates;
-`discovered` and `executable` cannot fall through the older missing-status
-compatibility branch. Historical page sidecars with neither `status` nor
+authoritative: `discovered`, `executable`, `effect_verified`, and `composable`
+enter task candidates without prior execution requirements. Unknown statuses are excluded. Historical page sidecars with neither `status` nor
 `availability_status` remain readable only by that legacy generator path. If
 any model-cited capability ref is empty or unresolved, the whole candidate is
 rejected instead of emitting natural-language work absent from its ref list.

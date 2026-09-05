@@ -385,17 +385,25 @@ def test_region_route_uses_context_specific_add_operation():
     assert wrong_plan["status"] == "unreachable"
 
 
-def test_unseen_state_reuses_only_stable_canonical_region_effect():
+def test_unseen_variant_identity_does_not_authorize_route_result():
     ledger = _contextual_region_route_ledger()
-
     plan = plan_region_route(
-        ledger, current_state_id="s-unseen",
-        target_region_id="r-alarm-editor")
+        ledger, current_state_id="s-unseen", target_region_id="r-alarm-editor")
+    assert ledger.operations["o-unseen"].status == "verified"
+    assert plan["status"] == "unreachable"
 
+
+def test_unseen_variant_reuses_explicit_result():
+    ledger = _contextual_region_route_ledger()
+    ledger.event(
+        "variant_operation_result_reused",
+        current_operation_id="o-unseen", known_operation_id="o-alarm",
+        canonical_operation_id="co-alarm")
+    plan = plan_region_route(
+        ledger, current_state_id="s-unseen", target_region_id="r-alarm-editor")
     assert plan["status"] == "ready"
     assert plan["steps"][0]["operation_ref"] == "o-unseen"
     assert plan["steps"][0]["evidence_transition_ref"] == "e-alarm"
-    assert plan["steps"][0]["evidence_source_variant_ref"] == "rv-nav-alarm"
 
 
 def test_region_route_plans_multiple_region_hops_to_target():
@@ -414,6 +422,11 @@ def test_region_route_plans_multiple_region_hops_to_target():
 
 def test_unseen_variant_does_not_reuse_conflicting_canonical_effects():
     ledger = _contextual_region_route_ledger()
+    ledger.event(
+        "variant_operation_result_reused",
+        current_operation_id="o-unseen", known_operation_id="o-alarm",
+        canonical_operation_id="co-alarm",
+    )
     other = Region("r-other", "另一个添加结果", "另一个业务对象")
     ledger.regions[other.region_id] = other
     ledger.pages["p-alarm"].state_ids.append("s-other")

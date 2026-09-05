@@ -180,6 +180,11 @@ def plan_region_route(
         result["status"] = "arrived"
         return result
     relations = region_relations(ledger)
+    result_reuse = {
+        (event["payload"]["current_operation_id"], event["payload"]["known_operation_id"])
+        for event in ledger.events
+        if event["kind"] == "variant_operation_result_reused"
+    }
     by_canonical: Dict[tuple[str, str], List[Dict[str, Any]]] = {}
     for relation in relations:
         by_canonical.setdefault((
@@ -210,6 +215,13 @@ def plan_region_route(
             if len(signatures) != 1:
                 ambiguous = True
                 continue
+            if not exact:
+                applicable = [
+                    item for item in applicable
+                    if (operation.operation_id, item["local_operation_ref"]) in result_reuse
+                ]
+                if not applicable:
+                    continue
             relation = applicable[0]
             step = {
                 "source_region_ref": operation.region_id,

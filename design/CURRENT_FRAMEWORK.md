@@ -104,6 +104,7 @@ State 归属，不再调用纯文字 Page Resolver，也不因 Page 文字分歧
 Region，均不受普通候选文字筛选或数量上限过滤；引用本身不证明相同，仍由完整截图 Reviewer确认。
 已知 State 的增量新区块审核还必带该 State 原有且不在本批待审侧的 Region，避免跨 State shortlist 排除正确旧候选。
 pending 输入只为动作来源、最近真实进入边的来源及同一 Operation 已知落点附上历史 Region ref/名称目录；
+恢复输入另从最近有效的既有清点/观察事件取一个 State，复用相同目录，不遍历全图发送详细控件。
 目录不证明当前可见，也不携带历史控件清单。主 Agent看当前图确认返回已知 State 后可直接复制旧 ref。
 Reviewer 明确完整组件复用后，只在本次所审 Variant 的 State 中收束重复 occurrence；不按名称或截图相似度自动合并。
 普通长页仍由主 Agent每滚动一次观察一次；新 Region 在调查期间逐帧登记并累计，survey_complete=true 后
@@ -322,9 +323,13 @@ runtime 另从 Transition 编译带 source RegionVariant、CanonicalOperation �
 逻辑分组，State occurrence仍是每跳可执行性的真值。同一 Region中上下文不同的 Add不共享错误路线。
 已确认风险：2026-09-05 的固定 `e3ed04c1` Settings 定点实机检查中，路由把 Privacy/Connectivity 的
 返回落点 Network 用到了 Applications 返回；实际后者只恢复主导航，右侧仍为应用详情。相关操作仅有
-identity 共享，当前“跨 Variant 且历史效果签名唯一”的筛选不足以证明落点可复用，尚未修复。
+identity 共享，“跨 Variant 且历史效果签名唯一”的旧筛选不足以证明落点可复用。现在跨 Variant 路线
+必须有当前操作到该真实 Transition 源操作的直接 result 复用记录；精确 Variant 的真实边和效果冲突检查保留。
+该修复已通过离线回归及真实保存记录重放，尚未重新实机验收。
 同轮 Luna 通过搜索实际进入 Network，但虚构 Back 候选和跨 Variant Element ref 导致清单纠正耗尽，
 账本保守停留在原位置并留下 uncertain/gap。该试跑不是成功恢复或完整遍历验收，见路由及 pending 纠正文档。
+Element 审核现在通过原错误通道同时指出外来 ref 归属与未确认候选的具体路径、名称、Region/Variant 和 Reviewer 原因，
+不新增模型输出字段或纠正次数；该反馈改进仍只有离线验证。
 Scheduler 选择前确定性对齐 open Task 与 terminal Operation：verified/recorded -> done、failed -> failed、
 cancelled -> cancelled，并清除相应 current ref，避免 Region/Variant 合并后出现 Operation 已终态但
 Task 仍 active 的 orphan gap。

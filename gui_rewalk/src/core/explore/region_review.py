@@ -12,6 +12,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from .artifacts import ArtifactStore
 from .contracts import PageReport
+from .inventory import _find_element
 from .ledger import ExplorationLedger
 from .models import Operation
 from .regions import (
@@ -330,6 +331,7 @@ def review_page_report_element_candidates(
     candidates = []
     positions: Dict[int, tuple[int, int, str]] = {}
     variant_contexts: Dict[str, Dict[str, Any]] = {}
+    issues = []
     for region_index, region_report in enumerate(report.regions):
         if not region_report.region_ref:
             continue
@@ -358,6 +360,12 @@ def review_page_report_element_candidates(
         })
         for element_index, element in enumerate(region_report.elements):
             if element.element_ref:
+                if _find_element(ledger, variant.variant_id, element) is None:
+                    issues.append(
+                        f"page_report.regions[{region_index}].elements[{element_index}] "
+                        f"name={element.name!r} element_ref={element.element_ref!r} "
+                        f"does not belong to region_ref={occurrence.region_id} "
+                        f"variant_ref={variant.variant_id}")
                 continue
             candidate_index = len(candidates)
             positions[candidate_index] = (
@@ -371,6 +379,8 @@ def review_page_report_element_candidates(
                                     for item in element.operations],
             })
     if not candidates:
+        if issues:
+            raise ValueError("; ".join(issues))
         return report
     reviewed = reviewer(
         payload={
@@ -409,11 +419,19 @@ def review_page_report_element_candidates(
                 raise ValueError("new Element must not reference a known Element")
             replacements[candidate_index] = ""
         elif decision == "uncertain":
-            raise ValueError("Element candidate remains uncertain")
+            region_index, element_index, _ = positions[candidate_index]
+            candidate = candidates[candidate_index]
+            issues.append(
+                f"Element candidate remains uncertain: page_report.regions[{region_index}]"
+                f".elements[{element_index}] {candidate['name_hint']!r} "
+                f"(region_ref={candidate['region_ref']}, variant_ref={variant_id}): "
+                f"{item.get('reason') or '(not provided)'}")
         else:
             raise ValueError("invalid Element identity decision")
     if seen != expected:
         raise ValueError("Element identity response omitted candidate elements")
+    if issues:
+        raise ValueError("; ".join(issues))
     regions = list(report.regions)
     for candidate_index, element_ref in replacements.items():
         region_index, element_index, _variant_id = positions[candidate_index]

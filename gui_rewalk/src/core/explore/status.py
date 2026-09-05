@@ -657,8 +657,9 @@ def build_agent_context(
 ) -> Dict[str, Any]:
     graph = known_graph(ledger)
     pending = ledger.attempts.get(pending_attempt_id)
+    region_states = set()
     if pending is not None:
-        region_states = {pending.source_state_id}
+        region_states.add(pending.source_state_id)
         incoming = next((
             edge for edge in reversed(ledger.transitions)
             if edge.target_state_id == pending.source_state_id
@@ -672,12 +673,19 @@ def build_agent_context(
                 if edge.source_state_id == pending.source_state_id
                 and edge.action.get("operation_ref") == operation_ref
             )
-        for state in graph["states"]:
-            if state["state_ref"] in region_states:
-                state["known_regions"] = [
-                    {"region_ref": item.region_id, "name": item.name}
-                    for item in ledger.state_occurrences(state["state_ref"])
-                ]
+    if rediscovering:
+        for event in reversed(ledger.events):
+            state_id = event["payload"].get("state_id")
+            if (event["kind"] in {"page_inventory_recorded", "region_review_observed"}
+                    and state_id in ledger.states):
+                region_states.add(state_id)
+                break
+    for state in graph["states"]:
+        if state["state_ref"] in region_states:
+            state["known_regions"] = [
+                {"region_ref": item.region_id, "name": item.name}
+                for item in ledger.state_occurrences(state["state_ref"])
+            ]
     needs_route = bool(
         task is not None
         and not (task.kind == "explore_operation"
@@ -701,8 +709,11 @@ def build_agent_context(
         status_bar += (
             "\n- 页面清点证据：page_report 只根据图2；图1只用于"
             "结算，动作前页面的详细控件清单已省略。"
-            "已知页面图的 known_regions 只是历史引用目录，不证明当前可见；"
-            "图2确认为已知 State 时才复制对应 Region ref。"
+        )
+    if pending_attempt_id or rediscovering:
+        status_bar += (
+            "\n- 已知页面图的 known_regions 只是历史引用目录，不证明当前可见；"
+            "根据当前最新截图确认已知 State 和可见组件后，才复制对应 Region ref。"
         )
     context = {
         "图片": (

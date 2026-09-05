@@ -414,6 +414,12 @@ def test_resume_can_recover_before_finding_a_route_region(tmp_path):
 @pytest.mark.parametrize("pending_peer", [False, True])
 def test_resume_can_route_from_partial_inventory(tmp_path, pending_peer):
     ledger = _contextual_region_route_ledger()
+    ledger.attempts["a-alarm"].visible_result = "Alarm editor appeared."
+    if not pending_peer:
+        ledger.event(
+            "variant_operation_result_reused",
+            current_operation_id="o-unseen", known_operation_id="o-alarm",
+            canonical_operation_id="co-alarm", reason="Result reuse was reviewed.")
     ledger.states["s-unseen"].survey_complete = False
     ledger.operations["o-duration"].status = "pending"
     ledger.tasks["t-target"] = Task(
@@ -497,7 +503,7 @@ def test_resume_can_route_from_partial_inventory(tmp_path, pending_peer):
                 "component_relation": "same_complete_component", "causal_relation": "none",
                 "known_region_ref": "r-nav", "reason": "保存帧确认同一导航组件",
                 "shared_operations": [{"current_operation_ref": "o-unseen",
-                                       "known_operation_ref": "o-alarm", "reuse_level": "identity"}],
+                                       "known_operation_ref": "o-alarm", "reuse_level": "result"}],
             }]}
 
     agent = ReviewAgent([

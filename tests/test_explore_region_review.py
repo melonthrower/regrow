@@ -292,6 +292,10 @@ def test_known_variant_uncertain_element_candidate_fails_closed():
         }],
         "survey_complete": True, "coverage_note": "歧义候选。",
     })
+    ledger.elements["el-foreign"] = Element(
+        "el-foreign", "r1", "rv-foreign", "旧状态控件")
+    raw["page_report"]["regions"][0]["elements"].append({
+        "element_ref": "el-foreign", "name": "旧状态控件", "operations": []})
     report = parse_turn(raw, has_pending_action=False).page_report
     runtime = object.__new__(ExplorationRuntime)
     runtime.ledger = ledger
@@ -301,13 +305,17 @@ def test_known_variant_uncertain_element_candidate_fails_closed():
         def review_element_identities(**_kwargs):
             return {"decisions": [{
                 "candidate_index": 0, "decision": "uncertain",
-                "known_element_ref": "", "reason": "无法确定。",
+                "known_element_ref": "", "reason": "当前截图不足以确认这个候选。",
             }], "reason": "存在歧义。"}
 
     runtime.agent = _UncertainAgent()
-    with pytest.raises(ValueError, match="Element candidate remains uncertain"):
+    with pytest.raises(ValueError, match="Element candidate remains uncertain") as error:
         review_page_report_element_candidates(runtime.ledger, runtime.agent,
             report=report, state_id="s1", screenshot=b"current")
+    message = str(error.value)
+    assert "el-foreign" in message and "rv1" in message
+    assert "歧义候选" in message and "当前截图不足以确认这个候选" in message
+    assert len(message) <= 500
 
 
 def test_region_review_reuses_explicit_operation_target_alias(monkeypatch, ):

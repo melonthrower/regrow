@@ -48,6 +48,9 @@ restore 时清除，不写入 ledger，不增加模型输出字段。主 Prompt 
 通过后才结束 pending 并执行既有预算收束。任一动作/清单引用或参数检查失败，恢复原图并保存真实
 动作的 after 证据；不会把新 State、Region 或 Operation 完成提前保存到 checkpoint。
 清单错误使用现有纠正卡，`field_path=page_report` 或其子项；计数仍绑定原 attempt_ref。
+Element 审核不确定时，原错误文本现在给出报告位置、控件名称、Region/Variant 和 Reviewer 理由。
+同轮提交的外来 Element ref 通过已有查找函数检查，并与未确认候选一起反馈；仍不接受 uncertain。
+没有增加角色、输出字段或纠正次数，其他错误格式处理保持原样。
 合法的不完整清单允许提交；未附带清单的合法恢复回执仍可先结算，再继续原来的 resume 清点流程。
 后续独立的 Region 身份审核和下一动作授权保持原合同，不因下一动作被拒而撤销已接受的观察事实。
 
@@ -83,8 +86,11 @@ runtime 的第一条反馈只保留 `Element candidate remains uncertain`，未�
 
 最终 a303 为 uncertain，正式当前位置仍是 Date & Time；真实前后图保留，错误控件未写入正式图。
 这证明拒绝与保守释放生效，也暴露了模型看图/引用错误及纠正信息不够具体的问题，不能把 GUI 已到达
-当作清单已经合法。本轮只记录证据，没有增加纠正次数或改写结果。证据位于
+当作清单已经合法。该次实机试验只记录证据，没有增加纠正次数或改写结果。证据位于
 `artifacts/runs/settings_shared_route_live_e3ed04c1_20260905/route/`。
+
+精确反馈现已用本次真实报告离线重放：同一条错误同时指出错误 Variant 的 ref 和未确认的 Back 候选。
+保留旧格式错误处理和原纠正预算；没有新增通用错误处理层，尚未进行新一轮实机验证。
 
 ## 验收
 

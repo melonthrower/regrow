@@ -10,7 +10,7 @@ Region Reviewer 全局复核后作为路线起点。已有保存帧与2026-09-05
 ## 目标
 
 路由目标从“到达某个已知 Page/State”提升为“到达目标 Region”。即使当前界面从未探索，
-只要其中一个 Region 与它的当前本地 Operation 能复用已有身份，框架也能从已验证关系中
+只要其中一个 Region 与它的当前本地 Operation 已有真实路线证据或明确的结果复用授权，框架也能从已验证关系中
 选择下一跳；每一步仍基于 fresh screenshot 定位并验证真实落地。
 
 ## 唯一图真值
@@ -75,9 +75,11 @@ Alarms Variant / Add Alarm      -> 新建闹钟 Region
 Timer Variant / Add Timer       -> 新建计时器 Region
 ```
 
-Operation 是否共享由完整截图中的功能对象、当前职责和直接效果决定，不按名称设置例外。若同一 CanonicalOperation 在多个已验证
-Variant 上具有相同 reveal/hide 效果，新出现的 Variant 可通过当前本地 binding 复用该关系；
-若效果签名冲突且当前 Variant 没有直接证据，路由必须返回 ambiguous，不猜测。
+Operation 是否共享由完整截图中的功能对象、当前职责和直接效果决定，不按名称设置例外。跨 Variant
+共享 canonical identity、Operation 的 verified 状态或唯一已观测 reveal/hide 签名都不单独授权落点复用。
+没有当前 Variant 的直接证据时，还必须有已有 `variant_operation_result_reused` 记录，
+直接将当前 Operation 的结果授权指向该真实 Transition 的源 Operation；两者仍须属于同一 Region 和 canonical。
+即使已有 result 授权，同 canonical 的已观测效果签名冲突时仍返回 ambiguous，不猜测。
 
 ## 路由
 
@@ -85,7 +87,7 @@ Variant 上具有相同 reveal/hide 效果，新出现的 Variant 可通过当�
 
 1. 枚举当前可见 Variant 的本地 Operation；
 2. 查找同 Region、同 CanonicalOperation 的已验证 Region 关系；
-3. 精确 Variant 优先；没有精确证据时，只允许复用效果签名唯一的 canonical 关系；
+3. 精确 Variant 优先；没有精确证据时，只允许复用效果签名唯一、且有当前本地 Operation 直接 result 授权的真实关系；
 4. 第一跳可从新登记、此前未见的 State 发出；其后的目标 State 与 occurrence 来自真实证据；
 5. BFS 以目标 Region 是否可见为完成条件，返回每跳的本地 owner、目标 Region 和证据；
 6. runtime 把路线投影到任务卡，Luna仍在每张 fresh screenshot 中重新定位当前 owner；
@@ -93,11 +95,11 @@ Variant 上具有相同 reveal/hide 效果，新出现的 Variant 可通过当�
 
 Page 不作为路由节点，只提供候选 Region 分组与语义上下文。
 
-## 当前已确认风险
+## 已确认问题与当前修复边界
 
 2026-09-05 固定 `e3ed04c1` 的 Settings 试验中，保存帧生成的路线为 Applications -> 返回 -> Network。
 第二跳实际借用旧 a28：Privacy/Connectivity 的 o317 返回后确实出现 Network。旧 ev256 仅把
-o317 与 Applications 的 o279 以 identity 级别共享。当前路由没有区分该授权与 result 共享，因同 co
+o317 与 Applications 的 o279 以 identity 级别共享。当时路由没有区分该授权与 result 共享，因同 co
 只有一个已观测效果签名，便将 Privacy 的完整落点用于 Applications Variant。
 
 本机人工控制的两次点击证明：从 Date & Time 搜索界面进入 Applications/Accerciser，再点击返回，
@@ -105,8 +107,10 @@ o317 与 Applications 的 o279 以 identity 级别共享。当前路由没有区
 这是与 Luna 自主试跑分开的因果检查；没有回滚原 VM 快照，结论限定为该计划在当前环境不成立。
 原 a28 的截图和边本身正确，不应删除或改写；需要审查的是跨 Variant 的效果复用范围。
 
-共享 Region、共享命令身份以及未观察到冲突，都不能单独证明某个具体落点可复用。该风险目前只记录，
-没有修改路由算法、引入按钮名例外或增加模型角色。证据见
+共享 Region、共享命令身份以及未观察到冲突，都不能单独证明某个具体落点可复用。2026-09-05 的修复
+使用既有 result 复用事件限制跨 Variant 路线；原 a28 仍作为其真实来源 Variant 的有效边。
+本次只保留 identity 不得借用落点、明确 result 授权仍可使用路线的关键回归；沿用已有冲突检查。
+该修复尚未实机重跑，不代表完整恢复验收通过。原故障证据见
 `artifacts/runs/settings_shared_route_live_e3ed04c1_20260905/` 的 controlled 图组、summary.json 与原 a28 图。
 
 ## 输出
@@ -121,7 +125,7 @@ o317 与 Applications 的 o279 以 identity 级别共享。当前路由没有区
 ## 验收
 
 - World/Alarms/Timer 共用主导航 Region，但三个 Add 只能使用各自 Variant 与 CanonicalOperation；
-- 从一个新 State 复用已知 Region 与 stable canonical effect 时能得到第一跳；
+- 从一个新 State 以明确 result 授权复用既有真实 canonical effect 时能得到第一跳；仅 identity 共享不得借用落点；
 - canonical effect 冲突时新 Variant 不得到路线；
 - 一个动作可同时 reveal/hide 多个 Region；
 - Page 分组是 Region 并集，State 仍保留真实可见子集；

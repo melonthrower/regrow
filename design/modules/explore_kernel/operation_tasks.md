@@ -1,6 +1,6 @@
 # 内部 Operation Task 与探索焦点
 
-最后更新：2026-09-04
+最后更新：2026-09-05
 
 ## 层级与真值
 
@@ -76,9 +76,10 @@ Luna根据精确任务卡探索 Back、Cancel、Delete、导航或环境恢复�
 
 若当前不在来源，任务卡从 Region可见性关系规划到目标 Region与目标 canonical binding。精确来源
 Variant证据优先；此前未见 State中的新 Variant只有在当前本地 Operation共享 canonical identity，
-且该 canonical的已验证 reveal/hide效果签名唯一时才能复用。效果冲突则保持 ambiguous。
-该唯一签名条件尚不足以证明跨 Variant 落点可复用：2026-09-05 Settings 实机对照已发现仅 identity
-共享的返回操作被套用另一 Variant 的完整落点，见 `region_routing_design.md` 的当前风险；本轮未改此规则。
+该 canonical 的已验证 reveal/hide效果签名唯一，且已有 `variant_operation_result_reused` 直接结果复用记录
+连接到真实 Transition owner 时才能复用。只有 identity 配对或 verified 状态不足以授权落点。
+效果冲突仍保持 ambiguous。2026-09-05 Settings 实机对照暴露的 identity 跨 Variant 错用落点已加此
+离线门禁；原真实边保留，尚未实机重跑，见 `region_routing_design.md`。
 
 同一焦点中，一个非焦点 Operation 已有真实 success 后不得再次执行；换坐标或绕回同一表面不绕过。
 Luna必须返回精确来源 State、选择另一个尚未成功的准备操作，或如实留下 gap。框架不因替代操作

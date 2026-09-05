@@ -14,10 +14,14 @@ from gui_rewalk.src.core.explore.models import (
     ActionAttempt,
     CanonicalOperation,
     PageState,
+    Region,
+    RegionOccurrence,
+    RegionVariant,
     Task,
     Transition,
 )
 from gui_rewalk.src.core.explore.region_routes import plan_region_route
+from gui_rewalk.src.core.explore.resume import prepare_resume_region_rediscovery
 from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
 from gui_rewalk.src.core.explore.tasks import TaskScheduler
 
@@ -394,3 +398,38 @@ def test_pending_context_exposes_history_refs_for_the_actual_return_path():
     assert states["s1"]["known_regions"][0]["name"] == ledger.regions["r1"].name
     assert "known_regions" not in states["s3"]
     assert context["当前页面已登记内容"] == {}
+
+
+def test_resume_context_recalls_last_observed_state_refs_without_live_position():
+    ledger = _seed_ledger()
+    ledger.states["s30"] = PageState("s30", "p1", "Search open", "Search", "search.png")
+    ledger.states["s31"] = PageState("s31", "p1", "Unrelated", "Other", "other.png")
+    ledger.pages["p1"].state_ids.extend(["s30", "s31"])
+    for region_id, name in [("r100", "Toolbar"), ("r102", "Navigation")]:
+        occurrence_id, variant_id = f"occ-{region_id}", f"rv-{region_id}"
+        ledger.regions[region_id] = Region(region_id, name, name)
+        ledger.region_variants[variant_id] = RegionVariant(variant_id, region_id)
+        ledger.occurrences[occurrence_id] = RegionOccurrence(
+            occurrence_id, region_id, "s30", name, name, variant_id)
+        ledger.states["s30"].region_occurrence_ids.append(occurrence_id)
+    ledger.event("region_review_observed", state_id="s30")
+    ledger.current_state_id = "s30"
+    task = ledger.operation_task("o1")
+    prepare_resume_region_rediscovery(ledger)
+
+    context = build_agent_context(
+        ledger, task, "target", app_name="fixture", platform="desktop",
+        pending_attempt_id="", correction="", rejection_count=0, rejection_limit=4,
+        rediscovering=True,
+    )
+
+    states = {s["state_ref"]: s for s in context["已知页面图"]["states"]}
+    assert states["s30"]["known_regions"] == [
+        {"region_ref": "r100", "name": "Toolbar"},
+        {"region_ref": "r102", "name": "Navigation"},
+    ]
+    assert "known_regions" not in states["s1"]
+    assert "known_regions" not in states["s31"]
+    assert context["当前页面已登记内容"] == {}
+    assert ledger.current_state_id == ""
+    assert "历史引用目录，不证明当前可见" in context["状态栏"]

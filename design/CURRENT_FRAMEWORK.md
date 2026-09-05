@@ -100,6 +100,10 @@ State 归属，不再调用纯文字 Page Resolver，也不因 Page 文字分歧
 主 Agent重判 State，也不因当前是操作任务而提前丢弃新事实。是否新建 State 由看图的主 Agent判断；完全没有
 事实变化、动作或结算的重复清单仍提示进展。主 Agent在新 State 清单中明确引用的旧 region_ref，连同真实来源
 Region，均不受普通候选文字筛选或数量上限过滤；引用本身不证明相同，仍由完整截图 Reviewer确认。
+已知 State 的增量新区块审核还必带该 State 原有且不在本批待审侧的 Region，避免跨 State shortlist 排除正确旧候选。
+pending 输入只为动作来源、最近真实进入边的来源及同一 Operation 已知落点附上历史 Region ref/名称目录；
+目录不证明当前可见，也不携带历史控件清单。主 Agent看当前图确认返回已知 State 后可直接复制旧 ref。
+Reviewer 明确完整组件复用后，只在本次所审 Variant 的 State 中收束重复 occurrence；不按名称或截图相似度自动合并。
 普通长页仍由主 Agent每滚动一次观察一次；新 Region 在调查期间逐帧登记并累计，survey_complete=true 后
 批量复核全部待审候选，不只取最后一轮新增项。ledger.events 保存候选、实际观察操作、截图和来源 Attempt 引用，
 随 checkpoint 恢复；重启定位可先审当前需要的区块。只补旧 Region 元素不重审 Region 身份。

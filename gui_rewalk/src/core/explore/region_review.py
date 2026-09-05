@@ -14,7 +14,11 @@ from .artifacts import ArtifactStore
 from .contracts import PageReport
 from .ledger import ExplorationLedger
 from .models import Operation
-from .regions import merge_region_identity, shortlist_region_candidate_occurrences
+from .regions import (
+    coalesce_complete_region_occurrences,
+    merge_region_identity,
+    shortlist_region_candidate_occurrences,
+)
 from .region_routes import refresh_transition_region_effects
 
 
@@ -180,7 +184,13 @@ def build_region_identity_payload(
         current_region_ids=current_region_ids,
         prefer_same_page=not rediscovering,
     )
-    forced_candidates = []
+    # A known State's pre-existing Regions must be available for an incremental
+    # candidate; the cross-State shortlist intentionally excludes them.
+    forced_candidates = [
+        (item.region_id, item.occurrence_id)
+        for item in ledger.state_occurrences(state_id)
+        if item.region_id not in current_region_ids
+    ]
     for candidate in source_candidates:
         if not any(item[0] == candidate[0] for item in forced_candidates):
             forced_candidates.append(candidate)
@@ -902,6 +912,17 @@ def apply_region_identity_result(
                 "两个全部标为 reconstructing_fragment 的当前片段共同重构"
                 f"（候选 Region {known}）")
     for known, current_ids in reuse.items():
+        complete_variants = {
+            item.get("current_variant_ref") for item in payload["current_regions"]
+            if item["current_region_ref"] in current_ids
+            and component_relations[item["current_region_ref"]] == "same_complete_component"
+        }
+        complete_states = {
+            occurrence.state_id
+            for occurrence in ledger.occurrences.values()
+            if occurrence.region_id in current_ids
+            and occurrence.variant_id in complete_variants
+        }
         ledger = merge_region_identity(
             ledger,
             current_region_ids=current_ids,
@@ -911,6 +932,8 @@ def apply_region_identity_result(
             shared_result_texts=operation_result_texts.get(known, {}),
             reason="；".join(reasons[known]),
         )
+        for state_id in sorted(complete_states):
+            coalesce_complete_region_occurrences(ledger, known, state_id)
     for attempt_ref, revealed_region_ids in revealed_by_attempt.items():
         incoming_transition = next(
             item for item in ledger.transitions

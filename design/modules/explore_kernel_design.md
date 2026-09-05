@@ -76,7 +76,8 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 
 旧实验日志和实施计划中的 `test_explore_kernel.py::test_name` 是历史定位；当前可按同一函数名在上述文件查找。
 模块整理之后，已按用户批准完成桌面输入替换、pending 新观察及位置/回执/清单的提交边界修复；
-当前只有本地离线验证。同 State 候选与进展判断仍沿用原行为，独立工作区实验提交没有整体并入。
+上述三项修复只有本地离线验证。同 State Region 候选另已修复，并用 Luna 保存帧调用及离线落账验证；
+尚未重新进行完整应用遍历。进展判断仍沿用原行为，独立工作区实验提交没有整体并入。
 
 跨页面清点、Region/Operation identity、Task 物化与 Scheduler 的下一版已批准设计见
 [Foreground Region、任务复用与覆盖优先调度设计](explore_kernel/foreground_task_reuse_design.md)。

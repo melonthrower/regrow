@@ -4,6 +4,7 @@
 import json
 
 from gui_rewalk.src.core.explore.status import (
+    build_agent_context,
     build_task_view,
     current_page_record,
     pending_action_record,
@@ -371,3 +372,25 @@ def test_main_context_sends_routes_only_when_current_task_needs_navigation():
     away = runtime._context(task, "target")
     assert away["已知页面图"]["connections"] == [{
         "from": "s1", "to": "s2", "action": "开始按钮"}]
+
+
+def test_pending_context_exposes_history_refs_for_the_actual_return_path():
+    ledger = _seed_ledger()
+    ledger.states["s2"] = PageState("s2", "p1", "Dialog", "Active dialog", "dialog.png")
+    ledger.states["s3"] = PageState("s3", "p1", "Unrelated", "Other state", "other.png")
+    ledger.pages["p1"].state_ids.extend(["s2", "s3"])
+    ledger.transitions.append(Transition("e1", "s1", "s2", "a0", {}, "Opened dialog"))
+    ledger.current_state_id = "s2"
+    ledger.attempts["a1"] = ActionAttempt(
+        "a1", "", "s2", "recover", {"kind": "back"}, "before.png")
+
+    context = build_agent_context(
+        ledger, None, "target", app_name="fixture", platform="desktop",
+        pending_attempt_id="a1", correction="", rejection_count=0, rejection_limit=4,
+    )
+
+    states = {s["state_ref"]: s for s in context["已知页面图"]["states"]}
+    assert states["s1"]["known_regions"][0]["region_ref"] == "r1"
+    assert states["s1"]["known_regions"][0]["name"] == ledger.regions["r1"].name
+    assert "known_regions" not in states["s3"]
+    assert context["当前页面已登记内容"] == {}

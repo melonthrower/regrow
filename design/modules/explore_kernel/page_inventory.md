@@ -69,6 +69,9 @@ Region Reviewer 的 `trigger_or_result` 因果关系连接，不能把新结果 
 对象必须复制当前页面卡已有ref。新Page/State若认为已有Region延续，可携带其region_ref作为复用提示；runtime
 不会直接接受，而是清空为临时Region候选并交给既有Region Reviewer，来源element_ref同时清空。
 明确引用的旧 Region 提示随候选保存，进入批量审核时不受文字分数或普通 shortlist 数量限制。
+返回已知 State 时，可从 pending 输入的历史 Region ref/名称目录取回引用，再按最新截图确认可见性。
+仍提交空 Region ref 而产生新候选时，既有 Reviewer 必带该 State 原有 Region；只有其明确确认完整组件
+相同才复用并收束同 State 重复 occurrence，不按名称或截图相似度自动决定身份。
 普通不完整清单不因这类提示立即加一次审核；重启定位仍可提前处理当前需要的区块。
 实际落账时，非空region_ref必须属于当前State occurrence，非空
 element_ref必须属于该Region当前Variant，跨State/Variant引用fail closed。

@@ -342,6 +342,10 @@ def _merge_variant_operation(
         element = ledger.elements[duplicate.element_id]
         element.operation_ids = [
             item for item in element.operation_ids if item != duplicate_id]
+        if not element.operation_ids:
+            ledger.regions[region_id].element_ids.remove(element.element_id)
+            ledger.region_variants[element.variant_id].element_ids.remove(element.element_id)
+            del ledger.elements[element.element_id]
     region = ledger.regions[region_id]
     region.operation_ids = [
         item for item in region.operation_ids if item != duplicate_id]
@@ -430,6 +434,40 @@ def _coalesce_region_variants_by_state(
                 duplicate_id=operation_id,
                 reason=reason,
             )
+
+
+def coalesce_complete_region_occurrences(
+    ledger: ExplorationLedger,
+    region_id: str,
+    state_id: str,
+) -> None:
+    """Keep one State occurrence after explicit complete-component reuse."""
+    occurrences = [
+        item for item in ledger.state_occurrences(state_id)
+        if item.region_id == region_id
+    ]
+    if len(occurrences) < 2:
+        return
+    owner = occurrences[0]
+    duplicates = {item.occurrence_id for item in occurrences[1:]}
+    for record in [*ledger.elements.values(), *ledger.operations.values()]:
+        if not duplicates.intersection(record.source_occurrence_ids):
+            continue
+        record.source_occurrence_ids = list(dict.fromkeys(
+            owner.occurrence_id if ref in duplicates else ref
+            for ref in record.source_occurrence_ids
+        ))
+    region = ledger.regions[region_id]
+    variant = ledger.region_variants[owner.variant_id]
+    for refs in (ledger.states[state_id].region_occurrence_ids,
+                 region.occurrence_ids, variant.occurrence_ids):
+        refs[:] = [ref for ref in refs if ref not in duplicates]
+    for occurrence_id in duplicates:
+        del ledger.occurrences[occurrence_id]
+    ledger.event(
+        "region_occurrences_coalesced", region_id=region_id, state_id=state_id,
+        occurrence_id=owner.occurrence_id, merged_occurrence_ids=sorted(duplicates),
+    )
 
 
 def merge_region_identity(
@@ -673,6 +711,7 @@ def merge_operation_identity(
 
 
 __all__ = [
+    "coalesce_complete_region_occurrences",
     "merge_operation_identity",
     "merge_region_identity",
     "neighboring_region_candidates",

@@ -656,6 +656,28 @@ def build_agent_context(
     rediscovering: bool = False,
 ) -> Dict[str, Any]:
     graph = known_graph(ledger)
+    pending = ledger.attempts.get(pending_attempt_id)
+    if pending is not None:
+        region_states = {pending.source_state_id}
+        incoming = next((
+            edge for edge in reversed(ledger.transitions)
+            if edge.target_state_id == pending.source_state_id
+        ), None)
+        if incoming is not None:
+            region_states.add(incoming.source_state_id)
+        operation_ref = pending.action.get("operation_ref")
+        if operation_ref:
+            region_states.update(
+                edge.target_state_id for edge in ledger.transitions
+                if edge.source_state_id == pending.source_state_id
+                and edge.action.get("operation_ref") == operation_ref
+            )
+        for state in graph["states"]:
+            if state["state_ref"] in region_states:
+                state["known_regions"] = [
+                    {"region_ref": item.region_id, "name": item.name}
+                    for item in ledger.state_occurrences(state["state_ref"])
+                ]
     needs_route = bool(
         task is not None
         and not (task.kind == "explore_operation"
@@ -679,6 +701,8 @@ def build_agent_context(
         status_bar += (
             "\n- 页面清点证据：page_report 只根据图2；图1只用于"
             "结算，动作前页面的详细控件清单已省略。"
+            "已知页面图的 known_regions 只是历史引用目录，不证明当前可见；"
+            "图2确认为已知 State 时才复制对应 Region ref。"
         )
     context = {
         "图片": (

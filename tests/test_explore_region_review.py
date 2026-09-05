@@ -34,6 +34,7 @@ from .explore_fixtures import (
     _known_screen,
     _new_screen,
     _png,
+    _report,
     _region_relation_payload,
     _region_reveal_runtime,
     _seed_ledger,
@@ -1254,3 +1255,107 @@ def test_explicit_region_hint_reaches_reviewer_without_text_match(
     assert runtime.ledger.states["s2"].survey_complete is False
     assert runtime.ledger.occurrences["ro2"].region_id == "r2"
     assert runtime.resume_region_rediscovery_required is True
+
+
+def _same_state_candidate(tmp_path):
+    ledger = _seed_ledger()
+    artifacts = ArtifactStore(str(tmp_path))
+    frame = artifacts.save_frame(_png("white"))
+    ledger.states["s1"].screenshot_ref = frame
+    report = _report()
+    report["regions"][0]["name"] = "Same controls described differently"
+    proposal = parse_turn(
+        _turn(screen=_known_screen(), page_report=report),
+        has_pending_action=False,
+    ).page_report
+    added = apply_page_report(ledger, state_id="s1", report=proposal, screenshot_ref=frame)
+    assert added.ok, added.issue
+    assert list(added.new_region_ids) == ["r2"]
+    return added.ledger, artifacts
+
+
+def test_known_same_state_region_is_a_candidate_not_the_new_region(tmp_path):
+    ledger, artifacts = _same_state_candidate(tmp_path)
+
+    payload, screenshots, allowed = build_region_identity_payload(
+        ledger, artifacts, state_id="s1", current_region_ids=["r2"],
+        current_screenshot=_png("white"),
+    )
+
+    assert allowed == {"r1"}
+    assert [r["known_region_ref"] for r in payload["known_region_candidates"]] == ["r1"]
+    assert len(screenshots) == 1
+
+
+def test_current_batch_regions_are_not_offered_to_each_other(tmp_path):
+    ledger, artifacts = _same_state_candidate(tmp_path)
+    raw = _report()
+    raw["regions"][0]["name"] = "Another current proposal"
+    report = parse_turn(_turn(screen=_known_screen(), page_report=raw),
+                        has_pending_action=False).page_report
+    ledger = apply_page_report(ledger, state_id="s1", report=report).ledger
+
+    _payload, _images, allowed = build_region_identity_payload(
+        ledger, artifacts, state_id="s1", current_region_ids=["r2", "r3"],
+        current_screenshot=_png("white"),
+    )
+
+    assert allowed == {"r1"}
+
+
+class _Reviewer:
+    def __init__(self, reuse):
+        self.reuse = reuse
+        self.calls = 0
+
+    def correspond_regions(self, **kwargs):
+        self.calls += 1
+        assert {r["known_region_ref"] for r in kwargs["payload"]["known_region_candidates"]} == {"r1"}
+        return {"decisions": [{
+            "current_region_ref": "r2", "known_region_ref": "r1" if self.reuse else "",
+            "decision": "reuse" if self.reuse else "separate",
+            "component_relation": "same_complete_component" if self.reuse else "different_component",
+            "causal_relation": "none", "reason": "Screenshot comparison result.",
+            "shared_operations": [{
+                "current_operation_ref": "o2", "known_operation_ref": "o1", "reuse_level": "identity",
+            }] if self.reuse else [],
+        }]}
+
+
+def test_same_state_complete_reuse_keeps_one_occurrence_and_no_empty_element(tmp_path):
+    ledger, artifacts = _same_state_candidate(tmp_path)
+    reviewer = _Reviewer(True)
+
+    accepted = review_region_identity(
+        ledger, reviewer, artifacts, state_id="s1", current_region_ids=["r2"],
+        screenshot=_png("white"),
+    )
+
+    assert reviewer.calls == 1
+    assert list(accepted.regions) == ["r1"]
+    assert accepted.states["s1"].region_occurrence_ids == ["ro1"]
+    assert list(accepted.occurrences) == ["ro1"]
+    assert list(accepted.elements) == ["el1"]
+    assert list(accepted.operations) == ["o1"]
+    assert accepted.operations["o1"].source_occurrence_ids == ["ro1"]
+    assert accepted.elements["el1"].source_occurrence_ids == ["ro1"]
+    accepted.save(tmp_path / "accepted.json")
+    restored = type(accepted).load(tmp_path / "accepted.json")
+    assert len(restored.state_occurrences("s1")) == 1
+    assert list(restored.region_variants) == ["rv1"]
+
+
+def test_same_state_same_name_stays_separate_when_reviewer_does_not_reuse(tmp_path):
+    ledger, artifacts = _same_state_candidate(tmp_path)
+    ledger.regions["r2"].name = ledger.regions["r1"].name
+    ledger.occurrences["ro2"].name = ledger.occurrences["ro1"].name
+    reviewer = _Reviewer(False)
+
+    accepted = review_region_identity(
+        ledger, reviewer, artifacts, state_id="s1", current_region_ids=["r2"],
+        screenshot=_png("white"),
+    )
+
+    assert reviewer.calls == 1
+    assert len(accepted.state_occurrences("s1")) == 2
+    assert list(accepted.operations) == ["o1", "o2"]

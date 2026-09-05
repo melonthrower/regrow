@@ -1,6 +1,6 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
-最后更新：2026-09-04
+最后更新：2026-09-05
 
 ## 当前原则
 
@@ -50,6 +50,11 @@ API `cached_tokens`，不能从消息形状推断。
 不再发送动作前来源 State 的详细控件清单，page_report 只根据图2清点。输出前逐项确认每个
 Element/Operation 在当前最新截图真实可见，其他 Page/State/Variant 或共享 Region 的旧按钮不能作为当前
 可见证据。动态状态栏在每个 pending 轮重复这一条，避免页面切换时把来源页清单复制到目标页。
+
+pending 时，在已知页面图的相关 State 行增加 `known_regions` 历史目录，每项只有 Region ref 和名称。
+范围来自账本中动作来源 State、最近真实进入该 State 的来源，以及同一来源 Operation 的已知落点；
+不遍历全图发送详细清单。主 Agent 先从图2确认已知 State 与当前可见组件，再复制目录中的 ref。
+目录不表示当前可见，不新增模型输出字段、持久字段或召回模型调用；空 Element ref 仍走既有批量审核。
 
 `Semantic Exploration Focus` 是全局图的 scheduler/context projection，不是第二张图，也不
 持久化新的任务类型。它可表达 `Clock -> Alarm -> Alarm Editor -> Repeat selector` 这样的

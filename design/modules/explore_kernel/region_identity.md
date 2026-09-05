@@ -38,6 +38,8 @@ Region 合并会同步改写 ActionAttempt、Transition 和 HistoryItem 中引�
    代表 State 的上限过滤。文字检索只补充其他候选，不作为阻塞清单或判定身份的门禁。
    明确引用只表示待核对，仍由 Reviewer 看图决定是否复用；历史截图缺失时记录具体候选/State 的
    region_candidate_screenshot_unavailable，不凭编号或文字自动合并。
+   已知 State 中补报新区块时，该 State 原有且不在本批待审侧的 Region 同样是必带候选；
+   跨 State shortlist 仍只补充其他 State，不再让其排除同 State 的正确旧候选。本批新区块不互作旧候选。
 2. 输入本批区块实际出现过的完整截图、shortlist 候选的代表截图，以及两边名称、Variant 编号和摘要。
    当前 Region 的 images 指明其观察图，每条 Operation 的 images 指明该操作可见的图；图1只是最新帧，不代表整批同时可见。
    从后向前选择足以覆盖待审区块和已见操作的观察帧；完全相同的图片只传一次，不拼接长图，也不复制历史全图。
@@ -118,6 +120,11 @@ runtime只校验明确配对和结构引用，不再按singleton或精确字符�
 State 的同一个 RegionVariant。两个片段里的本地 Operation 若已由 Reviewer 配到同一 `CanonicalOperation`，且待删除项
 尚无真实 ActionAttempt，则只保留一个代表本地 Operation、合并来源 occurrence，并删除重复任务；不同 canonical 身份的
 状态专属操作继续留在该 Variant。不同 State 的 Variant 不做这种物理收束，只共享 canonical 命令身份。
+
+若 Reviewer 明确以 `same_complete_component` 复用同 State 原有 Region，保留一个 occurrence，并改写
+Element/Operation 的来源引用。只处理本次被审核 Variant 所在的 State，不把本帧判断传播到其他 State；
+`separate/uncertain` 不收束，片段重构沿用原规则。删除已确认重复且没有真实 Attempt 的 Operation 后，
+若其 Element 已无 Operation，一并移除这个空 Element；不借此清理其他历史对象。
 
 `reuse_level=identity` 只共享命令身份。两个 Variant 的本地 Operation 都保留；一边 `verified` 后，调度器把另一边尚未执行的
 任务终止为 `done`，并将该局部 Operation 标成 `recorded`，但不复制结果。这保证同一 canonical 功能只真实执行一次，

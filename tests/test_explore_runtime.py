@@ -673,10 +673,21 @@ def test_pending_landing_accepts_new_regions_without_state_text_recheck(
         } for item in runtime.ledger.events)
 
 
+@pytest.mark.parametrize("change", ["none", "wording", "parameter"])
 def test_redundant_known_report_without_action_requires_immediate_progress(
-        tmp_path):
-    first = _turn(screen=_new_screen(), page_report=_report())
-    waits_again = _turn(screen=_known_screen(), page_report=_report())
+        tmp_path, change):
+    initial_report = _report()
+    repeated_report = _report()
+    if change == "wording":
+        repeated_report["regions"][0].update(
+            summary="同一秒表的另一种描述", memory="显示时间并可开始计时。")
+    elif change == "parameter":
+        initial_report["regions"][0]["operations"][0].update(
+            parameter_status="unknown", parameter_summary="参数尚未观察")
+        repeated_report["regions"][0]["operations"][0].update(
+            parameter_status="observed", parameter_summary="可选择计时模式")
+    first = _turn(screen=_new_screen(), page_report=initial_report)
+    waits_again = _turn(screen=_known_screen(), page_report=repeated_report)
     execute = _turn(
         screen=_known_screen(),
         action={
@@ -712,11 +723,15 @@ def test_redundant_known_report_without_action_requires_immediate_progress(
 
     assert result.status == "complete"
     assert len(env.actions) == 1
-    assert "不能再用 action=null 等待下一轮派发" in agent.contexts[2]["状态栏"]
-    assert any(
+    rejected = any(
         item["kind"] == "redundant_page_report_without_progress_rejected"
         for item in runtime.ledger.events
     )
+    assert rejected is (change != "parameter")
+    if change != "parameter":
+        assert "不能再用 action=null 等待下一轮派发" in agent.contexts[2]["状态栏"]
+    else:
+        assert runtime.ledger.operations["o1"].parameter_status == "observed"
 
 
 def test_active_operation_turn_without_any_progress_is_rejected(tmp_path):

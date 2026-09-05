@@ -5,7 +5,7 @@ import pytest
 
 from gui_rewalk.src.core.explore.status import build_task_view
 from gui_rewalk import run_visual_traversal
-from gui_rewalk.src.core.explore.models import ActionAttempt, Operation, Task
+from gui_rewalk.src.core.explore.models import ActionAttempt, Operation, PageState, Task
 from gui_rewalk.src.core.explore.resume import prepare_resume_region_rediscovery
 from gui_rewalk.src.core.explore.runtime import (
     ExplorationRuntime,
@@ -456,3 +456,60 @@ def test_resume_can_route_from_partial_inventory(tmp_path):
     assert runtime.ledger.tasks["t-survey"].status in {"pending", "active"}
     assert agent.contexts[1]["当前任务精确卡"]["region_route"]["status"] == "ready"
     assert runtime.ledger.attempts["a1"].action["operation_ref"] == "o-unseen"
+    assert not any(
+        event["kind"] == "redundant_page_report_without_progress_rejected"
+        for event in runtime.ledger.events
+    )
+
+
+@pytest.mark.parametrize("new_parameter", [False, True])
+def test_resume_repeated_wording_uses_existing_rejection_budget(tmp_path, new_parameter):
+    ledger = _seed_ledger()
+    focus = TaskScheduler().choose(ledger)
+    ledger.states["s2"] = PageState(
+        "s2", "p1", "恢复时的其他表面", "尚未找到目标入口", "")
+    ledger.pages["p1"].state_ids.append("s2")
+    ledger.current_state_id = "s2"
+    ledger.save(tmp_path / "exploration_ledger.json")
+    screen = {**_known_screen(), "state_ref": "s2"}
+    turns = []
+    last_turn = 5 if new_parameter else 4
+    for index in range(last_turn + 1):
+        report = {
+            "regions": [{
+                "region_ref": "" if index == 0 else "r2",
+                "name": "查找区域", "summary": f"查找区域描述 {index}",
+                "memory": f"已见查找输入框，尚未找到目标路线。说明 {index}",
+                "operations": [{
+                    "action": "input_text", "target": "输入查找文字",
+                    "handling": "record", "reason": "登记当前输入能力",
+                    "parameter_status": "observed" if new_parameter and index >= 4 else "unknown",
+                    "parameter_summary": "代表查询值 x" if new_parameter and index >= 4 else "参数尚未观察",
+                }],
+            }],
+            "survey_complete": False, "coverage_note": "仍缺目标或路线入口",
+        }
+        turns.append((_turn(screen=screen, page_report=report), False))
+    agent = _Agent(turns)
+    runtime = ExplorationRuntime(
+        env=_Env(_png("white"), _png("white")), app_name="fixture",
+        platform="desktop", output_root=str(tmp_path), agent=agent,
+        max_actions=1)
+    runtime.max_turns = len(turns)
+    assert runtime.restore(str(tmp_path / "exploration_ledger.json"))
+
+    runtime.run(runtime.env._get_obs())
+
+    assert runtime.env.actions == []
+    assert runtime.ledger.tasks[focus.task_id].status == ("active" if new_parameter else "failed")
+    rejected = [event for event in runtime.ledger.events
+                if event["kind"] == "redundant_page_report_without_progress_rejected"]
+    assert len(rejected) == 4
+    exhausted = any(event["kind"] == "operation_rejection_budget_exhausted"
+                    for event in runtime.ledger.events)
+    assert exhausted is not new_parameter
+    counts = [event["payload"]["consecutive_count"] for event in runtime.ledger.events
+              if event["kind"] == "action_rejected"]
+    assert counts == ([1, 2, 3, 1] if new_parameter else [1, 2, 3, 4])
+    assert "Region r2 已登记" in agent.contexts[2]["状态栏"]
+    assert runtime.ledger.regions["r2"].memory.endswith(f"说明 {last_turn}")

@@ -1143,13 +1143,21 @@ class ExplorationRuntime:
         return route["status"] == "ready"
 
     def _inventory_facts(self) -> Dict[str, Any]:
+        """Progress comes from bindings and statuses, not rewritten prose."""
         facts = current_page_record(self.ledger)
+        for key in ("page_name", "page_summary", "state_name", "state_summary"):
+            facts.pop(key, None)
         for region in facts.get("regions", []):
+            for key in ("name", "summary", "memory"):
+                region.pop(key, None)
             operations = list(region["region_operations"])
             for element in region["elements"]:
+                element.pop("name", None)
                 operations.extend(element["operations"])
             for operation in operations:
-                operation.pop("parameter_evidence_refs", None)
+                for key in ("target", "reason", "result", "parameter_summary",
+                            "parameter_evidence_refs"):
+                    operation.pop(key, None)
         return facts
 
     def _verified_operation_attempt(
@@ -2278,17 +2286,27 @@ class ExplorationRuntime:
                 self.artifacts.checkpoint(self.ledger)
                 continue
 
+            inventory_progress = bool(
+                page_report is not None
+                and (self._inventory_facts() != inventory_before
+                     or (rediscovering
+                         and not self.resume_region_rediscovery_required))
+            )
             if (page_report is not None
                     and task is not None
                     and task.kind == "explore_operation"
-                    and not rediscovering
                     and turn.previous_action is None
                     and turn.action is None
                     and not turn.current_task_result
                     and not turn.finish
-                    and self._inventory_facts() == inventory_before):
+                    and not inventory_progress):
                 issue = (
-                    "本轮清单没有增加或修改已登记事实；不能再用 action=null "
+                    f"Region {', '.join(inventory.observed_operations)} 已登记，"
+                    "本轮没有新增绑定或状态，请勿重复提交该清单；"
+                    "仍未找到目标绑定或已验证路线。"
+                    "请执行当前可见的导航或恢复动作，或补充未登记的路线入口。"
+                    if rediscovering else
+                    "本轮清单没有新增引用、绑定或状态变化；不能再用 action=null "
                     "等待下一轮派发。请执行当前可见目标，或先恢复到目标区块。"
                 )
                 self.ledger.event(
@@ -2296,10 +2314,13 @@ class ExplorationRuntime:
                     state_id=self.ledger.current_state_id,
                     task_id=task.task_id,
                 )
-                self._record_action_rejection(task, issue)
+                self._record_action_rejection(
+                    self.ledger.tasks[task.task_id], issue)
                 self.artifacts.checkpoint(self.ledger)
                 continue
 
+            if inventory_progress:
+                self._clear_action_rejections()
             active_task = self.ledger.current_task()
             if (active_task is not None
                     and active_task.kind == "explore_operation"

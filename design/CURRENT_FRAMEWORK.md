@@ -97,8 +97,10 @@ State 归属，不再调用纯文字 Page Resolver，也不因 Page 文字分歧
 `identity` 和 `result`，runtime 将它收束为一条并保留更强的 `result`；这只是去除重复表达。
 同一当前 Operation 指向两个不同旧 Operation 时仍拒绝，并把冲突编号交回 Reviewer 纠正。
 已知 State 的有效增量清单直接进入既有 Region/Element 审核与登记，不再用名称、摘要或操作文字的相似度要求
-主 Agent重判 State，也不因当前是操作任务而提前丢弃新事实。是否新建 State 由看图的主 Agent判断；完全没有
-事实变化、动作或结算的重复清单仍提示进展。主 Agent在新 State 清单中明确引用的旧 region_ref，连同真实来源
+主 Agent重判 State，也不因当前是操作任务而提前丢弃新事实。是否新建 State 由看图的主 Agent判断；没有新增引用、
+绑定或状态变化，也没有动作或结算的重复清单会被拒绝，恢复阶段同样适用。纯措辞更新仍可保存，但不重置拒绝预算；
+参数状态改变、清点完成或首次取得恢复许可算进展，清除已有连续拒绝次数，不新增计数器。
+主 Agent在新 State 清单中明确引用的旧 region_ref，连同真实来源
 Region，均不受普通候选文字筛选或数量上限过滤；引用本身不证明相同，仍由完整截图 Reviewer确认。
 已知 State 的增量新区块审核还必带该 State 原有且不在本批待审侧的 Region，避免跨 State shortlist 排除正确旧候选。
 pending 输入只为动作来源、最近真实进入边的来源及同一 Operation 已知落点附上历史 Region ref/名称目录；

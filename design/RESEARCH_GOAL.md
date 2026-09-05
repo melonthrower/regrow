@@ -21,9 +21,16 @@
 
 “能力先行”和“目标先行”描述不同阶段：
 
-- 整体数据构造先探索并验证应用能力，因此是 capability-first；
+- 整体数据构造先探索发现功能并保存已有证据，再设计任务，因此是 capability-first；不要求每项功能先执行；
 - 单次任务合成先确定有意义的最终目标，再反推必要能力，因此是 goal-first；
 - 指令是目标和能力计划的自然语言表达，不是任意 Operation 列表的事后包装。
+
+已对齐的具体设计及代码位置见 [REGION_TRAVERSAL_ALIGNMENT.md](REGION_TRAVERSAL_ALIGNMENT.md)：
+遍历以不同功能与 Region 覆盖为目标，省略同类项、共享区块的重复探索和语义明确的执行；
+通过控件动作导致的 Region 出现、消失及局部变化组织图，并区分外部事件与不确定因果。
+探索经验应跟随 Region/操作按需提供给 Luna，影响后续探索选择，并能被新证据修正。
+采集时图负责指导到达功能 Region，Agent 根据实时界面完成具体操作；未知中间 State 本身不构成失败。
+以上是目标分工，当前采集器、因果建边和经验调度尚未全部对齐。
 
 ## 2. 当前目标方法链
 
@@ -31,22 +38,23 @@
 真实 GUI 视觉探索
   -> Page / State 身份与真实状态连接
   -> canonical Region / Region-owned CanonicalOperation / current RegionVariant-Element binding
-  -> before / action / after 与业务效果证据
+  -> before / action / after：区块变化、动作因果及外部事件观察
+  -> 按 Region / 操作复用经验，指导后续探索并修正旧结论
   -> 保存界面发现、已观察结果及其证据状态的 Capability Graph
   -> 从可实现效果中提出有意义的最终目标
   -> 按 precondition / effect / object binding 选择必要 Capability
   -> 过滤撤销、冲突、冗余和无共同用户目的的组合
   -> 生成自然用户指令
   -> 将 Capability 映射到目标 Region / CanonicalOperation
-  -> 从 Region 可见性关系规划语义路线，并绑定每跳可执行 State occurrence
-  -> 在实机重新 grounding、执行并采集新轨迹
+  -> 从 Region 关系指导到达功能区块，当前截图确认入口与对象
+  -> Agent 根据实时界面执行具体任务，允许未知中间 State，采集新轨迹
   -> 用 success predicate / desired outcome 验证最终结果
   -> 任务成功后独立执行 cleanup；cleanup 不进入用户指令或训练轨迹
 ```
 
-Region 路线只使用带真实 Transition/Attempt 证据的 reveal/hide 关系；第一跳可从一个新 State 中
-已确认复用的 Region/local binding 发出，后续每跳仍由可执行 State occurrence 和 fresh screenshot
-验证。最短关系路径不等于最少总 GUI 动作，也不能替代功能前置条件、效果兼容性或对象绑定判断。
+已知 Region 路线保留真实 Transition/Attempt 和适用上下文，不把前后集合差或外部事件直接写成按钮因果。
+采集不必复现每个历史 State；Agent 根据最新截图确认 Region、目标对象和可执行入口，必要时处理图中未枚举的步骤。
+不确定的新关系不冒充已验证边。最短关系路径不等于最少总 GUI 动作，也不能替代任务前置和结果判断。
 
 ## 3. 当前已验证基础
 
@@ -89,6 +97,8 @@ Region 路线只使用带真实 Transition/Attempt 证据的 reveal/hide 关系�
   28 Region、92 CanonicalOperation、39 Transition。独立批量Operation Reviewer已获得多Region单调用和
   已知页面0调用live证据，但已知State增量新Operation未复核导致bundle同名歧义，故本项仍未完成。
 - [ ] 与 occurrence-level 全量探索、Screen-only 去重以及 SEE 式候选排序/Screen 图比较。
+- [ ] 验证经验闭环：利用已有 Region memory、动作证据和反馈，使 Luna 跳过已覆盖内容、探索差异、
+  修正失败策略和上下文误用；有 memory 字段或日志不等于已实现有效学习，不增加无必要的逐步反思调用。
 
 ### 4.2 目标先行任务合成
 
@@ -106,7 +116,8 @@ Region 路线只使用带真实 Transition/Attempt 证据的 reveal/hide 关系�
 ### 4.3 实机轨迹采集与验证
 
 - [ ] 将选定 Capability 绑定到目标 Region / CanonicalOperation，再绑定当前可执行 RegionVariant / local Operation。
-- [ ] 使用已验证 Region关系选择语义路线，并用 State occurrence执行每跳；缺少关系或效果冲突时保持不可执行，不猜测边。
+- [ ] 使用带上下文和证据的 Region 关系指导到达功能区块；图缺少具体步骤时允许 Agent 根据实时界面继续，
+  不因未知中间 State 停止，也不把未经确认的动作结果写成已验证图关系。
 - [ ] 在真实 GUI 环境重新 grounding 和执行，不直接把历史坐标或旧截图路径当作新轨迹。
 - [ ] 保存任务动作、路线动作、实际落地 State、对象绑定和最终业务效果。
 - [ ] 只有最终 success predicate / desired outcome 得到可见证据时才接受轨迹。

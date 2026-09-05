@@ -10,6 +10,9 @@
 `design/RESEARCH_GOAL.md`。其中未勾选条目是目标或待验证设计，不代表当前框架能力；
 当前可执行真值仍以本文和对应模块文档为准。
 
+本轮已对齐的 Region 遍历、共享组件、动作因果、经验复用及分支采集设计，连同当前代码位置和实现差距，
+见 [REGION_TRAVERSAL_ALIGNMENT.md](REGION_TRAVERSAL_ALIGNMENT.md)。其中目标描述不代表已实现行为。
+
 ## 本分支流程速读（2026-09-05 对齐）
 
 本分支主要开发入口是 `--modular-explore`。下面区分可执行现状与研究目标，避免把旧机制当成不可更改要求。

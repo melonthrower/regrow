@@ -1,6 +1,6 @@
 # Pending 报告纠正与死锁收束
 
-最后更新：2026-09-01
+最后更新：2026-09-05
 
 状态：2026-09-01 已实现结构化 settlement错误、合同纠正卡、两轮上限和保守释放。新鲜 supervised Clock partial run 中2个 settlement错误都在第一轮纠正后正常结算，0次预算耗尽、0次重复GUI动作；运行因另一 ambiguous Timer重复问题被Codex停止，不能替代完整或无监督验收。
 
@@ -38,11 +38,25 @@ forbidden
 correction_count / correction_limit
 ```
 
-纠正轮只允许修改 `previous_action`，不执行新 GUI 动作，不重报 Page inventory。
+纠正轮只修改卡片点名的 `previous_action` 或 `page_report`，不执行新 GUI 动作。
+runtime 用一个临时 AgentTurn 缓存保留首次已通过的位置提案和另一部分报告；纠正成功、保守释放或
+restore 时清除，不写入 ledger，不增加模型输出字段。主 Prompt 只更新纠正字段说明。
+
+## 本轮观察的提交边界
+
+`bind_screen()` 已返回临时 ledger。runtime 在该副本上暂存动作结算，再检查本轮已提交的清单；
+通过后才结束 pending 并执行既有预算收束。任一动作/清单引用或参数检查失败，恢复原图并保存真实
+动作的 after 证据；不会把新 State、Region 或 Operation 完成提前保存到 checkpoint。
+清单错误使用现有纠正卡，`field_path=page_report` 或其子项；计数仍绑定原 attempt_ref。
+合法的不完整清单允许提交；未附带清单的合法恢复回执仍可先结算，再继续原来的 resume 清点流程。
+后续独立的 Region 身份审核和下一动作授权保持原合同，不因下一动作被拒而撤销已接受的观察事实。
+
+`screen.identity=uncertain` 不进入合同纠正计数：保持 pending 并取新截图，仍无法确定时沿用全局
+模型轮次上限。模型请求 wait 时只等待并刷新观察，不再投递原功能动作。
 
 ## 两轮上限
 
-- Luna 第一次合法 JSON 报告若 settlement 失败，返回一张精确纠正卡；
+- Luna 第一次合法 JSON 报告若 settlement 或已提交清单检查失败，返回一张精确纠正卡；
 - 下一次报告仍失败时，框架不再调用 Luna；
 - parser/schema 自身已有一次内部纠正；两次仍无法解析时直接进入相同收束，不启动新的 runtime 轮。
 

@@ -3,13 +3,19 @@
 ## 主循环职责
 
 `runtime.py` 只编排固定顺序：前景检查、选择内部 Task、投影 Semantic Exploration Focus、调用主 Agent、
-暂存 Page/State、按 owner/action 自动结算上一动作、写页面清单、按需调用
+在临时 ledger 中处理 Page/State、上一动作结果和已提交清单，检查通过后发布并释放 pending，再按需调用
 区块身份判断、绑定并投递一个动作、保存 checkpoint。语义判断不散落在循环分支中。
 
 任务卡和完整模型输入由 `status.py` 构造；Region/Element/Operation 身份审核的候选、保存帧与模型结果
 处理由 `region_review.py` 负责；代表提案的校验和 Task 登记位于 `tasks.py`。
 runtime 保留任务切换、pending、位置和纠正状态，通过显式参数调用模块并接受返回的 ledger。
-这次代码归位不改变上述执行顺序，不增加运行期状态、持久字段、模型调用或应用专用规则。
+模块归位本身不改变行为；后续输入、新观察和报告提交边界的当前合同如下。
+
+桌面 input_text 的 CLICK、一次 Ctrl+A 与无坐标 TYPING（空值用 Backspace）只占一个 Attempt。
+位置未确定时保存同一 pending 的 after 证据，模型请求 wait 时沿原等待时长后重新取图；不计新增 GUI
+动作，不强迫确定身份。长期不确定仍由原模型轮次上限返回 partial，缺截图则明确停止。
+位置、动作结果和已提交清单的必要检查通过前不保存临时图或释放 pending；报告失败只保留动作证据、
+原图与纠正事件。合法不完整清单可提交，无清单的恢复回执仍正常结算。
 
 模型动作的非空 `owner_ref` 在当前 State 的 Variant 中唯一解析本地 Operation；解析后的
 `operation_ref` 和内部 purpose 只写 ActionAttempt，不回显为模型决策字段。待结算时 runtime 校验模型报告的
@@ -112,7 +118,9 @@ Operation，并从真实绑定自动更新 Task/completion。绑定 Operation �
 同一 pending Attempt 留在无限纠正循环中。
 模型误填参数时，runtime 在 Operation settlement 前确定性清空未绑定的 `parameter_info`，保存
 `parameter_info_ignored_without_completed_owner` 事件；不从自然语言 reason 推断参数或成功。
-其他 settlement失败保存结构化 `completed_action_report_rejected` 事件。每个 attempt最多接受两份
+其他 settlement 或清单检查失败保存结构化 `completed_action_report_rejected` 事件，点名 previous_action
+或 page_report 并只允许修正相应部分。运行期缓存的原 AgentTurn 在结算、保守释放或 restore 后清除。
+每个 attempt最多接受两份
 合法 JSON语义报告：第一份错误产生纠正卡，第二份错误触发 `pending_report_correction_budget_exhausted`；
 Attempt仍保留唯一 before/action/after，实际 Operation成为 failed gap，pending清空。Agent内部两次
 schema解析都失败视为已耗尽该预算，不再启动额外 runtime模型轮。

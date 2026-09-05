@@ -56,7 +56,7 @@ Region 和 `operation + target` 操作记录，并执行至多一个声明为安
 区块身份、操作任务、动作连接、Agent 上下文和运行产物七个模块。`region_review.py` 负责身份审核的候选、
 截图、模型调用与结果校验，`regions.py` 负责已批准身份的合并；`status.py` 统一构造任务卡和 Agent 上下文，
 `tasks.py` 负责代表项登记与任务调度。`runtime.py` 持有当前运行状态并协调这些模块，不向它们传递整个 runtime。
-对应测试按 `tests/test_explore_*.py` 拆分，具体入口见内核模块索引。本次只整理职责，模型合同、账本与遍历行为不变。
+对应测试按 `tests/test_explore_*.py` 拆分，具体入口见内核模块索引。模块整理本身不改变行为。
 同一主 Agent 先清点新页面状态，
 再执行框架从 `Page State -> canonical Region -> Region-owned CanonicalOperation -> current Element/Region binding`
 账本派发的操作。Page/State 只组织可见 Region 和当前 binding，不拥有或重新分配稳定操作身份。模型传输默认仍为 `--explore-backend qwen_api`；显式选择 `codex_cli` 时复用现有
@@ -276,7 +276,8 @@ pending 动态卡由框架回显精确 `kind/owner_ref/target/direction` 与 sou
 无关弹出干扰优先清理并重新截图，再清点；正在探索的应用前景保留。任务交接的空档允许无任务的非滚动 recover，
 照常记录动作证据但不编造 Task；连续两次无效果则保留恢复 gap，以 partial 停止。本规则不放宽功能操作或滚动绑定。
 重复清单的参数 none/observed 冲突不再让进程异常退出。inventory 事务保持原账本并返回具体
-Region/Element/Operation、旧状态、旧证据和本轮报告，runtime 保存此前已经完成的动作结算后让主 Agent纠正；
+Region/Element/Operation、旧状态、旧证据和本轮报告。runtime 在临时 ledger 中处理位置、动作回执和
+本轮已提交清单，必要检查通过后才发布图事实并释放 pending；错误时保留真实动作与截图，让主 Agent纠正；
 冲突本身仍 fail closed，不根据措辞自动覆盖历史参数证据。
 只有已经由截图 Reviewer 确认共享 CanonicalOperation 的 binding 才按既有规则关闭重复任务；相同 Page、名称和 target 不自动结算。
 待结算动作的 Page/State 由主 Agent 根据最新截图报告；Page 不再有第二个纯文字门禁。
@@ -328,9 +329,14 @@ ambiguous Region路线下同一非焦点实际Operation多次no-effect/uncertain
 同一操作任务连续四轮收到动作合同拒绝且没有真实动作或账本进展时，框架把该操作记为 `failed` 并继续其他任务；
 拒绝理由改写不重置计数。拒绝轮不计作真实 GUI 动作，不生成动作边，状态栏显示当前次数和上限。
 真实 GUI动作后的 pending报告使用独立两轮门禁：settlement以 `error_code/field_path/expected/received`
-返回 `合同纠正卡`，纠正轮只能修改 `previous_action`，不能提交 action/page_report。第二份合法报告仍失败，
+返回 `合同纠正卡`，纠正轮只修改点名的 `previous_action` 或 `page_report`，保持原位置和另一部分，action=null。
+合法的不完整清单及无清单的恢复回执不因该提交边界被禁止。第二份合法报告仍失败，
 或主 Agent内部两次schema解析都失败时，runtime丢弃未绑定声明，将 Attempt保守保存为 no-effect/uncertain，
 把实际 Operation记为 failed gap并释放 pending；同一 GUI动作不会再次投递。
+位置尚为 uncertain 时保持同一 pending，按需等待并取得新截图；不重复原动作，也不将 uncertain
+计入报告格式纠正。持续无法确定时沿用全局模型轮次上限，以 partial/gap 停止。
+桌面 input_text 在一个 Attempt 内执行 CLICK、一次 Ctrl+A、无坐标 TYPING（空文本用 Backspace），
+最终输入不再点击取消选择；pending 卡回显已有目标 text，仍由 Luna 根据新截图判断结果。
 同一活动任务连续两次真实 `recover` 都结算为 `no_effect` 时，不再允许第三次仅换文字或坐标继续恢复；框架把
 该任务记为 `failed` gap、继续其他任务。所有其他任务结束后以 `terminal_gaps/partial` 收尾，不调用额外 Reviewer，
 也不根据程序像素猜测界面是否已经恢复。

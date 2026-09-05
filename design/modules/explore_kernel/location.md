@@ -27,6 +27,12 @@
 结构、已知引用和 State 归属；不再另调一个不看截图的 Page Resolver，也不让 Page 分歧阻塞动作结算。
 新 Region 的稳定身份仍由 Region Reviewer 使用当前和候选完整截图复核。
 
+位置绑定返回临时 ledger。runtime 只有在本轮动作回执和已提交清单通过必要检查后才发布该位置；
+报告被拒绝时不保存临时 Page/State。合法的不完整清单仍可写入并保留 survey 待办。
+位置无法确定时重新取得 observation；若模型请求 wait，沿用已有等待时长后取新图。已有 pending
+保持同一 Attempt，不重复原 GUI 动作，也不把真实 uncertain 当作合同错误累计两次即失败。
+持续不确定仍由原 model_turn_limit 以 partial/gap 收尾，取图失败沿用 screenshot_unavailable。
+
 同一页面的滚动位置、焦点、悬停、时间和普通数值变化不建立新状态；只有后续可执行操作集合或功能组织实质变化时，
 才在已有 Page 下登记新 State。
 

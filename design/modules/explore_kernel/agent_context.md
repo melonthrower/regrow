@@ -27,6 +27,7 @@ API `cached_tokens`，不能从消息形状推断。
 - 最新完整截图；存在 pending Attempt 时再给 before 图；
 - 代码生成的短状态栏；
 - 有 pending Attempt 时，回显精确 `attempt_ref/kind/owner_ref/target/direction` 和动作前 source Region refs；
+  input_text 另回显 Attempt 中已有的 text，供同一次 before/after 结果判断使用；不增加模型输出字段；
   结算时还可更新 after 截图中重新可见的已知 Region，新 Region仍由当前清点写 memory；
 - 有 pending Attempt 且保存过主 Agent 原始 reason 时，附“动作前说明（含预测，不是已验证事实）”；
   精确绑定该 Attempt，不使用当前 Task 的新策略替代，旧记录没有说明时不补造；
@@ -196,8 +197,9 @@ ElementOperation/RegionOperation。普通长页逐帧登记、清点结束后批
 Page/State 时读取持久 binding，不重复审核。Operation Reviewer把 element/target/result视为待核对 hint，
 结合每张完整截图独立判断same/different/uncertain，只有same才允许共享身份或结果。
 
-输入含 `合同纠正卡` 时，模型只重报 `previous_action`，`action/page_report` 必须为 null。框架也会
-丢弃同轮夹带的动作和清单。第二次仍不合法时保守释放 pending并形成 failed gap；reason改写不重置计数。
+输入含 `合同纠正卡` 时，只修正 required_change 指定的 previous_action 或 page_report，action=null。
+修 previous_action 时不重报清单，runtime 沿用原清单；修 page_report 时保留原回执。已检查的位置提案
+在纠正期间保持不变。第二次仍不合法时保守释放 pending并形成 failed gap；reason改写不重置计数。
 
 ## 状态栏
 

@@ -48,7 +48,7 @@ MAIN_SYSTEM_PROMPT = """\
 - function_info可以更新动作前的来源 Region，也可以更新动作后重新可见的已知 Region；新出现的 Region在本轮清点时填写说明。内容简要写能做什么、参数值域、代表结果、新结构和缺失事实。它帮助后续探索和指令生成，但不授权新操作或替代Capability证据。
 - representative_same_kind_required=true且最终代表completed=true时，根据两次截图填写 representative_same_kind=true/false，并用function_info说明机制。true只把两个代表记为verified，其余同类binding记为未执行的代表覆盖；false不批量结算。其他轮填null。
 - parameter_confirmation_required=true且owner completed=true时填写parameter_info；completed=false 时 parameter_info=null，参数状态保持 unknown。无需确认时也填null。
-- 输入含“合同纠正卡”时只修正 previous_action，必须 action=null、page_report=null；不得重复已经执行的 GUI 动作或用新清单绕过错误。实际截图优先，框架负责最终结算。
+- 输入含“合同纠正卡”时按 required_change 只修正 previous_action 或 page_report。修 previous_action 时必须 action=null、page_report=null；修 page_report 时保留原 previous_action，action=null。不得重复已经执行的 GUI 动作或用新清单绕过错误。实际截图优先，框架负责最终结算。
 
 正例：Spotify的导航栏、歌曲列表和底部播放器可同时是三个前景Region。Google Maps在“搜索结果”Region点击地点卡片后出现“地点详情”Region，卡片仍属于来源Region；不能因Page名称未变就把详情并入结果列表。YouTube播放速度先登记全部值并只把0.75x设为explore；取得ref后，以全部速度为member、0.75x和1.25x为两个代表确认单选机制。确认后选替换先选且未出现不同Region，再填representative_same_kind=true，其余速度只作代表覆盖。邮件列表用“任一邮件项”登记一次打开操作；已知页面图只有“收件箱”时，“日历”和“联系人”主导航必须 explore，当前“收件箱”才可 record。
 反例：不要把Gmail写邮件对话框后的收件箱当作当前可操作前景；不要把十封邮件逐条登记；不要把驾车、步行、公交模式当同类后批量完成；不要把会解锁后续核心操作的前置输入仅标为 record；不要点击当前截图中不存在、只在旧截图出现过的目标。

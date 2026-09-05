@@ -90,8 +90,11 @@ Luna用 `region_actions` 报告真实完成后可验证该 RegionOperation，不
 后续未完成报告可带已登记 Region owner 的调查滚动或非滚动恢复动作。
 适配器对完整清点报告上残留的同轮动作做安全归零，原始模型输出仍保存在调试记录中；清单事实继续正常入账，动作不执行。
 已知 Operation 的 `none/observed` 与本轮报告冲突时，inventory保持事务原子并返回具体
-Region/Element/Operation、旧状态/证据和新报告，不让异常退出主循环。runtime保存此前已完成的 pending
-动作结算并把该具体问题交给主 Agent重报；冲突仍不能靠文字相似或新措辞自动覆盖。
+Region/Element/Operation、旧状态/证据和新报告，不让异常退出主循环。同一 pending 的位置、动作结果和
+已提交清单属于一次临时处理：清单不合法时不发布本轮位置或 Operation 完成，真实动作及截图仍保存。
+沿原两轮 pending 纠正预算修 page_report，保留原位置与动作报告；没有 pending 的清单错误只返回具体
+问题并保持原图。合法的 survey_complete=false 清单照常接受，不要求先完成全部探索。
+冲突仍不能靠文字相似或新措辞自动覆盖。
 ElementOperation 不复制到 `region_operations`；Region 的整体能力由框架聚合其子 ElementOperation 和 RegionOperation。跨 Page/State 的共享 Region 只有经过区块身份调用明确配对后，
 才让两个本地 Operation 指向同一个 Region 级 `CanonicalOperation`；不会因为另一页面存在同名控件就自动共享身份或结果。
 动作类型直接使用运行时可执行值（如 `click`、`input_text`），功能语义放在控件名中：

@@ -14,6 +14,12 @@ named-snapshot overlay 会安装并选择仓库锁定的 Appium Settings `Unicod
 直接清空并注入；没有焦点时才 tap 一次，并在 clear/type 前重新读取 input connection。tap 后仍无焦点则返回
 `input_text_target_not_focused`，不输入任何文本。
 
+桌面 `input_text` 在一个语义 Attempt 内执行当前点位 CLICK、一次 Ctrl+A、仅含 text 的 TYPING；
+最终 TYPING 不携带坐标，避免 controller 再次点击取消全选。目标为空字符串时最后执行 Backspace，
+真实清空选择内容。任一步返回 action_error 就停止后续步骤，最后取得的截图交给原 pending 结算；
+Task、Operation 和全局动作预算仍各记一次。pending 卡只在输入动作回显已有目标 text，Luna 用新截图
+核对结果；不新增模型输出字段或独立视觉检查。Android 输入合同保持不变。
+
 模型不填写 purpose 或 Operation ID，只填写 `owner_ref`：
 
 - ElementOperation：当前卡片中的 `element_ref`；
@@ -87,9 +93,11 @@ grounding、改用其他可见 owner、恢复动作或继续目标 Operation。�
 即使模型违反该约束，只要本轮没有任何 completed owner，runtime 也会丢弃无法绑定的
 `parameter_info`，记录 `parameter_info_ignored_without_completed_owner` 后继续保守结算。
 
-owner settlement错误使用结构化 `code/field_path/expected/received`。第一份语义报告失败时，下一轮
-只给同一 pending一张合同纠正卡，Luna只能修改 `previous_action`；runtime确定性清空同轮 action和
-page_report。第二份仍失败时不再调用模型：框架用原 before/action/after保存 no-effect/uncertain，
+owner settlement错误使用结构化 `code/field_path/expected/received`。动作结果和本轮提交的清单先在
+临时 ledger 中处理，通过必要检查才发布位置、清单和动作结果并释放 pending。错误时回到正式账本，
+保留真实 before/action/after。运行期只缓存原 AgentTurn 供纠正，不新增持久状态。
+纠正卡点名 previous_action 或 page_report；只允许修改被拒部分，保持原位置及另一部分，action=null。
+第二份仍失败时不再调用模型：框架用原 before/action/after保存 no-effect/uncertain，
 将实际 Operation/Task标为 failed gap并释放 pending，因此不会重复已经执行的 GUI动作。
 
 Android 同一任务连续两次 `recover` 均无可见效果时，不直接执行第三次 Back/点击恢复。框架先通过

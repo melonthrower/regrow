@@ -70,12 +70,13 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 | 截图审核调用与审核结果校验 | `test_explore_region_review.py` |
 | 调度与 Region 路线 | `test_explore_tasks_routes.py` |
 | 任务卡和模型上下文 | `test_explore_status.py` |
-| 动作、结算与代表项 | `test_explore_actions.py`、`test_operation_centered_settlement.py` |
-| 主循环、恢复与范围 | `test_explore_runtime.py`、`test_explore_resume.py`、`test_explore_scope.py` |
+| 动作、结算与代表项 | `test_explore_actions.py`、`test_explore_desktop_input.py`、`test_operation_centered_settlement.py` |
+| 主循环、报告提交、恢复与范围 | `test_explore_runtime.py`、`test_explore_report_commit.py`、`test_explore_resume.py`、`test_explore_scope.py` |
 | 产物和环境 checkpoint | `test_explore_artifacts.py`、`test_run_checkpoint.py` |
 
 旧实验日志和实施计划中的 `test_explore_kernel.py::test_name` 是历史定位；当前可按同一函数名在上述文件查找。
-模块整理不改变输入替换、pending 原子提交、同 State 候选或等待等行为；独立工作区的实验补丁仍需逐项审批。
+模块整理之后，已按用户批准完成桌面输入替换、pending 新观察及位置/回执/清单的提交边界修复；
+当前只有本地离线验证。同 State 候选与进展判断仍沿用原行为，独立工作区实验提交没有整体并入。
 
 跨页面清点、Region/Operation identity、Task 物化与 Scheduler 的下一版已批准设计见
 [Foreground Region、任务复用与覆盖优先调度设计](explore_kernel/foreground_task_reuse_design.md)。

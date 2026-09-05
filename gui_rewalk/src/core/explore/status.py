@@ -351,6 +351,8 @@ def pending_action_record(
     }
     if representative_same_kind_required:
         result["representative_same_kind_required"] = True
+    if action.get("kind") == "input_text":
+        result["text"] = str(action.get("text") or "")
     return result
 
 

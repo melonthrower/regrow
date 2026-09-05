@@ -155,6 +155,7 @@ class ExplorationRuntime:
         self.resume_region_rediscovery_required = False
         self.pending_report_rejection_counts: Dict[str, int] = {}
         self.pending_report_correction: Dict[str, Any] = {}
+        self._pending_report_turn: Optional[AgentTurn] = None
         self.taskless_recovery_error = ""
 
     def _checkpoint_run_environment(self, ledger: ExplorationLedger) -> None:
@@ -201,6 +202,7 @@ class ExplorationRuntime:
         self.pending_attempt_id = ""
         self.pending_before = b""
         self.resume_region_rediscovery_required = True
+        self._pending_report_turn = None
         self.confirmed_state_id = ""
         self.confirmed_screenshot = b""
         self.artifacts.archive_completion()
@@ -316,6 +318,34 @@ class ExplorationRuntime:
             "不得重复该 GUI 动作。请根据 fresh screenshot 继续其他任务。"
         )
 
+    def _reject_observation_report(
+        self,
+        baseline: ExplorationLedger,
+        turn: AgentTurn,
+        task: Optional[Task],
+        error: Exception,
+        *,
+        screenshot: bytes,
+        frame_ref: str,
+    ) -> None:
+        """Discard staged graph facts while retaining the real action evidence."""
+        self.ledger = baseline
+        if self.pending_attempt_id:
+            attempt = self.ledger.attempts[self.pending_attempt_id]
+            attempt.after_ref = self.artifacts.save_attempt_after(
+                attempt.attempt_id, screenshot)
+            self._pending_report_turn = turn
+            self._handle_pending_report_rejection(
+                turn=turn, task=task, error=error,
+                screenshot=screenshot, frame_ref=frame_ref,
+            )
+        else:
+            self.correction = str(error)
+            self.ledger.event(
+                "page_report_rejected", reason=self.correction,
+                screenshot_ref=frame_ref,
+            )
+
     def _handle_pending_report_rejection(
         self,
         *,
@@ -332,6 +362,8 @@ class ExplorationRuntime:
         counts[attempt_id] = count
         self.pending_report_rejection_counts = counts
         fields = self._report_error_fields(error)
+        inventory_correction = fields["field_path"].startswith("page_report")
+        correction_target = "page_report" if inventory_correction else "previous_action"
         card: Dict[str, Any] = {
             "pending_attempt_ref": attempt_id,
             **fields,
@@ -341,15 +373,19 @@ class ExplorationRuntime:
                 "before/after screenshots are fixed",
             ],
             "required_change": (
-                f"只修正 {fields['field_path']} 后重新提交 previous_action"),
+                f"只修正 {fields['field_path']} 后重新提交 {correction_target}"),
             "forbidden": [
                 "action must be null",
-                "page_report must be null",
+                ("screen and previous_action must stay unchanged"
+                 if inventory_correction else "page_report must be null"),
                 "do not repeat the GUI action",
             ],
             "correction_count": count,
             "correction_limit": MAX_PENDING_REPORT_CORRECTIONS,
         }
+        if getattr(self, "_pending_report_turn", None) is not None:
+            card["accepted_facts"].append(
+                "the location proposal is kept while only the rejected report is corrected")
         self.pending_report_correction = card
         self.ledger.event(
             "completed_action_report_rejected",
@@ -366,7 +402,7 @@ class ExplorationRuntime:
             self.correction = (
                 f"待结算报告字段 {fields['field_path']} 未通过："
                 f"期望 {fields['expected']}，收到 {fields['received']}。"
-                "只修正 previous_action；action/page_report 必须为 null。"
+                f"只修正 {correction_target}；action 必须为 null，其余报告保持不变。"
             )
             return False
         self._force_release_pending_report(
@@ -534,6 +570,7 @@ class ExplorationRuntime:
         *,
         screenshot: bytes,
         frame_ref: str,
+        finalize: bool = True,
     ) -> None:
         if not self.pending_attempt_id or turn.previous_action is None:
             return
@@ -840,6 +877,15 @@ class ExplorationRuntime:
             target_state_id=attempt.target_state_id,
             after_ref=frame_ref,
         )
+        if finalize:
+            self._finish_pending_settlement()
+
+    def _finish_pending_settlement(self) -> None:
+        """Release pending only after the staged observation has been accepted."""
+        if not self.pending_attempt_id:
+            return
+        attempt = self.ledger.attempts[self.pending_attempt_id]
+        task = self.ledger.tasks.get(attempt.task_id)
         self._fail_repeated_no_effect_recovery(task)
         self._fail_repeated_no_effect_operation(task)
         self._fail_exhausted_task(task)
@@ -851,6 +897,7 @@ class ExplorationRuntime:
         self.pending_attempt_id = ""
         self.pending_before = b""
         self.pending_action_error = ""
+        self._pending_report_turn = None
 
     def _fail_repeated_no_effect_recovery(
         self,
@@ -1640,6 +1687,25 @@ class ExplorationRuntime:
         if primitive is None:
             time.sleep(1.0)
             observation = self.env._get_obs()
+        elif action.kind == "input_text" and not is_android(self.platform):
+            parameters = primitive["parameters"]
+            # A coordinate-bearing TYPING would click again and clear selection.
+            text_action = (
+                {"action_type": "TYPING", "parameters": {"text": action.text}}
+                if action.text else
+                {"action_type": "PRESS", "parameters": {"key": "backspace"}}
+            )
+            steps = (
+                {"action_type": "CLICK", "parameters": {
+                    "x": parameters["x"], "y": parameters["y"], "button": "left"}},
+                {"action_type": "HOTKEY", "parameters": {"keys": ["ctrl", "a"]}},
+                text_action,
+            )
+            for index, step in enumerate(steps):
+                observation = self.env.step(
+                    step, pause=2.0 if index == len(steps) - 1 else 0) or {}
+                if observation.get("action_error"):
+                    break
         else:
             observation = self.env.step(primitive, pause=2.0)
         self.pending_action_error = str(
@@ -1738,9 +1804,19 @@ class ExplorationRuntime:
                 continue
             self.model_turns += 1
             if correction_only_turn:
+                frozen = getattr(self, "_pending_report_turn", None)
+                inventory_correction = self.pending_report_correction.get(
+                    "field_path", "").startswith("page_report")
                 turn = replace(
                     turn,
-                    page_report=None,
+                    screen=frozen.screen if frozen is not None else turn.screen,
+                    previous_action=(
+                        frozen.previous_action
+                        if frozen is not None and inventory_correction
+                        else turn.previous_action),
+                    page_report=(
+                        turn.page_report if inventory_correction
+                        else frozen.page_report if frozen is not None else None),
                     action=None,
                     current_task_result="",
                     finish=False,
@@ -1856,7 +1932,19 @@ class ExplorationRuntime:
             )
             if not location.ok:
                 self.correction = location.issue
+                if turn.screen.identity == "uncertain":
+                    self.correction = (
+                        "当前落点尚未确定，下一轮使用新截图继续观察；只有新图支持时才"
+                        "报告 known/new，未稳定时可保持 uncertain。不得重复原动作。"
+                    )
+                if self.pending_attempt_id:
+                    attempt = self.ledger.attempts[self.pending_attempt_id]
+                    attempt.after_ref = self.artifacts.save_attempt_after(
+                        attempt.attempt_id, screenshot)
+                if turn.action is not None and turn.action.kind == "wait":
+                    time.sleep(1.0)
                 self.artifacts.checkpoint(self.ledger)
+                observation = self.env._get_obs() or {}
                 continue
             previous_state = self.ledger.states.get(
                 self.ledger.current_state_id)
@@ -1881,6 +1969,9 @@ class ExplorationRuntime:
                 )
                 self.artifacts.checkpoint(self.ledger)
                 continue
+            report_baseline = self.ledger
+            # bind_screen already cloned the ledger. Do not checkpoint this
+            # candidate or release pending until its submitted inventory passes.
             self.ledger = location.ledger
             if (natural_same_page_state
                     and current_survey is not None
@@ -1899,51 +1990,26 @@ class ExplorationRuntime:
             opportunistic_issue = self._validate_opportunistic_satisfaction(
                 turn.previous_action)
             if opportunistic_issue:
-                self.correction = opportunistic_issue
+                self._reject_observation_report(
+                    report_baseline, turn, task, ValueError(opportunistic_issue),
+                    screenshot=screenshot, frame_ref=frame_ref,
+                )
                 self.artifacts.checkpoint(self.ledger)
                 continue
             try:
                 self._settle_pending(
-                    turn, screenshot=screenshot, frame_ref=frame_ref)
+                    turn, screenshot=screenshot, frame_ref=frame_ref, finalize=False)
             except ValueError as exc:
-                self._handle_pending_report_rejection(
-                    turn=turn,
-                    task=task,
-                    error=exc,
+                self._reject_observation_report(
+                    report_baseline, turn, task, exc,
                     screenshot=screenshot,
                     frame_ref=frame_ref,
                 )
                 self.artifacts.checkpoint(self.ledger)
                 continue
-            if self.taskless_recovery_error:
-                stop_reason = "recovery_no_effect_budget_exhausted"
-                break
-            if self.restart_recovery_task_id:
-                observation = self._perform_requested_restart()
-                self.artifacts.checkpoint(self.ledger)
-                continue
-            if (getattr(self, "resume_region_rediscovery_required", False)
-                    and turn.page_report is None
-                    and not (
-                        turn.action is not None
-                        and not turn.action.owner_ref
-                        and not turn.action.operation_ref
-                        and turn.action.kind != "scroll"
-                    )):
-                self.correction = (
-                    "重启后请先根据最新截图提交目标或路线起点 Region 的 "
-                    "page_report；不要求完整清点，也不要求恢复旧 Page/State。"
-                    "确认当前区块和操作前，不能沿用旧位置执行或结束遍历。"
-                )
-                self.ledger.event(
-                    "resume_region_rediscovery_report_required",
-                    screenshot_ref=frame_ref,
-                )
-                self.artifacts.checkpoint(self.ledger)
-                continue
-            self.confirmed_state_id = self.ledger.current_state_id
-            self.confirmed_screenshot = screenshot
-
+            if self.pending_attempt_id:
+                report_baseline.attempts[self.pending_attempt_id].after_ref = (
+                    self.ledger.attempts[self.pending_attempt_id].after_ref)
             page_report = turn.page_report
             rediscovering = getattr(
                 self, "resume_region_rediscovery_required", False)
@@ -1960,11 +2026,12 @@ class ExplorationRuntime:
                     "另一个状态。请令 page_report=null，并用当前可见 owner 逐步"
                     "返回来源状态。"
                 )
+                self.ledger = report_baseline
                 self.ledger.event(
                     "survey_report_wrong_state_rejected",
                     task_id=task.task_id,
                     source_state_id=task.state_id,
-                    current_state_id=self.ledger.current_state_id,
+                    current_state_id=location.state_id,
                 )
                 self.artifacts.checkpoint(self.ledger)
                 continue
@@ -1990,9 +2057,10 @@ class ExplorationRuntime:
                     "同质内容，说明已足以完成清点，应改为提交 "
                     "survey_complete=true 且 action=null。"
                 )
+                self.ledger = report_baseline
                 self.ledger.event(
                     "incomplete_survey_without_observation_rejected",
-                    state_id=self.ledger.current_state_id,
+                    state_id=location.state_id,
                     task_id=(task.task_id if task is not None else ""),
                 )
                 self.artifacts.checkpoint(self.ledger)
@@ -2020,10 +2088,19 @@ class ExplorationRuntime:
                         screenshot=screenshot,
                     )
                 except (OSError, TypeError, ValueError) as exc:
-                    self.correction = str(exc)[:500]
+                    self._reject_observation_report(
+                        report_baseline, turn, task,
+                        SettlementContractError(
+                            code="PAGE_REPORT_INVALID",
+                            field_path="page_report.regions[].elements",
+                            expected="resolved Element refs in the current Variant",
+                            received=str(exc)[:500], message=str(exc)[:500],
+                        ),
+                        screenshot=screenshot, frame_ref=frame_ref,
+                    )
                     self.ledger.event(
                         "element_identity_batch_unresolved",
-                        state_id=self.ledger.current_state_id,
+                        state_id=location.state_id,
                         reason=self.correction,
                     )
                     self.artifacts.checkpoint(self.ledger)
@@ -2035,12 +2112,18 @@ class ExplorationRuntime:
                     screenshot_ref=frame_ref,
                 )
                 if not inventory.ok:
-                    self.correction = inventory.issue
+                    self._reject_observation_report(
+                        report_baseline, turn, task,
+                        SettlementContractError(
+                            code="PAGE_REPORT_INVALID", field_path="page_report",
+                            expected="valid current-State inventory",
+                            received=inventory.issue, message=inventory.issue,
+                        ),
+                        screenshot=screenshot, frame_ref=frame_ref,
+                    )
                     self.artifacts.checkpoint(self.ledger)
                     continue
                 self.ledger = inventory.ledger
-                confirmed_state = self.ledger.states[
-                    self.ledger.current_state_id]
                 self.ledger.event(
                     "region_review_observed",
                     state_id=self.ledger.current_state_id,
@@ -2051,6 +2134,41 @@ class ExplorationRuntime:
                                         if turn.previous_action is not None else ""),
                     suggested_region_ids=suggested_region_ids,
                 )
+
+            self._finish_pending_settlement()
+            if self.taskless_recovery_error:
+                stop_reason = "recovery_no_effect_budget_exhausted"
+                break
+            if self.restart_recovery_task_id:
+                observation = self._perform_requested_restart()
+                self.artifacts.checkpoint(self.ledger)
+                continue
+            if (getattr(self, "resume_region_rediscovery_required", False)
+                    and turn.page_report is None
+                    and not (
+                        turn.action is not None
+                        and not turn.action.owner_ref
+                        and not turn.action.operation_ref
+                        and turn.action.kind != "scroll"
+                    )):
+                self.correction = (
+                    "重启后请先根据最新截图提交目标或路线起点 Region 的 "
+                    "page_report；不要求完整清点，也不要求恢复旧 Page/State。"
+                    "确认当前区块和操作前，不能沿用旧位置执行或结束遍历。"
+                )
+                self.ledger.event(
+                    "resume_region_rediscovery_report_required",
+                    screenshot_ref=frame_ref,
+                )
+                self.artifacts.checkpoint(self.ledger)
+                continue
+
+            self.confirmed_state_id = self.ledger.current_state_id
+            self.confirmed_screenshot = screenshot
+
+            if page_report is not None:
+                confirmed_state = self.ledger.states[
+                    self.ledger.current_state_id]
                 pending_reviews = pending_region_reviews(
                     self.ledger,
                     self.ledger.current_state_id)

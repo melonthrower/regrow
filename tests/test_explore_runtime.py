@@ -41,7 +41,7 @@ from .explore_fixtures import (
 )
 
 
-def test_recorded_current_binding_cannot_replace_task_source():
+def test_recorded_current_binding_can_execute_an_open_shared_task():
     ledger, focus = _ledger_with_current_canonical_binding()
     ledger.operations["o2"].status = "recorded"
     ledger.tasks["t-current"].status = "done"
@@ -64,10 +64,11 @@ def test_recorded_current_binding_cannot_replace_task_source():
     )
     bound = runtime._bind_action(focus, requested)
 
-    assert card["required_source_state_ref"] == "s1"
-    assert card["element_ref"] == ""
-    assert "当前 State 不能完成这个操作任务" in card["instruction"]
-    assert "不能完成当前焦点" in runtime._validate_action(focus, bound)
+    assert "required_source_state_ref" not in card
+    assert card["element_ref"] == "el2"
+    assert runtime._validate_action(focus, bound) == ""
+    assert focus.status == "active"
+    assert ledger.operations["o2"].status == "recorded"
 
 
 def test_runtime_preserves_action_reason_across_taskless_recovery(tmp_path):

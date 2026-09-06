@@ -46,7 +46,9 @@ def current_operation_binding(
                     or candidate.action != source.action
                     or candidate.scope != source.scope
                     or candidate.direction != source.direction
-                    or candidate.status not in OPEN_OPERATION_STATES):
+                    or not (candidate.status in OPEN_OPERATION_STATES
+                            or (candidate.status == "recorded"
+                                and source.status in OPEN_OPERATION_STATES))):
                 continue
             seen.add(candidate.operation_id)
             matches.append(candidate)
@@ -699,7 +701,9 @@ def build_agent_context(
             ledger, task)
     )
     if not needs_route:
-        graph["connections"] = []
+        graph["connections"] = [edge for edge in graph["connections"]
+                                if pending is not None
+                                and edge["to"] == pending.source_state_id][-1:]
     status_bar = render_status_bar(
         ledger,
         task,

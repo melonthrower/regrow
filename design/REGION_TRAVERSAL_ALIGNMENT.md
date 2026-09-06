@@ -1,6 +1,6 @@
 # Region 遍历、经验复用与图指导采集：设计对齐及代码位置
 
-日期：2026-09-06。设计于 2026-09-05 对齐；代码位置已随本次实现更新。
+日期：2026-09-07。设计于 2026-09-05 对齐；代码位置已随本次实现更新。
 
 本文整理本轮用户已确认的设计思路，回答框架想做什么，以及相关功能目前在哪里。
 研究目标仍以 [RESEARCH_GOAL.md](RESEARCH_GOAL.md) 为总入口；当前实现索引为
@@ -248,7 +248,21 @@ before 包含条件判定前的准备目标；业务核心仍是 A/B/C/D/E。动
 | 新采集 CLI | [gui_rewalk/run_visual_collection.py](../gui_rewalk/run_visual_collection.py#L1277) 第 1277 行，`run_region_collection` | --region-ledger 选择新模式；validate-only 不创建环境或模型，来源 digest 可核对。 |
 | 共用 GUI 动作 | [gui_rewalk/src/core/explore/actions.py](../gui_rewalk/src/core/explore/actions.py#L115) 第 115 行，`execute_action` | 探索和采集共用 fresh 坐标、桌面单次全选替换输入；记录已投递 primitive。 |
 
-## 9. 2026-09-06 实现状态与剩余验证
+## 9. 当前遍历状态（2026-09-07）
+
+优先跑通完整遍历，跨页面功能归纳和未完成清理暂停。入口、页面、Region 身份不为复用而强行合并。
+按钮功能由有意义的关键效果描述：进入功能看显露，关闭面板看消失，内容变化看更新；具体条件结果不必相同。
+未完成的 Background 操作可使用 Bluetooth 页共享导航中的 el32，recorded 不再被等同于控件不可用。
+同 Region 的已归因 updated 变化可用于到达新操作的状态；从已有事件派生，不新增模型字段。
+
+上次监督结论已纠正：原输入先提出 identity，Operation Reviewer 返回 result 后，框架实际仍只批准 identity；
+o30 保持 recorded，不安排重复点击 Bluetooth。没有发生该结果复用污染。后续监督应先看框架处理后的记录，
+已丢弃的提案不当作实际动作；真正危险的 GUI 动作仍须执行前检查。
+回放证据：artifacts/settings_review_replay_20260907；修复后的任务卡与同区块路线见 artifacts/settings_traversal_fix_20260907。
+70 项相关离线检查通过（1.94秒），未因此宣称新鲜实机遍历成功。旧 CLI 清理未提交，下面代码定位中的旧原型条目待清理任务恢复时更新。
+
+### 2026-09-06 基础接线
+
 
 已接通：主 Agent 的 region_effects 将变化分为 action/external/uncertain，清单行在运行期解析为 ref；
 显隐集合差不再自动填入动作边。updated 与独立事件进入已有 events；身份合并保持现有机制。

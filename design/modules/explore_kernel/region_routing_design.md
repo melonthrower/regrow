@@ -1,5 +1,14 @@
 # Region 可见性关系与路由
 
+## 2026-09-07 同 Region 的功能状态变化
+
+region_relations 从已有 region_effects_reported 事件提取 action/updated，按 regions_reused 事件解析已合并 ref。
+只有前后均存在的稳定 Region 才作为 updated 关系，保留真实 Transition/Attempt 及前后 State。
+派生路线可经此关系到达含新目标操作的状态，不把普通字段值更新制造成新 Region。
+updated_region_refs 仅在派生关系/路线视图中出现，没有新增模型输出字段或持久模型字段。
+按钮身份仍按功能职责判断；具体结果可依状态不同，不能为了继承入边强行合并页面。
+
+
 最后更新：2026-09-05
 
 状态：2026-09-02 已实现 Transition reveal/hide、Page Region并集、上下文相关 Region BFS、精确任务卡、`modular_region_routes.json`

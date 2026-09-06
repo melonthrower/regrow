@@ -1,5 +1,13 @@
 # 内部 Operation Task 与探索焦点
 
+## 2026-09-07 当前共享入口可继续旧待办
+
+current_operation_binding 允许未完成来源操作使用同 Region、同 canonical/action/scope/direction 的当前 recorded binding。
+recorded 是本地登记/调度状态，不等于禁用。仅解析已有开放待办的当前入口，不新建任务，不把 recorded 自动记为成功。
+执行门使用同一解析结果；verified/failed 等终态不因此重开。Settings 原账本回放中，Background 待办直接取得 el32，
+不再要求从 Bluetooth 返回 Network。原有用例改为验证此行为，未新增测试文件。
+
+
 ## 2026-09-06 显式改选当前可见待办
 
 TaskScheduler.select_visible_operation 接受主 Agent 的 next_operation_ref 和 strategy。

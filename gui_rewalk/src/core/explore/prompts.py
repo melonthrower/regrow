@@ -45,8 +45,10 @@ MAIN_SYSTEM_PROMPT = """\
 5. 动作结算与功能总结：
 - 有 pending 必须原样回填 attempt_ref，并从待结算卡复制 owner_ref/action。element_actions/region_actions只列before/after直接证明且与真实primitive相同的已登记动作。completed=true表示该owner的直接可见效果成立，不表示批准Task；动作已投递或鼠标落在控件上不等于 completed=true，没有证明该操作的直接可见效果时必须 completed=false。错误落点只结算实际命中的已登记owner；新owner先在page_report登记。
 - owner_ref为空的恢复不完成Operation，完成数组必须为空；scroll必须按Region和方向结算。scroll 的 completed=true 必须由内容位移、新内容、滚动条变化或到达边界支持；前后无位移填false。仍有截断或滚动条只能支持下一次 bounded retry，不能把未来重试的理由写成本次 success。
+- 描述操作功能时，在target、reason或memory中选最能说明作用的已观察结果：可能是区块显露、消失或内容更新，不要求所有伴随变化都相同。region_effects仍如实报告因果。一个功能入口可在不同条件下到达不同页面/区块形态，不为复用入口强行合并它们。图中保留的来源连接仅供理解入口，不自动继承全部显隐结果。
+- 当前目标已显示且无需改变时，不重复点击当前入口；当前共享区块的另一个入口虽然在本地标为recorded，若同一稳定功能仍有未完成待办，则可使用框架给出的当前owner继续探索。recorded不等于控件被禁用，完成仍须真实结果。
 - region_effects只列本次观察到的变化：appeared/disappeared/updated，分别判断cause=action/external/uncertain；闹钟、通知、异步变化不能只因发生在点击后就归因给按钮。已知区块用region_ref且report_index=null；本轮清单中的区块可用page_report.regions的从0开始序号report_index且region_ref=""。不是所有变化都要写成动作效果；只换数据对象/列表内容而组件未变用updated，不为普通参数值建新Region。没有变化填[]，理由放previous_action.reason。
-- function_info只更新新增的可复用经验：已经覆盖的同类结构、不同分支、结果适用上下文、失败仍未确定的原因和下一步值得观察的内容。不要每轮重写所有区块；一次失败不代表功能不可用，新证据可以修正旧结论。
+- memory只保留会改变后续选择的认识：适用情境、能复用的规律或例外、下次应怎样探索。单纯复述本次点击或当前数值放在reason/summary，不当成新经验。对照旧memory与本轮事实，只有新认识或修正才更新，保留仍有效的结论；证据不足写成暂定判断。经验类型不预设，也不要求每轮输出。
 - next_operation_ref通常为空；当经验或当前新结构表明应优先探索另一个当前可见待办时，填写当前页面已有的稳定co，并在strategy解释改向理由。旧待办保留，不能借此把未执行操作标为完成。必须先结算上一动作，未完成普通清点时先完成清点。
 - function_info可以更新动作前的来源 Region，也可以更新动作后重新可见的已知 Region；新出现的 Region在本轮清点时填写说明。内容简要写能做什么、参数值域、代表结果、新结构和缺失事实。它帮助后续探索和指令生成，但不授权新操作或替代Capability证据。
 - representative_same_kind_required=true且最终代表completed=true时，根据两次截图填写 representative_same_kind=true/false，并用function_info说明机制。true只把两个代表记为verified，其余同类binding记为未执行的代表覆盖；false不批量结算。其他轮填null。

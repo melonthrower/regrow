@@ -1,5 +1,13 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+## 2026-09-07 结果重点与经验
+
+不新增输出字段。主 Agent 在已有 target/reason/memory 中选择最能说明功能的结果，region_effects 继续保存实际因果。
+经验以适用情境及对后续选择的影响为重点，瞬时状态放在 summary/reason；不要求每轮写新经验。
+pending 输入保留一条进入动作前 State 的已有连接，供理解旧区块入口，不自动继承全部显隐结果。
+Operation Reviewer 明确：身份可共享而条件结果不同；identity 提议不升级 result。代码原本已有该降级保护。
+
+
 ## 2026-09-06 已实现的最小对齐
 
 - previous_action 新增 region_effects 数组，每项只有 region_ref/report_index、change、cause；

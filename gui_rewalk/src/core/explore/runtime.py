@@ -1538,7 +1538,9 @@ class ExplorationRuntime:
                     if (same_canonical
                             and self.ledger.current_state_id
                             not in task_source_states(self.ledger, task)
-                            and operation.status not in OPEN_OPERATION_STATES):
+                            and operation.status not in OPEN_OPERATION_STATES
+                            and current_operation_binding(
+                                self.ledger, task.operation_id) is not operation):
                         return (
                             f"当前 State 中的同类 Operation "
                             f"{action.operation_ref} 已经结束，不能完成当前焦点 "

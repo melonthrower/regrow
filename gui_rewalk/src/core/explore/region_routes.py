@@ -101,6 +101,16 @@ def region_relations(
 ) -> List[Dict[str, Any]]:
     """Compile evidence-backed Region visibility relations."""
     relations: List[Dict[str, Any]] = []
+    aliases = {}
+    updates = {}
+    for event in ledger.events:
+        data = event["payload"]
+        if event["kind"] == "regions_reused":
+            aliases.update({ref: data["known_region_id"] for ref in data["current_region_ids"]
+                            if ref != data["known_region_id"]})
+        elif event["kind"] == "region_effects_reported":
+            updates[data["attempt_ref"]] = [item["region_ref"] for item in data["changes"]
+                                            if item["cause"] == "action" and item["change"] == "updated"]
     for transition in ledger.transitions:
         attempt = ledger.attempts.get(transition.attempt_id)
         if attempt is None or attempt.outcome != "success":
@@ -110,13 +120,21 @@ def region_relations(
         operation = ledger.operations.get(operation_ref)
         if operation is None or not operation.canonical_operation_id:
             continue
+        shared_visible = set(_state_region_refs(ledger, transition.source_state_id)) & set(
+            _state_region_refs(ledger, transition.target_state_id))
+        updated = []
+        for ref in updates.get(transition.attempt_id, []):
+            while ref in aliases:
+                ref = aliases[ref]
+            if ref in shared_visible and ref not in updated:
+                updated.append(ref)
         if (not transition.revealed_region_ids
-                and not transition.hidden_region_ids):
+                and not transition.hidden_region_ids and not updated):
             continue
         target_variants: Dict[str, List[str]] = {}
         for occurrence in ledger.state_occurrences(
                 transition.target_state_id):
-            if occurrence.region_id not in transition.revealed_region_ids:
+            if occurrence.region_id not in transition.revealed_region_ids + updated:
                 continue
             target_variants.setdefault(
                 occurrence.region_id, []).append(occurrence.variant_id)
@@ -137,6 +155,7 @@ def region_relations(
             "revealed_region_refs": list(
                 transition.revealed_region_ids),
             "hidden_region_refs": list(transition.hidden_region_ids),
+            "updated_region_refs": updated,
             "target_region_variant_refs": target_variants,
             "evidence_transition_ref": transition.transition_id,
             "evidence_attempt_ref": transition.attempt_id,
@@ -148,6 +167,7 @@ def _effect_signature(relation: Dict[str, Any]) -> tuple[Any, ...]:
     return (
         tuple(relation["revealed_region_refs"]),
         tuple(relation["hidden_region_refs"]),
+        tuple(relation.get("updated_region_refs", [])),
     )
 
 
@@ -270,6 +290,8 @@ def plan_region_route(
                     relation["revealed_region_refs"]),
                 "expected_hidden_region_refs": list(
                     relation["hidden_region_refs"]),
+                "expected_updated_region_refs": list(
+                    relation.get("updated_region_refs", [])),
                 "expected_target_state_ref": (
                     relation["target_state_ref"]),
                 "evidence_transition_ref": (

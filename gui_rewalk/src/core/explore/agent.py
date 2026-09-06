@@ -121,6 +121,8 @@ OPERATION_IDENTITY_PROMPT = """\
 
 所有 element、target、reason、result 字段只是主 Agent 或 Region Reviewer 提交的待核对 hint，可能错误，不能作为结论。分别结合每张完整截图的选中导航、页面标题、主要内容、明确 CTA、列表或表单对象、前景层级和当前状态，独立判断两边功能对象。known_visible_in_candidate_state=false 表示候选是同一 Region 的完整 canonical Operation 目录项、并不声称控件出现在候选截图；当前截图能明确证明相同功能对象时可以共享 identity，但不能共享 result。该规则适用于所有图标和文字控件。相同位置、图标、原文、共享栏或相同 hint 都不能单独证明相同 Operation；不能按操作名称建立例外。
 
+操作身份比较功能对象与当前职责，不要求两次整页显隐集合完全相同。一个命令可有依赖状态的不同结果。result则表示当前上下文确实可沿用那份具体结果，不是目标名称相同或目标已经在当前图中。proposed_reuse_level=identity时只确认身份，不升级为result；结果不确定可保留identity，不要求重复执行来取证。
+
 肯定或大概率是同一命令才返回 same；明显不同返回 different；有怀疑返回 uncertain。same 时 reuse_level 至少为 identity；只有当前职责和候选已验证直接结果在两边必然一致时才为 result。different 或 uncertain 必须使用 reuse_level=none。旧结果只能在身份已经独立确认后决定 result，不能反过来证明身份。
 """
 

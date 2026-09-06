@@ -41,21 +41,26 @@ def refresh_transition_region_effects(
     return True
 
 
-def record_region_effects(ledger, attempt_id, changes, reported_region_ids):
+def record_region_effects(ledger, attempt_id, changes, reported_region_ids, *, region_hints=None):
     """Resolve a compact causal report after inventory assigned its refs."""
     attempt = ledger.attempts[attempt_id]
     source = {x.region_id for x in ledger.state_occurrences(attempt.source_state_id)}
     target = {x.region_id for x in ledger.state_occurrences(attempt.target_state_id)}
+    region_hints = region_hints or {}
     resolved = []
     for item in changes:
         index = item.get("report_index")
         ref = item.get("region_ref", "")
         if index is not None:
             if (isinstance(index, bool) or not isinstance(index, int)
-                    or not 0 <= index < len(reported_region_ids) or ref):
+                    or not 0 <= index < len(reported_region_ids)):
                 raise ValueError("region_effects: use a valid page_report index OR a Region ref")
+            if ref and region_hints.get(ref, ref) != reported_region_ids[index]:
+                raise ValueError("region_effects: Region ref and page_report index disagree")
             ref = reported_region_ids[index]
         change, cause = item.get("change"), item.get("cause")
+        if index is None and change != "disappeared":
+            ref = region_hints.get(ref, ref)
         if change not in {"appeared", "disappeared", "updated"} or cause not in {
                 "action", "external", "uncertain"}:
             raise ValueError("region_effects: invalid change or cause")

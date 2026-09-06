@@ -2134,6 +2134,9 @@ class ExplorationRuntime:
                         self.ledger, self.pending_attempt_id,
                         turn.previous_action.region_effects,
                         inventory.reported_region_ids if page_report is not None else (),
+                        region_hints={reported.region_ref: assigned for reported, assigned in zip(
+                            turn.page_report.regions, inventory.reported_region_ids) if reported.region_ref}
+                        if turn.page_report is not None else {},
                     )
                 except (TypeError, ValueError) as exc:
                     self._reject_observation_report(

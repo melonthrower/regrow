@@ -1,5 +1,13 @@
 # Region 可见性关系与路由
 
+## 2026-09-07 实机后的清单引用修正
+
+新 State 中复用旧 Region 的报告，在身份审核前可能先取得临时 Region ID。
+region_effects 现在使用本轮原始 region_ref 到已分配 ID 的临时映射，避免把保留的 r1 误判为 after 不可见。
+同时填写 ref/index 时，只要两者指向同一清单对象就接受；不一致仍拒绝。disappeared 仍按 before ref 校验。
+该映射不证明身份相同，后续 Region Reviewer 仍决定共享；没有新增模型字段。
+Settings 中 Background 点击实际成功，但旧解析在该步骤拒绝了两份报告；本修正已有离线检查，尚未重跑该实机结算。
+
 ## 2026-09-07 同 Region 的功能状态变化
 
 region_relations 从已有 region_effects_reported 事件提取 action/updated，按 regions_reused 事件解析已合并 ref。

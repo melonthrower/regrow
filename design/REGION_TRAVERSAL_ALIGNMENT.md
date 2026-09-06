@@ -220,14 +220,14 @@ before 包含条件判定前的准备目标；业务核心仍是 A/B/C/D/E。动
 | 当前动作 owner | [explore/settlement.py](../gui_rewalk/src/core/explore/settlement.py#L118) 第 118 行，`resolve_action_operation` | 已有当前 Variant 的 owner/action 绑定；避免名称或旧坐标替代身份。 |
 | 结果与经验写入 | [explore/settlement.py](../gui_rewalk/src/core/explore/settlement.py#L216) 第 216 行，`settle_completed_actions` | 已有完成动作、参数和 Region memory 更新；memory 仍依赖模型报告质量。 |
 | 显隐集合差：已确认偏差 | [explore/region_routes.py](../gui_rewalk/src/core/explore/region_routes.py#L13) 第 13 行，`refresh_transition_region_effects` | 已改为仅校验显式因果声明；record_region_effects 消费主 Agent 的变化归因，外部/不确定变化不进入动作边。 |
-| Region 路线 | [explore/region_routes.py](../gui_rewalk/src/core/explore/region_routes.py#L171) 第 171 行，`plan_region_route` | 已有目标 Region/操作路线，精确上下文或明确结果复用；不是对任意新情境的通用保证。 |
+| Region 路线 | [explore/region_routes.py](../gui_rewalk/src/core/explore/region_routes.py#L196) 第 196 行，`plan_region_route` | 已有目标 Region/操作路线，精确上下文或明确结果复用；不是对任意新情境的通用保证。 |
 | 代表项 | [explore/tasks.py](../gui_rewalk/src/core/explore/tasks.py#L14) 第 14 行，`register_representative_probe` | 已有明确同类成员和代表机制；不要求所有普通功能做两次。 |
 | 探索方向 | [explore/tasks.py](../gui_rewalk/src/core/explore/tasks.py#L310) 第 310 行，`TaskScheduler.choose` | 新增 select_visible_operation：主 Agent 可明确改选当前可见开放 co，旧 Task 保留；默认调度继续可用，实机效率未验证。 |
 | 完成与缺口 | [explore/tasks.py](../gui_rewalk/src/core/explore/tasks.py#L467) 第 467 行，`TaskScheduler.gaps` | 已有失败及参数缺口；逻辑闭合不证明任意应用全覆盖。 |
-| 取出 Region 经验 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L234) 第 234 行，`semantic_exploration_focus` | 已有 Region memory 投影；同区块近期证据及显式改向已接入，真实经验质量仍待验证。 |
-| 近期操作经验 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L379) 第 379 行，`recent_actions` | 近期窗口还可包含同一 Region 的其他任务结果；不增加历史窗口大小或反思调用。 |
-| 组装 Luna 上下文 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L648) 第 648 行，`build_agent_context` | 已有截图以外的任务、图、路由和反馈输入；可复用，不必新建记忆系统。 |
-| 动作、观察、恢复协调 | [explore/runtime.py](../gui_rewalk/src/core/explore/runtime.py#L1709) 第 1709 行，`ExplorationRuntime.run` | 现有主循环、pending、预算与纠正；本轮不改固定次数和动作边界。 |
+| 取出 Region 经验 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L236) 第 236 行，`semantic_exploration_focus` | 已有 Region memory 投影；同区块近期证据及显式改向已接入，真实经验质量仍待验证。 |
+| 近期操作经验 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L381) 第 381 行，`recent_actions` | 近期窗口还可包含同一 Region 的其他任务结果；不增加历史窗口大小或反思调用。 |
+| 组装 Luna 上下文 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L650) 第 650 行，`build_agent_context` | 已有截图以外的任务、图、路由和反馈输入；可复用，不必新建记忆系统。 |
+| 动作、观察、恢复协调 | [explore/runtime.py](../gui_rewalk/src/core/explore/runtime.py#L1711) 第 1711 行，`ExplorationRuntime.run` | 现有主循环、pending、预算与纠正；本轮不改固定次数和动作边界。 |
 | 证据文件 | [explore/artifacts.py](../gui_rewalk/src/core/explore/artifacts.py#L13) 第 13 行，`ArtifactStore` | 已有截图、Attempt 前后帧、checkpoint 和 completion 落盘。 |
 | 导出采集资料 | [explore/bundle.py](../gui_rewalk/src/core/explore/bundle.py#L393) 第 393 行，`compile_modular_bundle` | 另导出 function_inventory.json；从已登记 Region/操作直接生成含零动作功能的目录，不依赖效果晋升。 |
 | 从效果归纳能力 | [scenario/capability_induction.py](../gui_rewalk/src/core/scenario/capability_induction.py#L1166) 第 1166 行，`induce_capability_graph` | 旧效果归纳保留为证据视图；新 Region 任务生成直接用 region_function_inventory，不经过此晋升门槛。 |
@@ -260,6 +260,14 @@ o30 保持 recorded，不安排重复点击 Bluetooth。没有发生该结果复
 已丢弃的提案不当作实际动作；真正危险的 GUI 动作仍须执行前检查。
 回放证据：artifacts/settings_review_replay_20260907；修复后的任务卡与同区块路线见 artifacts/settings_traversal_fix_20260907。
 70 项相关离线检查通过（1.94秒），未因此宣称新鲜实机遍历成功。旧 CLI 清理未提交，下面代码定位中的旧原型条目待清理任务恢复时更新。
+
+### 2026-09-07 Settings 续跑记录
+
+基于86ad3c30从旧账本恢复，16次真实Luna调用、1个新GUI动作。Luna直接使用当前el32从Bluetooth进入Background，
+没有绕回Network，共享绑定修复取得实机正例。随后region_effects在身份合并前将共享r1误认为after不存在，
+两份报告被拒绝，a2保存为uncertain。停止后已补上原始清单ref到临时ID的对应，33项相关离线检查通过；
+尚未重新验证修正后的实机结算，不能写为完整遍历成功。Add Picture提案未执行，VM已soft stop。
+证据与逐步监督：artifacts/runs/settings_luna_resume_86ad3c30_20260907/supervisor/summary.md。
 
 ### 2026-09-06 基础接线
 

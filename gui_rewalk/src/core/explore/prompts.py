@@ -296,6 +296,10 @@ def schema_instruction(schema: Dict[str, Any]) -> str:
 def build_user_prompt(context: Dict[str, Any], *, correction: str = "") -> str:
     payload = dict(context)
     if correction:
+        if isinstance(payload.get("状态栏"), str):
+            payload["状态栏"] = "\n".join(
+                line for line in payload["状态栏"].splitlines()
+                if not line.startswith("- 当前思路："))
         payload["上轮格式或合同错误"] = correction
     return (
         "图片顺序已在输入中说明。请依据最新截图和以下框架记录继续当前探索。\n"

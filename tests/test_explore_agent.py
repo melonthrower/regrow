@@ -5,6 +5,33 @@ import json
 
 import pytest
 
+
+@pytest.mark.parametrize("field, value, expected", [
+    ("screen", "", "screen.state_name"),
+    ("operation", "", "page_report.regions[0].elements[0].operations[0].target"),
+    ("identity", "guess", "new_state"),
+])
+def test_parse_error_identifies_exact_field_or_allowed_value(field, value, expected):
+    raw = _turn(screen=_known_screen(), page_report=_report())
+    if field == "screen":
+        raw["screen"]["state_name"] = value
+    elif field == "identity":
+        raw["screen"]["identity"] = value
+    else:
+        raw["page_report"]["regions"][0]["elements"][0]["operations"][0]["target"] = value
+    with pytest.raises(ValueError) as caught:
+        parse_turn(raw, has_pending_action=False)
+    assert expected in str(caught.value)
+
+
+def test_parser_retry_hides_old_plan_without_mutating_history_context():
+    from gui_rewalk.src.core.explore.prompts import build_user_prompt
+    context = {"状态栏": "探索状态栏：\n- 当前思路：错误的旧计划\n- 当前位置：s1"}
+    prompt = build_user_prompt(context, correction="action.owner_ref 引用了另一个控件")
+    assert "错误的旧计划" not in prompt
+    assert "当前位置" in prompt
+    assert "错误的旧计划" in context["状态栏"]
+
 from gui_rewalk.src.core.explore.status import build_task_view, render_status_bar
 from gui_rewalk.src.core.explore.agent import (
     CodexExplorerAgent,
@@ -606,7 +633,7 @@ def test_contract_allows_empty_input_text():
             pending_attempt_id="a4",
         )
 
-    with pytest.raises(ValueError, match="purpose=execute"):
+    with pytest.raises(ValueError, match="不要为修正报告重复执行"):
         parse_turn(_turn(
             screen=_known_screen(), current_task_result="completed"),
             has_pending_action=False,
@@ -698,7 +725,7 @@ def test_contract_allows_empty_input_text():
 
     invalid_report = _report()
     invalid_report["regions"][0]["operations"][0]["action"] = "打开"
-    with pytest.raises(ValueError, match="operation.action is invalid"):
+    with pytest.raises(ValueError, match="action=.*is invalid"):
         parse_turn(
             _turn(screen=_new_screen(), page_report=invalid_report),
             has_pending_action=False,
@@ -729,7 +756,7 @@ def test_vertical_region_survey_handling_is_normalized_but_horizontal_is_not():
     assert operation.handling == "record"
 
     report["regions"][0]["operations"][0]["direction"] = "left"
-    with pytest.raises(ValueError, match="operation.handling is invalid"):
+    with pytest.raises(ValueError, match="handling=.*is invalid"):
         parse_turn(
             _turn(screen=_new_screen(), page_report=report),
             has_pending_action=False,

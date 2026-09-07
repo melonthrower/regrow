@@ -155,3 +155,7 @@ o317 与 Applications 的 o279 以 identity 级别共享。当时路由没有区
 - Page 分组是 Region 并集，State 仍保留真实可见子集；
 - ledger save/load、Region merge 和 bundle 保留所有关系；
 - 现有 State Router、Task、Capability 与 owner settlement 聚焦测试保持通过。
+
+## 2026-09-08 反馈检查
+
+region_effects 错误指出数组行、ref/index矛盾及前后可见性，不将集合变化自动归因于动作。 逐项清单见 [反馈检查](feedback_review_20260908.md)。218项相关离线检查通过，实机效果另行验证。

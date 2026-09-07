@@ -27,11 +27,13 @@ def _pixel_point(screenshot: bytes, point: Sequence[float]) -> tuple[int, int]:
 def validate_for_platform(action: ActionRequest, *, platform: str) -> str:
     mobile = is_android(platform)
     if mobile and action.kind in {"hover", "right_click", "double_click"}:
-        return f"Android 不支持动作 {action.kind}"
+        return (f"action.kind={action.kind}：当前 Android 执行器不支持该动作；"
+                "请根据截图选择支持的 click/long_press/scroll/back 等动作，不能直接套用桌面交互。")
     if not mobile and action.kind == "long_press":
         return "桌面端 long_press 应改用 right_click 或普通 click"
     if action.purpose == "execute" and not action.operation_ref:
-        return "execute 动作必须绑定状态栏中的 operation_ref"
+        return (f"action.owner_ref={action.owner_ref!r} 未解析出执行绑定；"
+                "请复制当前实际控件或区块的 owner_ref；新控件先补清单，不要手填内部 purpose/operation_ref。")
     return ""
 
 
@@ -67,7 +69,7 @@ def to_primitive(
             "parameters": {"x": point[0], "y": point[1], "dx": dx, "dy": dy},
         }
     if point is None:
-        raise ValueError(f"{action.kind} requires a point")
+        raise ValueError(f"action.point_1000: {action.kind} requires a point；请填写最新整屏 0..1000 尺度的 [x,y]。")
     x, y = point
     if action.kind == "click":
         return ({"action_type": "click", "x": x, "y": y} if mobile else {

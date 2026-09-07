@@ -48,25 +48,32 @@ def record_region_effects(ledger, attempt_id, changes, reported_region_ids, *, r
     target = {x.region_id for x in ledger.state_occurrences(attempt.target_state_id)}
     region_hints = region_hints or {}
     resolved = []
-    for item in changes:
+    for item_index, item in enumerate(changes):
+        path = f"previous_action.region_effects[{item_index}]"
         index = item.get("report_index")
         ref = item.get("region_ref", "")
         if index is not None:
             if (isinstance(index, bool) or not isinstance(index, int)
                     or not 0 <= index < len(reported_region_ids)):
-                raise ValueError("region_effects: use a valid page_report index OR a Region ref")
+                raise ValueError(f"{path}.report_index={index!r}: use a valid page_report index OR a Region ref；"
+                                 f"本轮清单有 {len(reported_region_ids)} 个区块，索引从 0 开始；不要引用动作前清单的位置。")
             if ref and region_hints.get(ref, ref) != reported_region_ids[index]:
-                raise ValueError("region_effects: Region ref and page_report index disagree")
+                raise ValueError(f"{path}: Region ref and page_report index disagree；"
+                                 f"region_ref={ref!r}，report_index={index} 实际对应 {reported_region_ids[index]}；"
+                                 "核对最终清单后只保留一种正确引用，不要改变真实效果。")
             ref = reported_region_ids[index]
         change, cause = item.get("change"), item.get("cause")
         if index is None and change != "disappeared":
             ref = region_hints.get(ref, ref)
         if change not in {"appeared", "disappeared", "updated"} or cause not in {
                 "action", "external", "uncertain"}:
-            raise ValueError("region_effects: invalid change or cause")
+            raise ValueError(f"{path}: invalid change or cause；收到 change={change!r}, cause={cause!r}；"
+                             "change 用 appeared/disappeared/updated，cause 用 action/external/uncertain；无法归因用 uncertain。")
         if (ref not in (source if change == "disappeared" else target)
                 or (change == "disappeared" and ref in target)):
-            raise ValueError(f"region_effects: {ref} does not match the before/after Region visibility")
+            raise ValueError(f"{path}: {ref} does not match the before/after Region visibility；"
+                             f"报告 change={change!r}，动作前存在={ref in source}，动作后存在={ref in target}。"
+                             "核对动作前引用与本轮清单引用；不要仅为通过检查把变化归因于动作。")
         resolved.append({"region_ref": ref, "change": change, "cause": cause})
     ledger.event("region_effects_reported", attempt_ref=attempt_id, changes=resolved)
     for edge in ledger.transitions:

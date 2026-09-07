@@ -22,10 +22,10 @@ TASK_RESULTS = frozenset({"completed", "retry", "deferred", "failed", "unchanged
 CURRENT_TASK_RESULTS = frozenset({"deferred", "failed"})
 
 
-def _text(value: Any, *, required: bool = False, limit: int = 600) -> str:
+def _text(value: Any, *, required: bool = False, limit: int = 600, name: str = "text") -> str:
     text = " ".join(str(value or "").split()).strip()
     if required and not text:
-        raise ValueError("required text is empty")
+        raise ValueError(f"{name}: required text is empty；请补充该字段，不要修改其他已确认事实。")
     return text[:limit]
 
 
@@ -166,17 +166,17 @@ def _parse_screen(raw: Any) -> Optional[ScreenReport]:
         return None
     if not isinstance(raw, Mapping):
         raise ValueError("screen must be an object or null")
-    identity = _text(raw.get("identity"), required=True, limit=30).casefold()
+    identity = _text(raw.get("identity"), required=True, limit=30, name="screen.identity").casefold()
     if identity not in SCREEN_IDENTITIES:
-        raise ValueError("screen.identity is invalid")
+        raise ValueError(f"screen.identity={identity!r} is invalid；请使用 {sorted(SCREEN_IDENTITIES)}。")
     report = ScreenReport(
         identity=identity,
         page_ref=_text(raw.get("page_ref"), limit=40),
-        page_name=_text(raw.get("page_name"), required=True, limit=160),
-        page_summary=_text(raw.get("page_summary"), required=True),
+        page_name=_text(raw.get("page_name"), required=True, limit=160, name="screen.page_name"),
+        page_summary=_text(raw.get("page_summary"), required=True, name="screen.page_summary"),
         state_ref=_text(raw.get("state_ref"), limit=40),
-        state_name=_text(raw.get("state_name"), required=True, limit=160),
-        state_summary=_text(raw.get("state_summary"), required=True),
+        state_name=_text(raw.get("state_name"), required=True, limit=160, name="screen.state_name"),
+        state_summary=_text(raw.get("state_summary"), required=True, name="screen.state_summary"),
     )
     if identity == "known" and (not report.page_ref or not report.state_ref):
         raise ValueError("known screen requires page_ref and state_ref")
@@ -191,28 +191,32 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
     if not isinstance(raw, Mapping):
         raise ValueError("page_report must be an object or null")
     regions: List[RegionReport] = []
-    for region_raw in _array(raw.get("regions"), "page_report.regions"):
+    for region_index, region_raw in enumerate(_array(raw.get("regions"), "page_report.regions")):
+        region_path = f"page_report.regions[{region_index}]"
         if not isinstance(region_raw, Mapping):
-            raise ValueError("each Region must be an object")
+            raise ValueError(f"{region_path}: each Region must be an object")
         if "region_ref" not in region_raw:
-            raise ValueError("Region.region_ref is required")
+            raise ValueError(f"{region_path}.region_ref is required；已知区块复制已有 r，新候选填空字符串。")
         def parse_operation(
             operation_raw: Any,
             *,
             owner: str,
+            path: str,
         ) -> OperationReport:
             if not isinstance(operation_raw, Mapping):
-                raise ValueError("each operation must be an object")
+                raise ValueError(f"{path}: each operation must be an object")
             if "operation_ref" not in operation_raw:
-                raise ValueError("operation.operation_ref is required")
+                raise ValueError(f"{path}.operation_ref is required；已知操作复制已有 co，新候选填空字符串。")
             action = _text(
                 operation_raw.get("action"), required=True, limit=30,
+                name=f"{path}.action",
             ).casefold()
             direction = _text(
                 operation_raw.get("direction"), limit=20,
             ).casefold()
             handling = _text(
                 operation_raw.get("handling"), required=True, limit=30,
+                name=f"{path}.handling",
             ).casefold()
             if (owner == "region"
                     and action == "scroll"
@@ -220,72 +224,75 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
                     and handling == "survey"):
                 handling = "record"
             if handling not in OPERATION_HANDLING:
-                raise ValueError("operation.handling is invalid")
+                raise ValueError(f"{path}.handling={handling!r} is invalid；请使用 {sorted(OPERATION_HANDLING)}。")
             if not _text(operation_raw.get("parameter_status")):
-                raise ValueError("operation.parameter_status is required")
+                raise ValueError(f"{path}.parameter_status is required；未确认参数时填 unknown。")
             if not _text(operation_raw.get("parameter_summary")):
-                raise ValueError("operation.parameter_summary is required")
+                raise ValueError(f"{path}.parameter_summary is required；填写已观察的参数信息或明确尚未确认，不要编造值域。")
             parameter_status = _text(
                 operation_raw.get("parameter_status"), limit=30,
             ).casefold()
             if parameter_status not in PARAMETER_STATUSES:
-                raise ValueError("operation.parameter_status is invalid")
+                raise ValueError(f"{path}.parameter_status={parameter_status!r} is invalid；请使用 {sorted(PARAMETER_STATUSES)}，未观察到值域时用 unknown。")
             if action not in ACTION_KINDS:
-                raise ValueError("operation.action is invalid")
+                raise ValueError(f"{path}.action={action!r} is invalid；请使用 {sorted(ACTION_KINDS)}。")
             if owner == "element" and action in {"scroll", "back", "wait"}:
                 raise ValueError(
-                    "Element operation must start from the Element; "
+                    f"{path}: Element operation must start from the Element; "
                     "scroll/back/wait are not Element operations")
             if owner == "region":
                 if action != "scroll":
                     raise ValueError(
-                        "Region operation currently supports only scroll")
+                        f"{path}.action={action!r}: Region operation currently supports only scroll；控件动作应放在所属 Element 的 operations 中。")
                 if direction not in {"up", "down", "left", "right"}:
                     raise ValueError(
-                        "Region scroll operation requires a valid direction")
+                        f"{path}.direction={direction!r}: Region scroll operation requires a valid direction，请使用 up/down/left/right。")
             return OperationReport(
                 action=action,
-                target=_text(operation_raw.get("target"), required=True, limit=200),
+                target=_text(operation_raw.get("target"), required=True, limit=200, name=f"{path}.target"),
                 handling=handling,
-                reason=_text(operation_raw.get("reason"), required=True),
+                reason=_text(operation_raw.get("reason"), required=True, name=f"{path}.reason"),
                 direction=direction,
                 parameter_status=parameter_status,
                 parameter_summary=_text(
                     operation_raw.get("parameter_summary"),
                     required=True,
+                    name=f"{path}.parameter_summary",
                 ),
                 operation_ref=_text(
                     operation_raw.get("operation_ref"), limit=40),
             )
 
         elements: List[ElementReport] = []
-        for element_raw in _array(
-                region_raw.get("elements"), "Region.elements"):
+        for element_index, element_raw in enumerate(_array(
+                region_raw.get("elements"), f"{region_path}.elements")):
+            element_path = f"{region_path}.elements[{element_index}]"
             if not isinstance(element_raw, Mapping):
-                raise ValueError("each Element must be an object")
+                raise ValueError(f"{element_path}: each Element must be an object")
             if "element_ref" not in element_raw:
-                raise ValueError("Element.element_ref is required")
+                raise ValueError(f"{element_path}.element_ref is required；已知控件复制已有 el，新候选填空字符串。")
             element_operations = [
-                parse_operation(item, owner="element")
-                for item in _array(
-                    element_raw.get("operations"), "Element.operations")
+                parse_operation(item, owner="element", path=f"{element_path}.operations[{index}]")
+                for index, item in enumerate(_array(
+                    element_raw.get("operations"), f"{element_path}.operations"))
             ]
             elements.append(ElementReport(
                 name=_text(
-                    element_raw.get("name"), required=True, limit=200),
+                    element_raw.get("name"), required=True, limit=200, name=f"{element_path}.name"),
                 operations=element_operations,
                 element_ref=_text(element_raw.get("element_ref"), limit=40),
             ))
         region_operations = [
-            parse_operation(item, owner="region")
-            for item in _array(
+            parse_operation(item, owner="region", path=f"{region_path}.region_operations[{index}]")
+            for index, item in enumerate(_array(
                 region_raw.get("region_operations"),
-                "Region.region_operations",
-            )
+                f"{region_path}.region_operations",
+            ))
         ]
         regions.append(RegionReport(
-            name=_text(region_raw.get("name"), required=True, limit=160),
-            summary=_text(region_raw.get("summary"), required=True),
+               name=_text(region_raw.get("name",
+           ), required=True, limit=160, name=f"{region_path}.name"),
+            summary=_text(region_raw.get("summary"), required=True, name=f"{region_path}.summary"),
             elements=elements,
             region_operations=region_operations,
             memory=_text(region_raw.get("memory")),
@@ -297,7 +304,7 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
     return PageReport(
         regions=regions,
         survey_complete=survey_complete,
-        coverage_note=_text(raw.get("coverage_note"), required=True),
+        coverage_note=_text(raw.get("coverage_note"), required=True, name="page_report.coverage_note"),
     )
 
 
@@ -309,54 +316,57 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
     if any(key in raw for key in (
             "element_actions", "region_actions", "function_info")):
         element_actions: List[CompletedElementAction] = []
-        for item in _array(
+        for item_index, item in enumerate(_array(
                 raw.get("element_actions", []),
-                "previous_action.element_actions"):
+                "previous_action.element_actions")):
+            item_path = f"previous_action.element_actions[{item_index}]"
             if not isinstance(item, Mapping):
-                raise ValueError("each completed Element action must be an object")
-            action = _text(item.get("action"), required=True, limit=30).casefold()
+                raise ValueError(f"{item_path}: each completed Element action must be an object")
+            action = _text(item.get("action"), required=True, limit=30, name=f"{item_path}.action").casefold()
             if action not in ACTION_KINDS - {"scroll", "back", "wait"}:
-                raise ValueError("completed Element action is invalid")
+                raise ValueError(f"{item_path}.action={action!r}: completed Element action is invalid；请使用待结算动作的真实 kind，不要把滚动报成 Element 动作。")
             completed = item.get("completed")
             if not isinstance(completed, bool):
-                raise ValueError("completed Element action requires boolean completed")
+                raise ValueError(f"{item_path}: completed Element action requires boolean completed")
             element_actions.append(CompletedElementAction(
                 element_ref=_text(
-                    item.get("element_ref"), required=True, limit=40),
+                    item.get("element_ref"), required=True, limit=40, name=f"{item_path}.element_ref"),
                 action=action,
                 completed=completed,
             ))
         region_actions: List[CompletedRegionAction] = []
-        for item in _array(
+        for item_index, item in enumerate(_array(
                 raw.get("region_actions", []),
-                "previous_action.region_actions"):
+                "previous_action.region_actions")):
+            item_path = f"previous_action.region_actions[{item_index}]"
             if not isinstance(item, Mapping):
-                raise ValueError("each completed Region action must be an object")
-            action = _text(item.get("action"), required=True, limit=30).casefold()
+                raise ValueError(f"{item_path}: each completed Region action must be an object")
+            action = _text(item.get("action"), required=True, limit=30, name=f"{item_path}.action").casefold()
             direction = _text(item.get("direction"), limit=20).casefold()
             if action != "scroll" or direction not in {
                     "up", "down", "left", "right"}:
-                raise ValueError("completed Region action must be a directed scroll")
+                raise ValueError(f"{item_path}: completed Region action must be a directed scroll；收到 action={action!r}, direction={direction!r}，请与待结算动作的 scroll 和方向一致。")
             completed = item.get("completed")
             if not isinstance(completed, bool):
-                raise ValueError("completed Region action requires boolean completed")
+                raise ValueError(f"{item_path}: completed Region action requires boolean completed")
             region_actions.append(CompletedRegionAction(
                 region_ref=_text(
-                    item.get("region_ref"), required=True, limit=40),
+                    item.get("region_ref"), required=True, limit=40, name=f"{item_path}.region_ref"),
                 action=action,
                 completed=completed,
                 direction=direction,
             ))
         function_info: List[FunctionInfoUpdate] = []
-        for item in _array(
+        for item_index, item in enumerate(_array(
                 raw.get("function_info", []),
-                "previous_action.function_info"):
+                "previous_action.function_info")):
+            item_path = f"previous_action.function_info[{item_index}]"
             if not isinstance(item, Mapping):
-                raise ValueError("each function_info item must be an object")
+                raise ValueError(f"{item_path}: each function_info item must be an object")
             function_info.append(FunctionInfoUpdate(
                 region_ref=_text(
-                    item.get("region_ref"), required=True, limit=40),
-                memory=_text(item.get("memory"), required=True),
+                    item.get("region_ref"), required=True, limit=40, name=f"{item_path}.region_ref"),
+                memory=_text(item.get("memory"), required=True, name=f"{item_path}.memory"),
             ))
         parameter_info_raw = raw.get("parameter_info")
         parameter_info = None
@@ -366,14 +376,15 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
                     "previous_action.parameter_info must be an object or null")
             status = _text(
                 parameter_info_raw.get("status"), required=True, limit=30,
+                name="previous_action.parameter_info.status",
             ).casefold()
             if status not in {"none", "observed"}:
                 raise ValueError(
-                    "previous_action.parameter_info.status is invalid")
+                    f"previous_action.parameter_info.status={status!r} is invalid；仅填写 none 或 observed；尚未确认参数时 parameter_info 留 null。")
             parameter_info = ParameterInfoUpdate(
                 status=status,
                 summary=_text(
-                    parameter_info_raw.get("summary"), required=True),
+                    parameter_info_raw.get("summary"), required=True, name="previous_action.parameter_info.summary"),
             )
         if "region_effects" in raw and any(not isinstance(item, Mapping) for item in
                 _array(raw["region_effects"], "previous_action.region_effects")):
@@ -385,8 +396,8 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
                 "previous_action.representative_same_kind must be boolean "
                 "or null")
         return PreviousActionReport(
-            attempt_ref=_text(raw.get("attempt_ref"), required=True, limit=40),
-            reason=_text(raw.get("reason"), required=True),
+            attempt_ref=_text(raw.get("attempt_ref"), required=True, limit=40, name="previous_action.attempt_ref"),
+            reason=_text(raw.get("reason"), required=True, name="previous_action.reason"),
             element_actions=tuple(element_actions),
             region_actions=tuple(region_actions),
             function_info=tuple(function_info),
@@ -398,14 +409,15 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
 
     # Legacy parser support for saved fixtures. The live schema no longer
     # exposes these task-centric fields to the model.
-    outcome = _text(raw.get("outcome"), required=True, limit=30).casefold()
+    outcome = _text(raw.get("outcome"), required=True, limit=30, name="previous_action.outcome").casefold()
     task_result = _text(
         raw.get("task_result"), required=True, limit=30,
+        name="previous_action.task_result",
     ).casefold()
     if outcome not in ACTION_OUTCOMES:
-        raise ValueError("previous_action.outcome is invalid")
+        raise ValueError(f"previous_action.outcome={outcome!r} is invalid；旧记录仅接受 {sorted(ACTION_OUTCOMES)}。")
     if task_result not in TASK_RESULTS:
-        raise ValueError("previous_action.task_result is invalid")
+        raise ValueError(f"previous_action.task_result={task_result!r} is invalid；旧记录仅接受 {sorted(TASK_RESULTS)}。")
     if (task_result == "completed"
             and outcome not in {"success", "no_effect"}):
         raise ValueError(
@@ -413,7 +425,7 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
             "or conclusive no_effect evidence"
         )
     satisfied_operation_refs = [
-        _text(item, required=True, limit=40)
+        _text(item, required=True, limit=40, name="previous_action.satisfied_operation_refs[]")
         for item in _array(
             raw.get("satisfied_operation_refs", []),
             "previous_action.satisfied_operation_refs",
@@ -426,12 +438,12 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
         raise ValueError(
             "previous_action.satisfied_operation_refs contains duplicates")
     return PreviousActionReport(
-        attempt_ref=_text(raw.get("attempt_ref"), required=True, limit=40),
+        attempt_ref=_text(raw.get("attempt_ref"), required=True, limit=40, name="previous_action.attempt_ref"),
         outcome=outcome,
         task_result=task_result,
-        visible_result=_text(raw.get("visible_result"), required=True),
+        visible_result=_text(raw.get("visible_result"), required=True, name="previous_action.visible_result"),
         corrected_target=_text(raw.get("corrected_target"), limit=200),
-        reason=_text(raw.get("reason"), required=True),
+        reason=_text(raw.get("reason"), required=True, name="previous_action.reason"),
         satisfied_operation_refs=tuple(satisfied_operation_refs),
     )
 
@@ -442,7 +454,7 @@ def _parse_representative_probe(raw: Any) -> Optional[RepresentativeProbe]:
     if not isinstance(raw, Mapping):
         raise ValueError("representative_probe must be an object or null")
     member_refs = [
-        _text(item, required=True, limit=40)
+        _text(item, required=True, limit=40, name="representative_probe.member_owner_refs[]")
         for item in _array(
             raw.get("member_owner_refs"),
             "representative_probe.member_owner_refs",
@@ -453,7 +465,7 @@ def _parse_representative_probe(raw: Any) -> Optional[RepresentativeProbe]:
         raise ValueError(
             "representative_probe requires 2..32 distinct member refs")
     owner_refs = [
-        _text(item, required=True, limit=40)
+        _text(item, required=True, limit=40, name="representative_probe.representative_owner_refs[]")
         for item in _array(
             raw.get("representative_owner_refs"),
             "representative_probe.representative_owner_refs",
@@ -467,8 +479,8 @@ def _parse_representative_probe(raw: Any) -> Optional[RepresentativeProbe]:
             "representative owners must belong to member_owner_refs")
     return RepresentativeProbe(
         operation_ref=_text(
-            raw.get("operation_ref"), required=True, limit=40),
-        goal=_text(raw.get("goal"), required=True),
+            raw.get("operation_ref"), required=True, limit=40, name="representative_probe.operation_ref"),
+        goal=_text(raw.get("goal"), required=True, name="representative_probe.goal"),
         member_owner_refs=tuple(member_refs),
         representative_owner_refs=tuple(owner_refs),
     )
@@ -479,12 +491,12 @@ def _parse_action(raw: Any) -> Optional[ActionRequest]:
         return None
     if not isinstance(raw, Mapping):
         raise ValueError("action must be an object or null")
-    kind = _text(raw.get("kind"), required=True, limit=30).casefold()
+    kind = _text(raw.get("kind"), required=True, limit=30, name="action.kind").casefold()
     purpose = _text(raw.get("purpose"), limit=30).casefold()
     if kind not in ACTION_KINDS:
-        raise ValueError("action.kind is invalid")
+        raise ValueError(f"action.kind={kind!r} is invalid；请使用 {sorted(ACTION_KINDS)}。")
     if purpose and purpose not in ACTION_PURPOSES:
-        raise ValueError("action.purpose is invalid")
+        raise ValueError(f"action.purpose={purpose!r} is invalid；当前协议不需要填写 purpose，由框架推导。")
     point = raw.get("point_1000")
     if point is not None:
         if (not isinstance(point, list) or len(point) != 2
@@ -495,7 +507,7 @@ def _parse_action(raw: Any) -> Optional[ActionRequest]:
         if (max(point) <= 1.0
                 and any(value not in {0.0, 1.0} for value in point)):
             raise ValueError(
-                "action.point_1000 uses an ambiguous 0..1 coordinate scale")
+                f"action.point_1000={point!r} uses an ambiguous 0..1 coordinate scale；请按整张最新截图的 0..1000 尺度填写 [x,y]，不是像素或 0..1 比例。")
     targeted = kind in {
         "click", "double_click", "right_click", "long_press", "input_text",
         "hover", "scroll",
@@ -504,7 +516,7 @@ def _parse_action(raw: Any) -> Optional[ActionRequest]:
         raise ValueError(f"{kind} requires point_1000")
     direction = _text(raw.get("direction"), limit=20).casefold()
     if kind == "scroll" and direction not in {"up", "down", "left", "right"}:
-        raise ValueError("scroll requires a valid direction")
+        raise ValueError(f"action.direction={direction!r}：scroll requires a valid direction，请填 up/down/left/right。")
     amount_raw = raw.get("amount")
     if amount_raw is None:
         amount_raw = 650
@@ -531,19 +543,18 @@ def parse_turn(
 ) -> AgentTurn:
     if not isinstance(raw, Mapping):
         raise ValueError("response must be one JSON object")
-    app_scope = _text(raw.get("app_scope"), required=True, limit=30).casefold()
+    app_scope = _text(raw.get("app_scope"), required=True, limit=30, name="app_scope").casefold()
     if app_scope not in APP_SCOPES:
-        raise ValueError("app_scope is invalid")
+        raise ValueError(f"app_scope={app_scope!r} is invalid；请使用 {sorted(APP_SCOPES)}。")
     current_task_result = _text(
         raw.get("current_task_result"), limit=30,
     ).casefold()
     if current_task_result and current_task_result not in CURRENT_TASK_RESULTS:
         if current_task_result == "completed":
             raise ValueError(
-                "current_task_result 只允许 deferred/failed，不能事后无动作"
-                "结算成功；若先前 route 动作碰巧完成了目标，请用当前 "
-                "operation_ref 再以 purpose=execute 执行一次并由前后图结算，"
-                "若已无法执行则使用 failed"
+                "current_task_result 不能填 completed；当前协议由框架根据真实动作结算任务。"
+                "请移除此字段；有待结算动作时用 previous_action 报告实际效果，"
+                "没有待结算动作时 previous_action=null。不要为修正报告重复执行 GUI 动作。"
             )
         raise ValueError("current_task_result 只允许 deferred/failed")
     previous_action = _parse_previous(raw.get("previous_action"))
@@ -556,13 +567,13 @@ def parse_turn(
         current_task_result = ""
     turn = AgentTurn(
         app_scope=app_scope,
-        strategy=_text(raw.get("strategy"), required=True, limit=240),
+        strategy=_text(raw.get("strategy"), required=True, limit=240, name="strategy"),
         screen=_parse_screen(raw.get("screen")),
         previous_action=previous_action,
         page_report=_parse_page_report(raw.get("page_report")),
         action=action,
         current_task_result=current_task_result,
-        reason=_text(raw.get("reason"), required=True),
+        reason=_text(raw.get("reason"), required=True, name="reason"),
         next_operation_ref=_text(raw.get("next_operation_ref"), limit=40),
         representative_probe=_parse_representative_probe(
             raw.get("representative_probe")),

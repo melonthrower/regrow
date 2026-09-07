@@ -69,3 +69,7 @@ ledger 候选图、不调用 Region Reviewer，也不写 checkpoint。
 
 当前 Region-first resume 只有离线合同验证。它能从一个新登记 State 的已复用 Region/local binding
 计算已验证 Region 路线，但尚未在重启容器后的真实 Luna/API 续跑中验收。
+
+## 2026-09-08 反馈检查
+
+新增 State 使用不存在 page_ref 时明确区分复制已有 Page 与 new_page，不编造编号。 逐项清单见 [反馈检查](feedback_review_20260908.md)。218项相关离线检查通过，实机效果另行验证。

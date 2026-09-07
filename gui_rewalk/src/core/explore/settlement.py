@@ -22,7 +22,8 @@ class SettlementContractError(ValueError):
         received: str,
         message: str,
     ) -> None:
-        super().__init__(message)
+        super().__init__(
+            f"{field_path}: {message}；期望 {expected}，收到 {received}。")
         self.code = code
         self.field_path = field_path
         self.expected = expected
@@ -52,17 +53,19 @@ def _element_operation(
     state_id: str,
     element_ref: str,
     action: str,
+    owner_path: str = "action.owner_ref",
 ) -> str:
     element = ledger.elements.get(element_ref)
     if element is None or element.variant_id not in _source_variants(
             ledger, state_id):
         raise SettlementContractError(
             code="ELEMENT_NOT_IN_SOURCE_VARIANT",
-            field_path="owner_ref",
-            expected="Element in the Attempt source Variant",
-            received=element_ref,
+            field_path=owner_path,
+            expected=f"Element in State {state_id} source Variants {sorted(_source_variants(ledger, state_id))}",
+            received=f"{element_ref} ({element.name}, {element.variant_id})" if element else element_ref,
             message=(
-                f"Element {element_ref} is not in the Attempt source Variant"),
+                f"Element {element_ref} is not in the Attempt source Variant；"
+                "请引用对应截图中已登记的实际控件，不要借用另一个 State 的 owner；新控件先提交清单取得引用"),
         )
     matches = [
         operation.operation_id
@@ -72,12 +75,13 @@ def _element_operation(
     if len(matches) != 1:
         raise SettlementContractError(
             code="ELEMENT_OPERATION_NOT_UNIQUE",
-            field_path="owner_ref",
+            field_path=owner_path,
             expected=f"one {action} Operation in the source Variant",
             received=f"{element_ref} -> {len(matches)} matches",
             message=(
                 f"Element {element_ref} action {action} is not unique "
-                "in source Variant"),
+                f"in source Variant（匹配 {matches}）；请核对这个控件已登记的动作；"
+                "没有对应操作时先补清单，不要替换成另一控件编号"),
         )
     return matches[0]
 
@@ -89,6 +93,7 @@ def _region_operation(
     region_ref: str,
     action: str,
     direction: str,
+    owner_path: str = "action.owner_ref",
 ) -> str:
     variants = _source_variants(ledger, state_id)
     matches = [
@@ -103,14 +108,15 @@ def _region_operation(
     if len(matches) != 1:
         raise SettlementContractError(
             code="REGION_OPERATION_NOT_UNIQUE",
-            field_path="owner_ref",
+            field_path=owner_path,
             expected=(
                 f"one {action}/{direction} RegionOperation in the "
                 "source Variant"),
             received=f"{region_ref} -> {len(matches)} matches",
             message=(
                 f"Region {region_ref} action {action}/{direction} is not "
-                "unique in source Variant"),
+                f"unique in source Variant（State {state_id}，匹配 {matches}）；"
+                "请核对区块及滚动方向，没有对应操作时先补该区块的 region_operations"),
         )
     return matches[0]
 
@@ -122,6 +128,7 @@ def resolve_action_operation(
     owner_ref: str,
     action: str,
     direction: str = "",
+    owner_path: str = "action.owner_ref",
 ) -> str:
     """Resolve one model-facing owner action to a local Operation binding."""
     if owner_ref in ledger.elements:
@@ -131,13 +138,14 @@ def resolve_action_operation(
                 field_path="direction",
                 expected="empty direction for an Element action",
                 received=direction,
-                message="Element action cannot carry a Region direction",
+                message="Element action cannot carry a Region direction；Element 动作将 direction 留空；滚动应引用所属 Region",
             )
         return _element_operation(
             ledger,
             state_id=state_id,
             element_ref=owner_ref,
             action=action,
+            owner_path=owner_path,
         )
     if owner_ref in ledger.regions:
         return _region_operation(
@@ -146,13 +154,16 @@ def resolve_action_operation(
             region_ref=owner_ref,
             action=action,
             direction=direction,
+            owner_path=owner_path,
         )
     raise SettlementContractError(
         code="UNKNOWN_OWNER",
-        field_path="owner_ref",
+        field_path=owner_path,
         expected="known Element or Region in the current source Variant",
         received=owner_ref,
-        message=f"unknown owner {owner_ref} in current source Variant",
+        message=(f"unknown owner {owner_ref} in current source Variant；"
+                 "owner_ref 只能引用实际控件 el 或区块 r，不能填 co、任务编号或名称；"
+                 "新控件先提交 page_report 取得引用"),
     )
 
 
@@ -219,13 +230,13 @@ def settle_completed_actions(
     report: PreviousActionReport,
 ) -> SettlementResult:
     operation_refs: list[str] = []
-    for item in report.element_actions:
+    for item_index, item in enumerate(report.element_actions):
         if item.completed:
             if item.action != str(attempt.action.get("kind") or ""):
                 dispatched = str(attempt.action.get("kind") or "")
                 raise SettlementContractError(
                     code="COMPLETED_PRIMITIVE_MISMATCH",
-                    field_path="previous_action.element_actions[].action",
+                    field_path=f"previous_action.element_actions[{item_index}].action",
                     expected=dispatched,
                     received=item.action,
                     message=(
@@ -237,8 +248,9 @@ def settle_completed_actions(
                 state_id=attempt.source_state_id,
                 owner_ref=item.element_ref,
                 action=item.action,
+                owner_path=f"previous_action.element_actions[{item_index}].element_ref",
             ))
-    for item in report.region_actions:
+    for item_index, item in enumerate(report.region_actions):
         if item.completed:
             if (item.action != str(attempt.action.get("kind") or "")
                     or item.direction != str(
@@ -249,7 +261,7 @@ def settle_completed_actions(
                 )
                 raise SettlementContractError(
                     code="COMPLETED_PRIMITIVE_MISMATCH",
-                    field_path="previous_action.region_actions[]",
+                    field_path=f"previous_action.region_actions[{item_index}]",
                     expected=dispatched,
                     received=f"{item.action}/{item.direction}",
                     message=(
@@ -262,6 +274,7 @@ def settle_completed_actions(
                 owner_ref=item.region_ref,
                 action=item.action,
                 direction=item.direction,
+                owner_path=f"previous_action.region_actions[{item_index}].region_ref",
             ))
     memory_updates = []
     source_region_refs = {

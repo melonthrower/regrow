@@ -131,3 +131,7 @@ Page Resolver，因此 Page 文字分歧不会丢弃 completed owner、阻止 Op
 普通 click 投递时仍保存局部 `anchor.png`。只有已有成功 Transition、当前完整截图与已确认帧字节
 一致、局部灰度/边缘匹配唯一时，runtime 才可重放已验证路线首跳。重放仍在 fresh frame 上重定位，
 下一轮仍需 before/after 和最终落地验证；锚点不决定 Page、Region、Operation result 或安全边界。
+
+## 2026-09-08 反馈检查
+
+SettlementContractError 转为文本仍保留 field_path/expected/received；新动作 action.owner_ref、回填 previous_action 的实际数组字段、代表提案引用分别定位。反馈不建议重复真实动作，原校验边界保留。 逐项清单见 [反馈检查](feedback_review_20260908.md)。218项相关离线检查通过，实机效果另行验证。

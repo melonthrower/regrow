@@ -90,6 +90,7 @@ class RunCheckpointStore:
         environment_exists: Callable[[str], bool],
     ) -> dict[str, Any]:
         """Return the newest complete pair, ignoring torn or inconsistent files."""
+        issues = []
         for path in reversed(sorted(self.directory.glob("checkpoint_*.json"))):
             try:
                 record = _read_json(path)
@@ -97,15 +98,22 @@ class RunCheckpointStore:
                 ledger_path = Path(record["ledger_path"])
                 ledger = _read_json(ledger_path)
                 if _digest(ledger) != record["ledger_digest"]:
+                    issues.append(f"{path.name}: ledger_digest 不匹配")
                     continue
                 if _last_settled_attempt(ledger) != record["last_settled_attempt"]:
+                    issues.append(f"{path.name}: last_settled_attempt 不匹配")
                     continue
                 if not environment_exists(record["environment_snapshot"]):
+                    issues.append(f"{path.name}: 环境快照 {record['environment_snapshot']} 不存在")
                     continue
-            except (OSError, TypeError, ValueError, json.JSONDecodeError):
+            except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+                issues.append(f"{path.name}: {type(exc).__name__}: {exc}")
                 continue
             return record
-        raise ValueError("no complete matching run checkpoint pair exists")
+        raise ValueError(
+            "no complete matching run checkpoint pair exists；"
+            + ("；".join(issues) if issues else f"{self.directory} 中没有 checkpoint 文件")
+            + "。请恢复匹配的图与环境快照，不要单独修改摘要或伪造已结算动作。")
 
     def clear(self, *, delete_environment: Callable[[str], None]) -> None:
         """Remove retained run checkpoints after a fully completed exploration."""
@@ -155,9 +163,9 @@ class RunCheckpointStore:
         }:
             raise ValueError("run checkpoint fields do not match schema v1")
         if record["schema"] != SCHEMA or record["run_id"] != self.run_id:
-            raise ValueError("run checkpoint identity mismatch")
+            raise ValueError(f"run checkpoint identity mismatch: expected schema={SCHEMA}, run_id={self.run_id}; received schema={record['schema']}, run_id={record['run_id']}；请选正确运行的存档。")
         if not isinstance(record["generation"], int) or record["generation"] < 1:
-            raise ValueError("run checkpoint generation is invalid")
+            raise ValueError(f"run checkpoint generation={record['generation']!r} is invalid；应为正整数，请恢复有效存档，不要手改代次。")
         for field in ("environment_snapshot", "ledger_path", "last_settled_attempt", "app_id"):
             if not isinstance(record[field], str) or not record[field]:
                 raise ValueError(f"run checkpoint {field} is invalid")

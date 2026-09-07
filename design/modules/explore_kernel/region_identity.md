@@ -210,3 +210,7 @@ shortlist 现已在同一 canonical Region 的历史 occurrence 间优先已选�
 Clock 短跑在 World 添加流程中复用了同 Page 对话框 Variant，并从新 World State 直接执行当前本地 Alarms binding、没有
 route 回旧 State；但进入 New Alarm 后陷入 Ring Duration 菜单的三次无效 recover，在到达两闹钟前停止。因此通用当前 State
 binding 已有 live 正例，Alarm Add 的精确去重仍未 live 验收。
+
+## 2026-09-08 反馈检查
+
+审核结构/引用错误给出具体候选或操作对；审核应用后重复 el 不证明两个按钮相同。底层合并失败显示对应引用和值，不改变复用条件。 逐项清单见 [反馈检查](feedback_review_20260908.md)。218项相关离线检查通过，实机效果另行验证。

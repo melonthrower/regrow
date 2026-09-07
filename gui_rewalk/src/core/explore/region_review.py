@@ -461,7 +461,12 @@ def review_page_report_element_candidates(
         regions[region_index] = replace(
             regions[region_index], elements=tuple(elements))
     resolved = replace(report, regions=tuple(regions))
-    _validate_unique_element_refs(resolved)
+    try:
+        _validate_unique_element_refs(resolved)
+    except ValueError as exc:
+        raise ValueError(
+            "Element Reviewer 应用身份后出现引用冲突：" + str(exc).split("。", 1)[0]
+            + "。这不证明两个候选是同一控件；请保留真实独立控件，重新提交候选审核，action 留空，不要为通过检查合并按钮。") from exc
     ledger.event(
         "element_identity_batch_reviewed",
         candidate_count=len(candidates),
@@ -562,7 +567,7 @@ def _review_operation_identity_candidates(
         )
         decisions = reviewed.get("decisions")
         if not isinstance(decisions, list):
-            raise ValueError("Operation decisions must be an array")
+            raise ValueError("Operation Reviewer.decisions must be an array；未批准任何操作复用，原操作分别保留。")
         expected = set(candidates)
         seen: set[tuple[str, str]] = set()
         approved: Dict[tuple[str, str], str] = {}
@@ -576,14 +581,15 @@ def _review_operation_identity_candidates(
             )
             if key not in expected or key in seen:
                 raise ValueError(
-                    "Operation identity decision has an unknown or duplicate pair")
+                    f"Operation identity decision has an unknown or duplicate pair {key}；"
+                    "只复制 candidate_pairs 中的编号，每对报告一次；本批次复用未批准。")
             seen.add(key)
             decision = str(item.get("decision") or "").strip()
             reuse_level = str(item.get("reuse_level") or "").strip()
             if decision == "same":
                 if reuse_level not in {"identity", "result"}:
                     raise ValueError(
-                        "same Operation requires identity or result reuse_level")
+                        f"Operation pair {key}: same Operation requires identity or result reuse_level，收到 {reuse_level!r}")
                 approved[key] = (
                     "result"
                     if reuse_level == "result"
@@ -592,11 +598,11 @@ def _review_operation_identity_candidates(
             elif decision in {"different", "uncertain"}:
                 if reuse_level != "none":
                     raise ValueError(
-                        "different or uncertain Operation requires reuse_level=none")
+                        f"Operation pair {key}: different or uncertain Operation requires reuse_level=none，收到 {reuse_level!r}")
             else:
-                raise ValueError("invalid Operation identity decision")
+                raise ValueError(f"Operation pair {key}: invalid Operation identity decision {decision!r}；允许 same/different/uncertain。")
         if seen != expected:
-            raise ValueError("Operation identity response omitted candidate pairs")
+            raise ValueError(f"Operation identity response omitted candidate pairs {sorted(expected - seen)}；所有候选对都需报告，未批准本批次复用。")
         ledger.event(
             "operation_identity_batch_reviewed",
             candidate_count=len(expected),
@@ -680,7 +686,9 @@ def review_region_identity(
                     region_ids=list(current_region_ids),
                     reason=issue,
                 )
-                correction = issue
+                correction = (
+                    "上次 Region 审核回复未接受，尚未应用该次合并。" + issue
+                    + " 请根据原候选编号和截图修正 decisions；不能确认时保留 uncertain，不要编造引用或因果。")
                 continue
             baseline.event(
                 "region_identity_unresolved",
@@ -704,7 +712,7 @@ def apply_region_identity_result(
 ) -> ExplorationLedger:
     decisions = result.get("decisions")
     if not isinstance(decisions, list):
-        raise ValueError("decisions must be an array")
+        raise ValueError("Region Reviewer.decisions must be an array；按 current_regions 逐项返回审核对象。")
     expected = set(current_region_ids)
     seen: set[str] = set()
     reuse: Dict[str, List[str]] = {}
@@ -748,10 +756,11 @@ def apply_region_identity_result(
         reason = str(item.get("reason") or "").strip()
         shared = item.get("shared_operations")
         if not isinstance(shared, list):
-            raise ValueError("shared_operations must be an array")
+            raise ValueError(f"Region {current}: shared_operations must be an array；不共享时填 []。")
         if current not in expected or current in seen:
             raise ValueError(
-                "Region decision has missing, duplicate, or unknown current ref")
+                f"Region decision has missing, duplicate, or unknown current ref {current!r}；"
+                f"允许的 current_region_ref={sorted(expected)}，每个报告一次。")
         seen.add(current)
         component_relations[current] = component_relation
         if decision == "reuse":
@@ -766,7 +775,8 @@ def apply_region_identity_result(
                     "reuse requires causal_relation=none; a Region that "
                     "reveals or is revealed by another surface is separate")
             if known not in allowed_known:
-                raise ValueError("reuse references an unknown candidate Region")
+                raise ValueError(f"Region {current}: reuse references an unknown candidate Region {known!r}；"
+                                 f"known_region_ref 只能复制 {sorted(allowed_known)}；无法确认同一组件时用 uncertain。")
             reuse.setdefault(known, []).append(current)
             reasons.setdefault(known, []).append(reason)
             mapped = operation_reuse.setdefault(known, {})
@@ -782,10 +792,12 @@ def apply_region_identity_result(
                     pair.get("reuse_level") or "").strip()
                 if current_operation_owner.get(current_operation) != current:
                     raise ValueError(
-                        "shared operation references an unknown current Operation")
+                        f"Region {current}: shared operation references an unknown current Operation {current_operation!r}；"
+                        f"该编号实际所属区块为 {current_operation_owner.get(current_operation)!r}，请复制本区块候选 operations 的编号。")
                 if known_operation_owner.get(known_operation) != known:
                     raise ValueError(
-                        "shared operation references an unknown known Operation")
+                        f"Region {current} -> {known}: shared operation references an unknown known Operation {known_operation!r}；"
+                        f"该编号实际所属区块为 {known_operation_owner.get(known_operation)!r}，请复制所选 known Region 的操作编号。")
                 current_record = ledger.operations[current_operation]
                 known_record = ledger.operations[known_operation]
                 if current_record.action != known_record.action:
@@ -813,7 +825,7 @@ def apply_region_identity_result(
                     reuse_level = reviewed_level
                 if reuse_level not in {"identity", "result"}:
                     raise ValueError(
-                        "shared operation reuse_level must be identity or result")
+                        f"shared operation {current_operation} -> {known_operation}: reuse_level={reuse_level!r} must be identity or result")
                 if reuse_level == "result" and not (
                         known_operation_results.get(known_operation)
                         and known_record.status == "verified"):
@@ -864,13 +876,13 @@ def apply_region_identity_result(
                         known, {})[current_operation] = (
                             known_operation_results[known_operation])
         elif decision not in {"separate", "uncertain"}:
-            raise ValueError("invalid Region identity decision")
+            raise ValueError(f"Region {current}: invalid Region identity decision {decision!r}；允许 reuse/separate/uncertain。")
         elif decision == "separate" and component_relation not in {
                 "member_or_subregion", "trigger_or_result",
                 "different_component"}:
             raise ValueError(
-                "separate requires a part, trigger/result, or different "
-                "component_relation")
+                f"Region {current}: separate requires component_relation="
+                f"member_or_subregion/trigger_or_result/different_component，收到 {component_relation!r}")
         elif (decision == "separate"
               and component_relation == "trigger_or_result"
               and causal_relation not in {
@@ -878,7 +890,8 @@ def apply_region_identity_result(
                   "current_operation_reveals_known",
               }):
             raise ValueError(
-                "trigger_or_result requires an explicit causal direction")
+                f"Region {current}: trigger_or_result requires an explicit causal direction；"
+                "causal_relation 用 known_operation_reveals_current 或 current_operation_reveals_known；证据不足改 uncertain，不要猜方向。")
         elif (decision == "separate"
               and component_relation != "trigger_or_result"
               and causal_relation != "none"):
@@ -907,7 +920,9 @@ def apply_region_identity_result(
             source_transition = sources.get(current)
             if not isinstance(source_transition, dict):
                 raise ValueError(
-                    "revealed Region requires an exact incoming Transition")
+                    f"Region {current}: revealed Region requires an exact incoming Transition；"
+                    "原候选没有可用 source_transition，不能声明该动作显露此区块；"
+                    "请保留非因果或 uncertain 结论，不要编造入边。")
             attempt_ref = str(
                 source_transition.get("attempt_ref") or "").strip()
             transition = next((
@@ -926,7 +941,9 @@ def apply_region_identity_result(
                     or operation.region_id != str(
                         source_transition.get("source_region_ref") or "")):
                 raise ValueError(
-                    "revealed Region requires an exact incoming Transition")
+                    f"Region {current}: revealed Region requires an exact incoming Transition；"
+                    f"attempt_ref={attempt_ref!r} 未匹配已记录的来源/目标/操作组合；"
+                    "请根据原 source_transition 核对，不能确认因果时填 uncertain，不要编造入边。")
             target_region_ids = {
                 occurrence.region_id
                 for occurrence in ledger.state_occurrences(
@@ -934,12 +951,13 @@ def apply_region_identity_result(
             }
             if current not in target_region_ids:
                 raise ValueError(
-                    "revealed Region is not in the incoming target State")
+                    f"Region {current}: revealed Region is not in the incoming target State "
+                    f"{transition.target_state_id}（已登记 {sorted(target_region_ids)}）；请核对当前区块引用，不能凭时间先后声明显露。")
             revealed_region_ids = revealed_by_attempt.setdefault(attempt_ref, [])
             if current not in revealed_region_ids:
                 revealed_region_ids.append(current)
     if seen != expected:
-        raise ValueError("Region identity response omitted current Regions")
+        raise ValueError(f"Region identity response omitted current Regions {sorted(expected - seen)}；每个 current_region_ref 都需报告，无法确认填 uncertain。")
     for known, current_ids in reuse.items():
         relations = [component_relations[item] for item in current_ids]
         if relations == ["same_complete_component"]:

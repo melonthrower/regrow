@@ -244,7 +244,7 @@ class ExplorationRuntime:
         return {
             "error_code": "UNMAPPED_REPORT_CONTRACT_ERROR",
             "field_path": "previous_action",
-            "expected": "owner-bound report accepted by settlement",
+            "expected": "框架未能定位具体子字段；请保留真实动作事实，不能根据未分类异常猜测控件身份或成功结果",
             "received": str(error)[:300],
         }
 
@@ -340,7 +340,7 @@ class ExplorationRuntime:
                 screenshot=screenshot, frame_ref=frame_ref,
             )
         else:
-            self.correction = str(error)
+            self.correction = f"本轮 page_report 未接受，未执行新动作。{error}"
             # The rejected observation belongs to the page, even if scheduling changes.
             self.last_context_task_id = None
             self.ledger.event(
@@ -1099,7 +1099,7 @@ class ExplorationRuntime:
             count = self.rejection_streak
         else:
             self._clear_action_rejections()
-        self.correction = issue
+        self.correction = f"本轮提议的动作未执行。{issue}"
         self.ledger.event(
             "action_rejected",
             task_id=task_id,
@@ -1521,12 +1521,15 @@ class ExplorationRuntime:
             if action.owner_ref and action.purpose == "execute":
                 operation = self.ledger.operations.get(action.operation_ref)
                 if operation is None:
-                    return "owner_ref 没有映射到当前 Variant 的 Operation"
+                    return (f"action.owner_ref={action.owner_ref} 没有映射到当前 Variant 的 Operation "
+                            f"（绑定结果 {action.operation_ref!r}）；请核对当前已登记 owner，缺少操作时先补清单。")
                 if operation.action != action.kind:
-                    return "owner_ref 映射的 Operation 与动作类型不一致"
+                    return (f"action.kind={action.kind} 与 owner_ref={action.owner_ref} 映射的 Operation "
+                            f"{operation.operation_id} 动作 {operation.action} 不一致；请使用该 owner 已登记的动作或补充真实的新操作。")
                 if (operation.scope == "region"
                         and operation.direction != action.direction):
-                    return "owner_ref 映射的 RegionOperation 方向不一致"
+                    return (f"action.direction={action.direction} 与 owner_ref={action.owner_ref} 映射的 "
+                            f"RegionOperation 方向不一致（期望 {operation.direction}）；核对该方向的区块操作，缺少时先补清单。")
                 if action.operation_ref != task.operation_id:
                     focus_operation = self.ledger.operations.get(
                         task.operation_id)
@@ -1601,8 +1604,8 @@ class ExplorationRuntime:
                 return (
                     f"当前已在操作 {task.operation_id} 的来源状态；若正在执行派发的"
                     f"“{operation.action} {operation.target}”，请使用 "
-                    f"purpose=execute、operation_ref={task.operation_id}。"
-                    "route 只用于尚未到达来源状态的中间步骤。"
+                    f"action.owner_ref={operation.element_id or operation.region_id}。"
+                    "不要填写内部 purpose/operation_ref，框架会根据 owner 绑定；坐标仍须依据最新截图。"
                 )
             if action.purpose == "execute" and action.operation_ref != task.operation_id:
                 operation_text = (
@@ -1612,10 +1615,8 @@ class ExplorationRuntime:
                 return (
                     f"当前任务 {task.operation_id}（{operation_text}）仍未结束，"
                     f"本轮却提交 {action.operation_ref or '空值'}。"
-                    f"若继续尝试，execute 必须使用 operation_ref={task.operation_id}；"
-                    "若这是为当前任务创造条件的前置动作，请改用 purpose=route；"
-                    "若已有证据决定停止尝试，请令 action=null，并用 "
-                    "current_task_result=deferred/failed 释放当前任务。"
+                    "请移除内部 purpose/operation_ref，改用当前真实动作对象的 action.owner_ref；"
+                    "前置动作不等于目标任务已完成，是否完成由真实结果结算。"
                 )
             if action.purpose == "execute":
                 if operation is not None and action.kind != operation.action:
@@ -1623,9 +1624,8 @@ class ExplorationRuntime:
                         f"当前任务只验证“{operation.action} "
                         f"{operation.target}”，不能用 {action.kind} 替换。"
                         f"若目标仍成立，请提交 kind={operation.action}、"
-                        f"purpose=execute、operation_ref={task.operation_id}；"
-                        "若最新截图已证明该登记语义不成立，请用 "
-                        "current_task_result=failed 记录原因并释放任务。"
+                        f"action.owner_ref={operation.element_id or operation.region_id}；"
+                        "不要填写内部 purpose/operation_ref。若实际是另一控件或操作，先修正清单，不能伪报完成。"
                     )
                 if (operation is not None
                         and operation.scope == "region"
@@ -1635,12 +1635,12 @@ class ExplorationRuntime:
                         f"当前 RegionOperation 只验证 direction="
                         f"{operation.direction}，不能改为 "
                         f"{action.direction or '空值'}。请按登记方向执行，或在"
-                        "最新截图已证明登记错误时将当前任务记为 failed。"
+                        "最新截图显示需要另一方向时，先补充该区块对应方向的操作，再引用该区块执行。"
                     )
                 if self.ledger.current_state_id not in source_states:
                     return (
                         "当前 State 没有该任务可执行的本地 Operation binding；"
-                        "请先用 route 动作找到目标"
+                        "请用当前可见且已登记的 action.owner_ref 逐步到达目标；不要填内部 purpose=route。"
                     )
         return ""
 
@@ -1834,10 +1834,9 @@ class ExplorationRuntime:
                     self.artifacts.checkpoint(self.ledger)
                     break
                 self.correction = (
-                    "系统前景已确认属于目标应用；即使界面使用系统风格、全屏"
-                    "教学提示或 screensaver 外观，也必须填写 target_app，并把"
-                    "当前最前景可见内容作为目标应用 surface 处理。不要再次"
-                    "填写 external_app。"
+                    "app_scope 与系统窗口归属冲突：系统确认目标应用在前台，本轮应填 target_app。"
+                    "这不证明所有可见浮层都属于目标应用；若截图有无关通知或遮挡，"
+                    "先用安全恢复动作清理，page_report=null，不要将无关浮层登记为应用区块。"
                 )
                 self.artifacts.checkpoint(self.ledger)
                 observation = self.env._get_obs() or observation
@@ -1873,7 +1872,7 @@ class ExplorationRuntime:
                     break
                 observation = self.scope.recover() or {}
                 self.correction = (
-                    "系统已确认上一画面属于外部应用；已恢复目标应用，"
+                    "系统已确认上一画面属于外部应用；已尝试恢复目标应用，"
                     "外部画面没有登记为 Page/State，请重新识别当前画面"
                 )
                 self.artifacts.checkpoint(self.ledger)
@@ -2236,10 +2235,10 @@ class ExplorationRuntime:
                             "页面调查尚未完成，框架不会派发功能操作。请继续使用 "
                             "已登记 Region owner 滚动或非滚动恢复取得缺失证据；确认清单"
                             "完整时提交 "
-                            "survey_complete=true 且 action=null。清点完成只表示可见"
-                            "区块和操作已经列全，不要求先点击已列操作；若你只是想"
-                            "点击清单中的下一项，说明应先完成清点。"
+                            "survey_complete=true 且 action=null。清点不要求先点击已列操作；"
+                            "不能仅为了放行点击把未完成的调查标为完整。"
                         )
+                    self.last_context_task_id = None
                     self.ledger.event(
                         "same_turn_operation_rejected",
                         state_id=self.ledger.current_state_id,
@@ -2277,8 +2276,8 @@ class ExplorationRuntime:
                     and not self._current_region_route_ready(
                         self.ledger.current_task())):
                 self.correction = (
-                    "页面清点尚未完成；请提交完整 page_report，或先执行一个 "
-                    "survey/recover 观察动作。"
+                    "page_report 缺少本轮所需清点信息；请补充当前截图中的新事实，"
+                    "或用已登记 Region 的 action.owner_ref 滚动观察。不要为了继续而虚报 survey_complete=true。"
                 )
                 self.artifacts.checkpoint(self.ledger)
                 continue

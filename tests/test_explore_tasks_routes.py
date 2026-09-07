@@ -689,7 +689,7 @@ def test_active_task_routes_when_current_canonical_binding_is_deferred():
     runtime.ledger = ledger
 
     assert task is held
-    assert "请先用 route" in runtime._validate_action(task, action)
+    assert "action.owner_ref" in runtime._validate_action(task, action)
 
 
 @pytest.mark.parametrize("boundary", ["cross_region", "unconfirmed_canonical"])

@@ -293,7 +293,7 @@ def _merge_variant_operation(
             str(item.action.get("operation_ref") or "") == duplicate_id
             for item in ledger.attempts.values()):
         raise ValueError(
-            "cannot merge a same-Variant Operation after it has action evidence")
+            f"cannot merge a same-Variant Operation after it has action evidence: {duplicate_id} -> {representative_id}；保留独立记录及真实 Attempt，不要覆盖历史。")
     for occurrence_id in duplicate.source_occurrence_ids:
         if occurrence_id not in representative.source_occurrence_ids:
             representative.source_occurrence_ids.append(occurrence_id)
@@ -382,7 +382,7 @@ def _coalesce_region_variants_by_state(
         }
         if len(state_ids) != 1:
             raise ValueError(
-                "a RegionVariant must belong to exactly one Page State")
+                f"a RegionVariant must belong to exactly one Page State: {variant_id} 当前关联 {sorted(state_ids)}；属于图结构问题，不能由模型猜测删除 occurrence。")
         state_id = next(iter(state_ids))
         owner_id = owner_by_state.get(state_id)
         if owner_id is None:
@@ -511,20 +511,20 @@ def merge_region_identity(
     }
     known_operation_ids = set(known.operation_ids)
     if not set(operation_pairs).issubset(current_operation_ids):
-        raise ValueError("shared operation references an unknown current Operation")
+        raise ValueError(f"shared operation references an unknown current Operation: {sorted(set(operation_pairs) - current_operation_ids)}；请修正当前区块操作映射，未提交合并。")
     if not set(operation_pairs.values()).issubset(known_operation_ids):
-        raise ValueError("shared operation references an unknown known Operation")
+        raise ValueError(f"shared operation references an unknown known Operation: {sorted(set(operation_pairs.values()) - known_operation_ids)}；请修正所选历史区块操作映射，未提交合并。")
     for current_id, known_id in operation_pairs.items():
         current_operation = staged.operations[current_id]
         known_operation = staged.operations[known_id]
         if _key(current_operation.action) != _key(known_operation.action):
-            raise ValueError("shared Operations must have exact action")
+            raise ValueError(f"{current_id} -> {known_id}: shared Operations must have exact action；收到 {current_operation.action!r} / {known_operation.action!r}，应取消这对复用，不要改写实际动作。")
         if current_operation.scope != known_operation.scope:
-            raise ValueError("shared Operations must have exact owner scope")
+            raise ValueError(f"{current_id} -> {known_id}: shared Operations must have exact owner scope；收到 {current_operation.scope!r} / {known_operation.scope!r}，应取消这对复用。")
         if _key(current_operation.direction) != _key(known_operation.direction):
-            raise ValueError("shared RegionOperations must have exact direction")
+            raise ValueError(f"{current_id} -> {known_id}: shared RegionOperations must have exact direction；收到 {current_operation.direction!r} / {known_operation.direction!r}，应取消这对复用。")
         if levels.get(current_id, "identity") not in {"identity", "result"}:
-            raise ValueError("shared Operation level must be identity or result")
+            raise ValueError(f"shared Operation {current_id}: level={levels.get(current_id)!r} must be identity or result")
     for current_region_id in current_region_ids:
         if current_region_id == known_region_id:
             continue
@@ -570,7 +570,9 @@ def merge_region_identity(
                 if (representative.status != "verified"
                         or not result_texts.get(operation_id, "").strip()):
                     raise ValueError(
-                        "result reuse requires verified result text")
+                        f"Operation {operation_id}: result reuse requires verified result text；"
+                        f"候选状态={representative.status}，已提供结果文本={bool(result_texts.get(operation_id, '').strip())}；"
+                        "证据不足时仅复用 identity，不能写成 verified。")
                 current_operation.status = "verified"
                 current_operation.result = result_texts[operation_id].strip()
                 current_operation.reason = (
@@ -668,17 +670,17 @@ def merge_operation_identity(
     current = staged.operations.get(current_operation_id)
     known = staged.operations.get(known_operation_id)
     if current is None or known is None or current is known:
-        raise ValueError("operation reuse references an unknown Operation")
+        raise ValueError(f"operation reuse references an unknown Operation or the same Operation: {current_operation_id} -> {known_operation_id}；请核对两个独立的已登记操作。")
     if current.region_id != known.region_id:
-        raise ValueError("verified Operations must share one canonical Region")
+        raise ValueError(f"verified Operations must share one canonical Region: {current_operation_id} 属于 {current.region_id}，{known_operation_id} 属于 {known.region_id}；保留独立结果。")
     if _key(current.action) != _key(known.action):
-        raise ValueError("verified Operations must have exact action")
+        raise ValueError(f"verified Operations must have exact action: {current_operation_id}={current.action}, {known_operation_id}={known.action}；取消该结果复用。")
     if current.scope != known.scope:
-        raise ValueError("verified Operations must have exact owner scope")
+        raise ValueError(f"verified Operations must have exact owner scope: {current_operation_id}={current.scope}, {known_operation_id}={known.scope}；取消该结果复用。")
     if _key(current.direction) != _key(known.direction):
-        raise ValueError("verified RegionOperations must have exact direction")
+        raise ValueError(f"verified RegionOperations must have exact direction: {current_operation_id}={current.direction}, {known_operation_id}={known.direction}；取消该结果复用。")
     if current.status != "verified" or known.status != "verified":
-        raise ValueError("both Operations must be verified before reuse")
+        raise ValueError(f"both Operations must be verified before reuse: {current_operation_id}={current.status}, {known_operation_id}={known.status}；此入口复用已验证结果，不能用身份相同代替结果证据。")
     for occurrence_id in list(
             staged.regions[current.region_id].occurrence_ids):
         staged.ensure_occurrence_variant(occurrence_id)

@@ -122,7 +122,7 @@ def render_status_bar(
             if pending_attempt_id else "没有待结算动作，previous_action 必须为 null"
         )
     )
-    if task and task.strategy:
+    if task and task.strategy and not correction:
         lines.append(f"- 当前思路：{task.strategy}")
     if pending_attempt_id:
         lines.append(

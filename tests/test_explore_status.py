@@ -270,6 +270,7 @@ def test_current_binding_context_drops_any_previous_task_correction():
 def test_same_task_context_keeps_its_correction():
     ledger = _seed_ledger()
     task = TaskScheduler().choose(ledger)
+    task.strategy = "旧计划把两个不同按钮当成同一个。"
     runtime = object.__new__(ExplorationRuntime)
     runtime.ledger = ledger
     runtime.app_name = "clocks"
@@ -286,6 +287,8 @@ def test_same_task_context_keeps_its_correction():
 
     assert "必须修正" in context["状态栏"]
     assert "page_report" in context["状态栏"]
+    assert "旧计划" not in context["状态栏"]
+    assert task.strategy == "旧计划把两个不同按钮当成同一个。"
 
 
 def test_no_effect_status_names_settled_attempt_and_actual_owner():

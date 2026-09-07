@@ -88,7 +88,7 @@ def test_pending_report_commits_location_inventory_and_result_together(tmp_path,
     assert sum(e["kind"] == "state_registered" for e in runtime.ledger.events) == 2
     assert sum(e["kind"] == "action_settled" for e in runtime.ledger.events) == 1
     field = agent.contexts[3]["合同纠正卡"]["field_path"]
-    assert field == ("owner_ref" if invalid_part == "previous_action" else "page_report")
+    assert field == ("previous_action.element_actions[0].element_ref" if invalid_part == "previous_action" else "page_report")
 
 
 @pytest.mark.parametrize("complete", [False, True])

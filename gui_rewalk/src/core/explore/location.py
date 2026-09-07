@@ -71,7 +71,8 @@ def bind_screen(
             page = staged.pages.get(screen.page_ref)
             if page is None:
                 return LocationResult(False, ledger, issue=(
-                    f"要新增状态的页面编号 {screen.page_ref} 不存在。"))
+                    f"screen.page_ref={screen.page_ref}：要新增状态的页面编号不存在；"
+                    "同一页面的新状态请复制已知 page_ref，真正的新页面用 identity=new_page，不要编造 Page 编号。"))
             page_id = page.page_id
         else:
             same_name = [

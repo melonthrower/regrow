@@ -21,10 +21,11 @@ def register_representative_probe(
     if identity is None:
         raise ValueError(
             f"representative_probe.operation_ref "
-            f"{proposal.operation_ref} 不存在。")
+            f"{proposal.operation_ref} 不存在；请复制当前焦点的稳定 co，不要填 el 或内部 Task 编号。")
     if identity.scope != "element":
         raise ValueError(
-            "representative_probe 只能引用 ElementOperation。")
+            f"representative_probe.operation_ref={proposal.operation_ref} 的 scope={identity.scope}；"
+            "representative_probe 只能引用 ElementOperation，区块滚动不适用此提案。")
     focus_operation = ledger.operations.get(
         task.operation_id if task is not None else "")
     if (task is None
@@ -33,14 +34,17 @@ def register_representative_probe(
             or focus_operation.canonical_operation_id
             != identity.canonical_operation_id):
         raise ValueError(
-            "representative_probe 必须属于当前探索焦点的稳定 Operation。")
+            f"representative_probe.operation_ref={proposal.operation_ref} 必须属于当前探索焦点的稳定 Operation "
+            f"{focus_operation.canonical_operation_id if focus_operation else '(当前无操作焦点)'}；"
+            "继续当前任务用其 co，不适用代表探索时 representative_probe=null。")
     member_operation_ids: list[str] = []
-    for owner_ref in proposal.member_owner_refs:
+    for member_index, owner_ref in enumerate(proposal.member_owner_refs):
         operation_id = resolve_action_operation(
             ledger,
             state_id=ledger.current_state_id,
             owner_ref=owner_ref,
             action=identity.action,
+            owner_path=f"representative_probe.member_owner_refs[{member_index}]",
         )
         operation = ledger.operations[operation_id]
         if (operation.region_id != identity.region_id
@@ -71,7 +75,8 @@ def register_representative_probe(
                 and identity.representative_operation_ids == operation_ids
                 and identity.representative_goal == proposal.goal):
             return
-        raise ValueError("当前稳定 Operation 已有另一项代表探索。")
+        raise ValueError(f"representative_probe：当前稳定 Operation {identity.canonical_operation_id} 已有另一项代表探索 "
+                         f"{identity.representative_operation_ids}；先完成已登记代表，不要覆盖提案，普通动作轮填 null。")
     identity.representative_goal = proposal.goal
     identity.representative_member_operation_ids = member_operation_ids
     identity.representative_operation_ids = operation_ids

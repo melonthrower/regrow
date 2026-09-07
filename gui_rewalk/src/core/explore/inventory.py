@@ -320,7 +320,7 @@ def apply_page_report(
     belongs in a new Page State.
     """
     if state_id not in ledger.states:
-        return InventoryResult(False, ledger, issue=f"未知页面状态 {state_id}。")
+        return InventoryResult(False, ledger, issue=f"未知页面状态 {state_id}；清单未写入，请先用 screen 确认已有 State 或报告真实的新 State。")
     try:
         _validate_unique_element_refs(report)
     except ValueError as exc:
@@ -338,7 +338,7 @@ def apply_page_report(
         if region_report.region_ref and occurrence is None:
             return InventoryResult(False, ledger, issue=(
                 f"region_ref {region_report.region_ref} 不属于当前 State "
-                f"{state_id}。"))
+                f"{state_id}；请使用当前 State 中实际对应的 Region 引用，未确认的新区块留空供审核，不要复制其他 State 的引用。"))
         if occurrence is None:
             region_id = staged.mint("region")
             region = Region(
@@ -380,7 +380,7 @@ def apply_page_report(
             if element_report.element_ref and element is None:
                 return InventoryResult(False, ledger, issue=(
                     f"element_ref {element_report.element_ref} 不属于当前 "
-                    f"RegionVariant {variant.variant_id}。"))
+                    f"RegionVariant {variant.variant_id}；请复制当前区块实际控件的 el，新候选留空供审核，不要用名称相近的其他控件编号。"))
             if element is None:
                 element_id = staged.mint("element")
                 element = Element(

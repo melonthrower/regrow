@@ -337,8 +337,8 @@ def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
 
     issue = runtime._validate_action(task, action)
 
-    assert "请使用 purpose=execute" in issue
-    assert "route 只用于尚未到达来源状态" in issue
+    assert "请使用 action.owner_ref=" in issue
+    assert "不要填写内部 purpose/operation_ref" in issue
     task_view = build_task_view(
         runtime.ledger,
         task,
@@ -353,12 +353,12 @@ def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
             "point_1000": [400, 700], "text": "", "direction": "",
             "amount": 650, "operation_ref": "o2",
         }), has_pending_action=False).action
-    assert "前置动作，请改用 purpose=route" in runtime._validate_action(
+    assert "改用当前真实动作对象的 action.owner_ref" in runtime._validate_action(
         task, wrong_operation)
     wrong_issue = runtime._validate_action(task, wrong_operation)
     assert "当前任务 o1（click 开始按钮）仍未结束" in wrong_issue
-    assert "action=null" in wrong_issue
-    assert "current_task_result=deferred/failed" in wrong_issue
+    assert "请移除内部 purpose/operation_ref" in wrong_issue
+    assert "前置动作不等于目标任务已完成" in wrong_issue
 
     repeated_action = parse_turn(_turn(
         screen=_known_screen(), action={
@@ -722,8 +722,8 @@ def test_task_target_at_source_state_cannot_be_mislabeled_as_route():
 
     issue = runtime._validate_action(task, action)
 
-    assert "purpose=execute" in issue
-    assert "operation_ref=o2" in issue
+    assert "action.owner_ref=" in issue
+    assert "action.owner_ref=el2" in issue
 
 
 def test_operation_kind_mismatch_names_the_only_valid_choices():
@@ -743,7 +743,7 @@ def test_operation_kind_mismatch_names_the_only_valid_choices():
 
     issue = runtime._validate_action(task, action)
 
-    assert "kind=click、purpose=execute" in issue
-    assert f"operation_ref={task.operation_id}" in issue
-    assert "current_task_result=failed" in issue
+    assert "kind=click、action.owner_ref=" in issue
+    assert "不要填写内部 purpose/operation_ref" in issue
+    assert "先修正清单" in issue
     assert "准备动作请用 route" not in issue

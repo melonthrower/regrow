@@ -243,3 +243,7 @@ Operation，另用 `operation_bindings` 和 `region_variants` 报告本地证据
 - 移动 Clock 连续遍历：67 个动作、7 个 Page、21 个 State、`gaps=[]`；原 run 在遍历闭合后的 bundle 阶段发现
   owner Region 状态别名错误。修复后对同一只读账本做独立重编译，得到 98 个元素和 21 个能力。
 - 上述移动派生 bundle 与原始 run 分目录保存；不回写 `modular_completion.json`，因此可区分 live 遍历结论和离线编译修复。
+
+## 2026-09-08 反馈检查
+
+动作拒绝注明本轮未执行，清单拒绝注明未接受；同轮已保存清单的纠正跨下一次调度保留。未知内部错误明确无法定位子字段。run_checkpoint.latest 报告候选摘要/末次结算/快照不匹配原因，存档恢复不交给模型猜测。 逐项清单见 [反馈检查](feedback_review_20260908.md)。218项相关离线检查通过，实机效果另行验证。

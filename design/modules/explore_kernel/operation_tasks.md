@@ -130,3 +130,7 @@ completion gap；框架不删除或改写任一局部报告。
 对外 logical task 和 gap 仍按 `canonical Region + CanonicalOperation` 聚合。任一 binding 有 verified
 证据后，重复 binding 不再执行；旧 failed/local Attempt 保留。Focus completion 由范围内 State 已清点、
 Operation 已终态、没有 pending Attempt 且子表面闭合或形成明确 gap 推导，Luna 不报告完成。
+
+## 2026-09-08 反馈检查
+
+代表提案反馈给出当前 co、实际 scope、冲突成员；普通动作纠正使用当前 owner 协议，不要求已退役的模型字段。未新增重试计数器。 逐项清单见 [反馈检查](feedback_review_20260908.md)。218项相关离线检查通过，实机效果另行验证。

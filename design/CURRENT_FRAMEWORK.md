@@ -22,6 +22,7 @@ Prompt 明确功能描述选择关键效果、身份与条件结果分开、memo
 续跑已真实从Bluetooth直接进入Background，绑定修复取得正例；随后保留区块旧ref与临时ID的解析导致结算拒绝，已修正。
 后续 f38326cb 实机已成功结算 Notifications、Search、Multitasking，尚未完成 Settings 遍历。
 主 Agent 漏报归因的区块现允许既有 Reviewer 根据真实动作和截图补齐显露关系；明确 external/uncertain 仍保留。
+两方Prompt已对齐允许省略无关变化；效果引用与最终区块清单一致，预测不再枚举全部区块，Reviewer不因省略要求补齐整屏。
 此补充不增加字段或调用，已通过原回复离线回放，尚未新增修正后实测。
 暂停中的 CLI/旧原型清理不属于本次修复，其未提交修改仍未验证。
 

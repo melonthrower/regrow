@@ -10,6 +10,8 @@
 校验结果并返回处理后的 ledger；`regions.py` 负责引用与已批准身份的确定性合并。
 `runtime.py` 只决定何时调用和接受返回账本，不把整个运行对象传入审核模块。
 审核条件、候选排序、错误文字、两次纠正和批量调用方式均保持原合同。
+Reviewer Prompt 明确允许主 Agent 省略无关变化，不要求补齐整屏；仅审核已提供区块，真实进入动作不单独证明因果。
+显露补充仍须前后图和动作支持；明确外部/不确定归因不通过补漏覆盖。此说明未增加字段或调用。
 对应测试是 `tests/test_explore_region_review.py` 与 `tests/test_explore_regions.py`。
 
 主 Agent仍逐帧登记：引用旧 Region 补元素，或提出新区块。普通调查期间先累计本 State 尚未复核的新区块，

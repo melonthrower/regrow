@@ -144,8 +144,11 @@ def build_region_identity_payload(
             effects = next((event["payload"] for event in reversed(ledger.events)
                             if event["kind"] == "region_effects_reported"
                             and event["payload"]["attempt_ref"] == source["attempt_ref"]), None)
-            if effects is not None and not any(
-                    item["region_ref"] == region.region_id and item["cause"] == "action"
+            # An omitted attribution leaves the real incoming action available
+            # for screenshot review; it does not establish an action effect.
+            if effects is not None and any(
+                    item["region_ref"] == region.region_id
+                    and item["cause"] in {"external", "uncertain"}
                     for item in effects["changes"]):
                 source_candidate, source = None, None
         if source_candidate is not None:

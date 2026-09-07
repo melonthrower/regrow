@@ -36,6 +36,8 @@ Region 合并会同步改写 ActionAttempt、Transition 和 HistoryItem 中引�
    两个代表 State 上限约束。每个当前区块分别携带 source_transition 与 before_image，不把整批都归给最后一条边；
    来源区块已在本批当前侧时不重复列作旧候选。来源关系用于显露因果判断，不表示来源与结果应复用。
    观察动作没有对应 Transition 时保留 source_transition=null，不能借更早的进入动作冒充其直接来源。
+   主 Agent 未在 region_effects 中列出的区块仍保留该真实来源供 Reviewer 看图补充显露判断；
+   明确 external/uncertain 的区块不提供此补充来源。未报告不等于外部事件，来源存在也不自动证明因果。
    主 Agent在新 State 清单中明确填写的旧 region_ref 同样是必带候选，不受文字分数、每区块数量或两个
    代表 State 的上限过滤。文字检索只补充其他候选，不作为阻塞清单或判定身份的门禁。
    明确引用只表示待核对，仍由 Reviewer 看图决定是否复用；历史截图缺失时记录具体候选/State 的

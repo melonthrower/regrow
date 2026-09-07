@@ -67,8 +67,9 @@ source RegionVariant/local Operation
 - 只有 action 原因的 appeared/disappeared 写入 Transition 已有的 revealed/hidden 字段。
 - updated、external、uncertain 保留在既有 ledger.events 的 region_effects_reported 事件中；不制造导航边。
 - refresh_transition_region_effects 只检查已有声明与可见集合的一致性，不从集合差补因果。
-- 有显式归因报告时，未归给动作的目标不会再通过 Region Reviewer 的 source_transition 继承该动作。
-  缺少新字段的历史报告仍可走旧 Reviewer 显露判断，原始运行不回写、不宣称旧边都经过新归因。
+- 明确归为 external/uncertain 的区块不通过 Region Reviewer 补为动作效果；未报告的区块仍提供真实
+  source_transition 和已有前后截图，由本次 Reviewer 判断是否显露。提供来源本身不创建因果边。
+  缺少该字段的历史报告仍可走已有 Reviewer 显露判断，原始运行不回写。
 - 相同组件的数据/参数更新用 updated 和 memory 表达，不按每个值建立全局 Region。
 
 一次 Operation 可以显露或隐藏多个 Region。关系保存真实 `attempt_ref/source_state/target_state`

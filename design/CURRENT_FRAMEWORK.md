@@ -19,7 +19,10 @@
 action/updated 的同 Region 状态变化进入派生路线，原入边作为 pending 上下文保留。
 Prompt 明确功能描述选择关键效果、身份与条件结果分开、memory 记录后续可用的认识。
 上次 Settings 第5次调用的 result 会被代码降为 identity，整段停止是监督误判；原回复回放确认没有新增结果复用。
-续跑已真实从Bluetooth直接进入Background，绑定修复取得正例；随后保留区块旧ref与临时ID的解析导致结算拒绝，已修正并离线通过，尚未重跑最后修正。
+续跑已真实从Bluetooth直接进入Background，绑定修复取得正例；随后保留区块旧ref与临时ID的解析导致结算拒绝，已修正。
+后续 f38326cb 实机已成功结算 Notifications、Search、Multitasking，尚未完成 Settings 遍历。
+主 Agent 漏报归因的区块现允许既有 Reviewer 根据真实动作和截图补齐显露关系；明确 external/uncertain 仍保留。
+此补充不增加字段或调用，已通过原回复离线回放，尚未新增修正后实测。
 暂停中的 CLI/旧原型清理不属于本次修复，其未提交修改仍未验证。
 
 ## 2026-09-06 已接通的 Region 主链

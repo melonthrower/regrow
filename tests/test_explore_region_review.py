@@ -918,7 +918,8 @@ def test_region_identity_payload_exposes_state_specific_verified_result():
     }]
 
 
-def test_region_identity_payload_always_includes_incoming_source_region():
+@pytest.mark.parametrize("cause", [None, "omitted", "action", "external", "uncertain"])
+def test_region_identity_payload_respects_explicit_cause(cause):
     ledger = _seed_ledger()
     source_operation = next(iter(ledger.operations.values()))
     source_operation.status = "verified"
@@ -965,9 +966,32 @@ def test_region_identity_payload_always_includes_incoming_source_region():
     runtime.ledger = ledger
     runtime.artifacts = _Artifacts()
 
+    if cause is not None:
+        ledger.event("region_effects_reported", attempt_ref="a1", changes=[{
+            "region_ref": "r1" if cause == "omitted" else "r2",
+            "change": "updated" if cause == "omitted" else "appeared",
+            "cause": "action" if cause == "omitted" else cause,
+        }])
+
     payload, screenshots, allowed = build_region_identity_payload(runtime.ledger, getattr(runtime, "artifacts", None),
         state_id="s2", current_region_ids=["r2"],
         current_screenshot=b"current", rediscovering=getattr(runtime, "resume_region_rediscovery_required", False))
+
+    result = {"decisions": [{
+        "current_region_ref": "r2", "decision": "separate",
+        "component_relation": "trigger_or_result",
+        "causal_relation": "known_operation_reveals_current",
+        "known_region_ref": "", "shared_operations": [],
+        "reason": "前后图确认点击显露了结果区块",
+    }]}
+    assert ledger.transitions[0].revealed_region_ids == []
+    if cause in {"external", "uncertain"}:
+        assert payload["current_regions"][0]["source_transition"] is None
+        with pytest.raises(ValueError, match="exact incoming Transition"):
+            apply_region_identity_result(ledger, result=result, payload=payload,
+                                         allowed_known=allowed, current_region_ids=["r2"])
+        assert ledger.transitions[0].revealed_region_ids == []
+        return
 
     assert allowed == {source_operation.region_id}
     assert payload["known_region_candidates"][0]["known_region_ref"] == (
@@ -983,6 +1007,9 @@ def test_region_identity_payload_always_includes_incoming_source_region():
         "visible_result": "展开代表项后显露独立编辑功能。",
     }
     assert screenshots == [b"current", b"screenshots/first.png"]
+    applied = apply_region_identity_result(ledger, result=result, payload=payload,
+                                           allowed_known=allowed, current_region_ids=["r2"])
+    assert applied.transitions[0].revealed_region_ids == ["r2"]
 
 
 def test_region_review_ignores_comparison_ref_for_separate_decision(monkeypatch, ):

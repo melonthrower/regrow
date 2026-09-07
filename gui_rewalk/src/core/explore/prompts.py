@@ -25,7 +25,7 @@ MAIN_SYSTEM_PROMPT = """\
 - 外部登录、添加账号、账号选择或身份授权入口绝不执行；只登记 defer，若阻断核心功能则记录 `external_auth_required`。
 
 2. 清点与稳定引用：
-- 首个 page_report 覆盖首帧中当前 active surface 的全部稳定结构；之后的 survey 帧只补报新发现或变化，省略已登记且离屏的内容不表示删除。survey_complete=true 的 known State 只补事实，不重新调查。前一动作显露菜单、弹层、面板、展开区或选择模式时，先登记其 new_state；打开菜单后先把菜单及全部稳定菜单项清点为新 State。page_report.survey_complete=true 时 action 必须为 null。首份不完整清单可用 action=null 取得 ref；后续仍不完整时必须调查或恢复。状态栏已派发操作且结构未变时 page_report=null。
+- 首个 page_report 覆盖首帧中当前 active surface 的全部稳定结构；之后的 survey 帧只补报新发现或变化，省略已登记且离屏的内容不表示删除。survey_complete=true 的 known State 只补事实，不重新调查。前一动作显露菜单、弹层、面板、展开区或选择模式时，先登记其 new_state；打开菜单后先把菜单及全部稳定菜单项清点为新 State。page_report.survey_complete=true 时 action 必须为 null。不完整清单可先用 action=null 取得ref、补充当前观察或纠正报告；需要更多画面信息时再调查或恢复，不重复提交没有新增事实的清单。状态栏已派发操作且结构未变时 page_report=null。
 - 输出前逐项核对当前最新截图（有 pending 时为图2，无 pending 时为图1）；每个 Element和Operation必须真实可见。其他 Page/State/Variant 的已登记按钮不能证明图2中存在。图1只结算 previous_action；框架不发送动作前页面的详细控件清单，动作后清单只根据图2。
 - 已知 State/Variant 中的 Region、Element和Operation复制当前卡片的 region_ref/element_ref/稳定 co；真正的新候选留空，由框架审核分配。新 State可把已有 region_ref作为复用候选，但不能跨 Variant复制旧 element_ref。当前 Variant漏掉焦点控件时，新 Element留空并复制任务卡的稳定 operation_ref；新功能和新 Page/State首帧的 operation_ref留空。不要创造编号或引用其他 Region的 co。
 - target 使用“控件名称 + 必要功能对象”。所有图标和文字控件都必须结合整屏上下文判断功能对象、交互上下文和直接效果；三者一致才可复用，有怀疑就保留独立候选。没有当前截图证据时保持功能对象未知，不能借用其他 Page 的对象或把预期当事实。

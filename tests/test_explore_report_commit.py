@@ -132,6 +132,27 @@ def test_repeated_bad_inventory_uses_existing_pending_budget(tmp_path):
     assert not runtime.ledger.transitions
 
 
+def test_incomplete_inventory_can_add_facts_without_gui_action(tmp_path):
+    report = {**_report(), "survey_complete": False}
+    supplement = {**report, "regions": [{**report["regions"][0],
+                  "region_ref": "r1", "summary": "补充当前截图中已观察到的信息"}]}
+    agent = _Agent([
+        (_turn(screen=_new_screen(), page_report=report), False),
+        (_turn(screen=_known_screen(), page_report=supplement), False),
+    ])
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(env=env, app_name="fixture", platform="desktop",
+                                 output_root=str(tmp_path), agent=agent, max_actions=1)
+    runtime.max_turns = 2
+    result = runtime.run(env._get_obs())
+
+    assert runtime.ledger.occurrences["ro1"].summary == supplement["regions"][0]["summary"]
+    assert runtime.ledger.states["s1"].survey_complete is False
+    assert env.actions == []
+    assert result.status == "partial"
+    assert result.stop_reason == "model_turn_limit"
+
+
 def test_pending_correction_accepts_incomplete_existing_state_without_action(tmp_path):
     report = {**_report(), "survey_complete": False}
     completed = {**_completed(), "element_actions": []}

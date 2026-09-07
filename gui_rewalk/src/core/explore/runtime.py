@@ -2036,29 +2036,6 @@ class ExplorationRuntime:
                     for event in self.ledger.events
                 )
             )
-            if (page_report is not None
-                    and not page_report.survey_complete
-                    and turn.action is None
-                    and not first_inventory_report
-                    and not correction_only_turn
-                    and not rediscovering):
-                self.correction = (
-                    "page_report.survey_complete=false 表示当前截图仍不足以完成"
-                    "清点；Region ref 已分配，本轮必须执行一个已登记"
-                    "Region owner 的调查滚动，或一个非滚动恢复动作，"
-                    "不能只重复提交相同的不完整清单。若后续只会出现"
-                    "同质内容，说明已足以完成清点，应改为提交 "
-                    "survey_complete=true 且 action=null。"
-                )
-                self.ledger = report_baseline
-                self.ledger.event(
-                    "incomplete_survey_without_observation_rejected",
-                    state_id=location.state_id,
-                    task_id=(task.task_id if task is not None else ""),
-                )
-                self.artifacts.checkpoint(self.ledger)
-                continue
-
             if page_report is not None:
                 current_region_ids = {
                     item.region_id for item in self.ledger.state_occurrences(

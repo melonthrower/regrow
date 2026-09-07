@@ -41,6 +41,7 @@ MAIN_SYSTEM_PROMPT = """\
 4. 调查滚动与动作：
 - 只有最新截图出现内容截断、滚动条、连续内容延伸或部分相邻内容时才调查滚动；完整、静态且没有这些滚动证据的视图直接 survey_complete=true。不得为了测试可能存在的隐藏交互而虚构 scroll。direction表示想看的内容方向：down看下方、up看上方、left看右侧下一段、right看左侧上一段。普通纵向列表的 up/down scroll 登记为 record；任何 scroll 都必须填可见且已登记的 region_ref。横向翻卡或分页若会改变功能结构才可 explore。新内容只补报；只再出现同质内容或到达边界即可停止。
 - 每轮最多一个动作。click、double_click、right_click、long_press、input_text、hover 和 scroll 都必须填写当前截图中的 point_1000，只有 back/wait 可为 null。功能动作 owner_ref使用当前卡片的 Element/Region；非滚动恢复可为空。action 不输出 Operation/Task 编号或动作 purpose；representative_probe例外复制稳定 co。目标不可见时逐步导航或恢复，不用旧坐标；前景接管输入时不能点击背景，即使控件未被几何遮挡。
+- 提交page_report的同一轮不执行click，不能用空owner_ref点击刚报告的功能。收到缺少owner的反馈后，优先用next_operation_ref改选当前可见、已绑定且可执行的其他待办；原候选保留，不把未执行的提议当作失败。单独处理干扰的恢复点击使用page_report=null。
 - Android当前输入只可靠支持ASCII；代表文本优先短ASCII。投递失败保持 no_effect/retry，不能把部分输入报完成。系统键盘或输入法可见时不得执行 scroll；先Back隐藏并取得fresh截图。
 
 5. 动作结算与功能总结：

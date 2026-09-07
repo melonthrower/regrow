@@ -132,6 +132,48 @@ def test_repeated_bad_inventory_uses_existing_pending_budget(tmp_path):
     assert not runtime.ledger.transitions
 
 
+@pytest.mark.parametrize("complete", [False, True])
+def test_ownerless_inventory_click_is_blocked_without_failing_candidate(tmp_path, complete):
+    report = {"regions": [{"name": "Tools", "summary": "Two visible entries",
+        "elements": [{"name": name, "operations": [{"action": "click", "target": name,
+            "handling": "explore", "reason": "Open its tools", "parameter_status": "none",
+            "parameter_summary": "No parameters"}]} for name in ("First entry", "Other entry")],
+        "region_operations": []}], "survey_complete": complete, "coverage_note": "Visible tools"}
+    next_turn = _turn(screen={**_known_screen(), "state_ref": "s2"},
+                     page_report=None if complete else {**report, "survey_complete": True})
+    if complete:
+        next_turn["next_operation_ref"] = "co3"
+        next_turn["action"] = {"kind": "click", "owner_ref": "el3", "point_1000": [700, 500]}
+
+    class CheckingAgent(_Agent):
+        def decide(self, **kwargs):
+            if len(self.contexts) == 3:
+                assert len(env.actions) == 1
+                assert "本次点击未执行" in kwargs["context"]["状态栏"]
+                assert "其他" in kwargs["context"]["状态栏"]
+            return super().decide(**kwargs)
+
+    agent = CheckingAgent([
+        (_turn(screen=_new_screen(), page_report=_report()), False),
+        (_turn(screen=_known_screen(), action={"kind": "click", "owner_ref": "el1",
+                                              "point_1000": [500, 500]}), False),
+        (_turn(screen=_new_result_screen(), previous=_completed(), page_report=report,
+               action={"kind": "click", "owner_ref": "", "target": "First entry",
+                       "point_1000": [500, 500]}), True),
+        (next_turn, False),
+    ])
+    env = _Env(_png("white"), _png("black"))
+    runtime = ExplorationRuntime(env=env, app_name="fixture", platform="desktop",
+                                 output_root=str(tmp_path), agent=agent, max_actions=3)
+    runtime.max_turns = 4
+    runtime.run(env._get_obs())
+    assert runtime.ledger.operations["o2"].status in {"pending", "active"}
+    assert not any(a.action.get("operation_ref") == "o2" for a in runtime.ledger.attempts.values())
+    assert len(env.actions) == (2 if complete else 1)
+    if complete:
+        assert runtime.ledger.attempts["a2"].action["owner_ref"] == "el3"
+
+
 def test_incomplete_inventory_can_add_facts_without_gui_action(tmp_path):
     report = {**_report(), "survey_complete": False}
     supplement = {**report, "regions": [{**report["regions"][0],

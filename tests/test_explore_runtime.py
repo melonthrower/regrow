@@ -1398,6 +1398,7 @@ def test_incomplete_report_correction_does_not_promise_operation_dispatch(tmp_pa
         page_report=incomplete,
         action={
             "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "owner_ref": "el1",
             "point_1000": [500, 700], "text": "", "direction": "",
             "amount": 650, "operation_ref": "o1",
         },

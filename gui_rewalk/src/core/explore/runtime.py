@@ -2209,8 +2209,19 @@ class ExplorationRuntime:
                 if (turn.action is not None
                         and not region_survey_scroll
                         and (turn.action.owner_ref
-                             or turn.action.purpose == "execute")):
-                    if confirmed_state.survey_complete:
+                             or turn.action.purpose == "execute"
+                             or turn.action.kind == "click")):
+                    if turn.action.kind == "click" and not turn.action.owner_ref:
+                        self.correction = (
+                            "本次点击未执行：缺少 owner_ref。清单已保存；请先选择当前"
+                            "页面其他已绑定、可执行的待办，用 next_operation_ref 改选，"
+                            "并使用该控件的 owner_ref 点击。原操作保留，不记失败；"
+                            "清点尚未完成时先补充所需观察。单独的恢复点击请令 page_report=null。"
+                        )
+                        # This feedback belongs to the saved page, not the old task
+                        # that may just have completed during settlement.
+                        self.last_context_task_id = None
+                    elif confirmed_state.survey_complete:
                         self.correction = (
                             "页面清单已保存，但不能在提交 page_report 的同一轮"
                             "执行功能操作。请下一轮从当前页面卡片填写 owner_ref。"

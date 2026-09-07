@@ -2040,6 +2040,7 @@ class ExplorationRuntime:
                     and not page_report.survey_complete
                     and turn.action is None
                     and not first_inventory_report
+                    and not correction_only_turn
                     and not rediscovering):
                 self.correction = (
                     "page_report.survey_complete=false 表示当前截图仍不足以完成"

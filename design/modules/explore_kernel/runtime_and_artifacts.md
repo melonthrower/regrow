@@ -26,6 +26,8 @@ runtime 保留任务切换、pending、位置和纠正状态，通过显式参�
 动作，不强迫确定身份。长期不确定仍由原模型轮次上限返回 partial，缺截图则明确停止。
 位置、动作结果和已提交清单的必要检查通过前不保存临时图或释放 pending；报告失败只保留动作证据、
 原图与纠正事件。合法不完整清单可提交，无清单的恢复回执仍正常结算。
+合同纠正卡要求 action=null 的轮次可提交尚未完成的清单，不触发普通调查轮“未完成却没有观察动作”的拒绝。
+沿用已有correction_only_turn判断；字段错误仍走既有纠正上限，提交成功不表示清点完成。
 
 模型动作的非空 `owner_ref` 在当前 State 的 Variant 中唯一解析本地 Operation；解析后的
 `operation_ref` 和内部 purpose 只写 ActionAttempt，不回显为模型决策字段。待结算时 runtime 校验模型报告的

@@ -132,6 +132,37 @@ def test_repeated_bad_inventory_uses_existing_pending_budget(tmp_path):
     assert not runtime.ledger.transitions
 
 
+def test_pending_correction_accepts_incomplete_existing_state_without_action(tmp_path):
+    report = {**_report(), "survey_complete": False}
+    completed = {**_completed(), "element_actions": []}
+    corrected_report = {**report, "survey_complete": False,
+                        "regions": [{**report["regions"][0], "region_ref": "r1"}]}
+    rejected_report = {**corrected_report,
+                       "regions": [{**corrected_report["regions"][0], "region_ref": "r404"}]}
+    agent = _Agent([
+        (_turn(screen=_new_screen(), page_report=report), False),
+        (_turn(screen=_known_screen(), action={
+            "kind": "hover", "owner_ref": "", "point_1000": [500, 500],
+        }), False),
+        (_turn(screen=_known_screen(), previous=completed, page_report=rejected_report,
+               action={"kind": "hover", "owner_ref": "", "point_1000": [500, 500]}), True),
+        (_turn(screen=_known_screen(), previous=completed, page_report=corrected_report), True),
+    ])
+    env = _Env(_png("white"), _png("black"))
+    runtime = ExplorationRuntime(env=env, app_name="fixture", platform="desktop",
+                                 output_root=str(tmp_path), agent=agent, max_actions=1)
+    result = runtime.run(env._get_obs())
+
+    assert result.stop_reason == "action_limit"
+    assert runtime.pending_attempt_id == ""
+    assert runtime.ledger.attempts["a1"].outcome == "success"
+    assert runtime.ledger.states["s1"].survey_complete is False
+    assert len(env.actions) == 1
+    assert agent.contexts[3]["合同纠正卡"]["field_path"] == "page_report"
+    assert not any(e["kind"] == "incomplete_survey_without_observation_rejected"
+                   for e in runtime.ledger.events)
+
+
 @pytest.mark.parametrize("lands", [False, True])
 def test_uncertain_pending_observes_fresh_frames_without_replaying_action(tmp_path, monkeypatch, lands):
     monkeypatch.setattr("gui_rewalk.src.core.explore.runtime.time.sleep", lambda _seconds: None)

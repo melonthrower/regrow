@@ -7,6 +7,9 @@
 
 ## 合同
 
+同一清单的不同Element条目不得共用非空element_ref；同一控件的操作合在一个Element内，多个新候选仍可留空。
+该检查与Element审核共用inventory.py::_validate_unique_element_refs，失败时保留原账本。
+
 首次到达新 State 时，主 Agent 先提交首帧 `page_report`，覆盖当前 active surface 中全部可见稳定结构。
 重启定位只需先确认目标或路线起点 Region 和当前操作；可以提交不完整清单，取得当前 binding 后继续原任务，
 其余未清点内容仍为待办，不必为了恢复原任务先重新完整调查整屏。

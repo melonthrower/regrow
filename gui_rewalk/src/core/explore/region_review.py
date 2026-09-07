@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from .artifacts import ArtifactStore
 from .contracts import PageReport
-from .inventory import _find_element
+from .inventory import _find_element, _validate_unique_element_refs
 from .ledger import ExplorationLedger
 from .models import Operation
 from .regions import (
@@ -332,6 +332,7 @@ def review_page_report_element_candidates(
     state_id: str,
     screenshot: bytes,
 ) -> PageReport:
+    _validate_unique_element_refs(report)
     reviewer = getattr(agent, "review_element_identities", None)
     if not callable(reviewer):
         return report
@@ -451,13 +452,15 @@ def review_page_report_element_candidates(
             elements[element_index], element_ref=element_ref)
         regions[region_index] = replace(
             regions[region_index], elements=tuple(elements))
+    resolved = replace(report, regions=tuple(regions))
+    _validate_unique_element_refs(resolved)
     ledger.event(
         "element_identity_batch_reviewed",
         candidate_count=len(candidates),
         reused_count=sum(bool(item) for item in replacements.values()),
         new_count=sum(not item for item in replacements.values()),
     )
-    return replace(report, regions=tuple(regions))
+    return resolved
 
 
 def _review_operation_identity_candidates(

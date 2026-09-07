@@ -154,6 +154,7 @@ ELEMENT_IDENTITY_PROMPT = """\
 你只审核当前已知 RegionVariant 中 element_ref 为空的新 Element 候选，不判断 Page、State 或 Region 身份。每个候选必须恰好返回一次。
 
 结合当前完整截图、候选名称与操作，以及该 RegionVariant 已登记的 Element ref 和操作，判断候选是否只是同一控件的改名、分组方式变化或重复报告。若是同一可交互落点，返回 reuse 和精确 known_element_ref；只有截图中确实存在一个与所有已知 Element 不同、可独立接收该操作的新控件时才返回 new；证据不足返回 uncertain。候选把单个按钮改写成“按钮组”不自动构成新 Element，应找到真正发起该 Operation 的现有按钮。不要按列表顺序、名称相似度或 target 字符串直接猜测。
+同类控件不等于同一个控件：不同的可交互落点不能共享Element身份。同一报告的不同Element条目不得复用同一个known_element_ref；同一控件的重复描述应合为一条。已知项若只是多个控件的概括，不能因为候选属于该类别就复用它；应判断候选自己的实际落点。同类代表覆盖属于Operation层，不在这里把不同按钮合并。
 """
 
 

@@ -277,6 +277,43 @@ def test_known_variant_blank_element_is_reviewed_before_write(
             existing_element.element_id)
 
 
+@pytest.mark.parametrize("mode", ["explicit", "mixed", "reviewed", "new"])
+def test_element_references_are_unique_across_report_entries(mode):
+    ledger = _seed_ledger()
+    refs = {"explicit": ["el1", "el1"], "mixed": ["el1", ""],
+            "reviewed": ["", ""], "new": ["", ""]}[mode]
+    raw = _turn(screen=_known_screen(), page_report={
+        "regions": [{"region_ref": "r1", "name": "Controls", "summary": "Distinct controls",
+                     "elements": [{"element_ref": ref, "name": name, "operations": [{
+                         "action": "click", "target": name, "handling": "record",
+                         "reason": "Visible control", "parameter_status": "none",
+                         "parameter_summary": "No parameters"}]} for ref, name in zip(refs, ["First", "Second"])],
+                     "region_operations": []}], "survey_complete": True, "coverage_note": "Visible"})
+    report = parse_turn(raw, has_pending_action=False).page_report
+    before = ledger.snapshot()
+
+    class Reviewer:
+        def review_element_identities(self, **kwargs):
+            return {"decisions": [{"candidate_index": item["candidate_index"],
+                "decision": "new" if mode == "new" else "reuse",
+                "known_element_ref": "" if mode == "new" else "el1", "reason": "Review"}
+                for item in kwargs["payload"]["candidate_elements"]]}
+
+    if mode == "new":
+        resolved = review_page_report_element_candidates(ledger, Reviewer(), report=report,
+                                                         state_id="s1", screenshot=b"frame")
+        applied = apply_page_report(ledger, state_id="s1", report=resolved)
+        assert applied.ok and len(applied.ledger.elements) == len(ledger.elements) + 2
+    else:
+        with pytest.raises(ValueError, match="el1.*重复"):
+            review_page_report_element_candidates(ledger, Reviewer(), report=report,
+                                                  state_id="s1", screenshot=b"frame")
+        if mode == "explicit":
+            applied = apply_page_report(ledger, state_id="s1", report=report)
+            assert not applied.ok and "重复" in applied.issue
+        assert ledger.snapshot() == before
+
+
 def test_known_variant_uncertain_element_candidate_fails_closed():
     ledger = _seed_ledger()
     raw = _turn(screen=_known_screen(), page_report={
@@ -1108,17 +1145,6 @@ def test_region_review_batches_scroll_inventory(tmp_path, reload_checkpoint):
             }],
         }], "survey_complete": True, "coverage_note": "已到达底部",
     }
-    extra = {
-        "regions": [{
-            "region_ref": "r2", "name": "可滚动内容", "summary": "补充遗漏的元素",
-            "elements": [{
-                "name": "附加控件", "operations": [{
-                    "action": "click", "target": "附加控件", "handling": "record",
-                    "reason": "已知作用",
-                }],
-            }], "region_operations": [],
-        }], "survey_complete": True, "coverage_note": "只补充元素",
-    }
     new_screen = {
         **_known_screen(), "identity": "new_state", "state_ref": "",
         "state_name": "长内容列表",
@@ -1167,8 +1193,6 @@ def test_region_review_batches_scroll_inventory(tmp_path, reload_checkpoint):
                                 "direction": "down", "completed": True}],
             "function_info": [], "parameter_info": None, "reason": "下方工具区出现",
         }), True),
-        (_turn(screen=known, page_report=extra), False),
-        (_turn(screen=known, finish=True), False),
     ])
     runtime = ExplorationRuntime(
         env=ScrollEnv(_png("white"), _png("gray")), app_name="test-app",
@@ -1202,7 +1226,7 @@ def test_region_review_batches_scroll_inventory(tmp_path, reload_checkpoint):
     assert "a2" not in by_attempt  # Survey scroll keeps its Attempt, not a State edge.
     assert runtime.ledger.attempts["a2"].outcome == "success"
     assert len(runtime.env.actions) == 2
-    assert len(agent.contexts) == 6
+    assert len(agent.contexts) == 4  # No extra model calls after the work is complete.
 
 
 def test_explicit_hint_keeps_the_selected_candidate_variant(tmp_path, monkeypatch):

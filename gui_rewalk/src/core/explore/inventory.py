@@ -41,6 +41,22 @@ class InventoryResult:
     reported_region_ids: Sequence[str] = ()
 
 
+def _validate_unique_element_refs(report: PageReport) -> None:
+    seen: Dict[str, str] = {}
+    for region_index, region in enumerate(report.regions):
+        for element_index, element in enumerate(region.elements):
+            ref = element.element_ref
+            if not ref:
+                continue
+            path = f"page_report.regions[{region_index}].elements[{element_index}]"
+            if ref in seen:
+                raise ValueError(
+                    f"Element ref {ref} 重复用于 {seen[ref]} 和 {path}。"
+                    "同一控件只报告一个Element，把其操作合在operations中；"
+                    "不同控件应使用不同ref，未确认的新控件留空供审核。")
+            seen[ref] = path
+
+
 def _find_occurrence(
     ledger: ExplorationLedger,
     state_id: str,
@@ -300,6 +316,10 @@ def apply_page_report(
     """
     if state_id not in ledger.states:
         return InventoryResult(False, ledger, issue=f"未知页面状态 {state_id}。")
+    try:
+        _validate_unique_element_refs(report)
+    except ValueError as exc:
+        return InventoryResult(False, ledger, issue=str(exc))
     staged = ledger.clone()
     state = staged.states[state_id]
     was_survey_complete = bool(state.survey_complete)

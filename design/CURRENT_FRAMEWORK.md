@@ -30,6 +30,7 @@ Prompt 明确功能描述选择关键效果、身份与条件结果分开、memo
 清单同轮的click不会执行，包含空owner点击；清单和候选保留，反馈引导Luna用已有机制优先改选其他可执行绑定。
 Luna仍逐次判断操作效果和受阻原因。无可执行任务且无pending时，无gap为complete，有终止缺口为partial；初次清点/resume定位仍保留。
 清点任务恢复时，确认来源State的可见Region即可退出恢复定位，随后继续普通清点，不要求Operation binding或提前标记完整。
+同一清单的非空Element引用必须唯一；Element Reviewer已明确同类不等于同一控件，避免多个导航项并入一个概括条目。
 暂停中的 CLI/旧原型清理不属于本次修复，其未提交修改仍未验证。
 
 ## 2026-09-06 已接通的 Region 主链

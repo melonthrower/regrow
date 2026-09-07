@@ -586,8 +586,8 @@ def test_contract_allows_empty_input_text():
         None,
         rediscovering=getattr(runtime, "resume_region_rediscovery_required", False),
     )
-    assert completion_view["kind"] == "completion_check"
-    assert "任务队列为空只表示已登记账本闭合" in completion_view["instruction"]
+    assert completion_view["kind"] == "no_task"
+    assert "不要求你判断全局完成" in completion_view["instruction"]
 
     stale = _turn(
         screen=_known_screen(),

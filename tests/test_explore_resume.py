@@ -5,6 +5,7 @@ import pytest
 
 from gui_rewalk.src.core.explore.contracts import parse_turn
 from gui_rewalk.src.core.explore.inventory import apply_page_report
+from gui_rewalk.src.core.explore.ledger import ExplorationLedger
 from gui_rewalk.src.core.explore.models import CanonicalOperation, Region
 from gui_rewalk.src.core.explore.region_review import pending_region_reviews
 from gui_rewalk.src.core.explore.status import build_task_view
@@ -251,7 +252,8 @@ def test_top_level_resume_recovers_target_scope_before_location(
     assert recoveries == [True]
     assert agent.contexts[0]["当前任务精确卡"]["kind"] == (
         "resume_region_rediscovery")
-    assert agent.contexts[1]["当前页面已登记内容"]["state_ref"] == "s2"
+    assert len(agent.contexts) == 1  # Restore observes once, then the framework ends.
+    assert ExplorationLedger.load(tmp_path / "exploration_ledger.json").current_state_id == "s2"
 
 
 def test_top_level_resume_scope_failure_does_not_read_or_mutate_ledger(

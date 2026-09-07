@@ -42,7 +42,7 @@ owner，但原 Focus Task 不会被错误释放；不再召回或接收模型侧
 ActionAttempt.task_id 为空但 before/action/after、pending 精确结算与总动作预算仍照常记录。
 不创建假 Task，也不增加已完成 Task 的尝试数。功能操作和滚动的绑定要求保持原样。
 连续两次无任务 recover 均 no_effect 时，写 taskless_recovery_exhausted，停止本轮并报告
-recovery_no_effect_budget_exhausted/partial 与恢复 gap；不会执行同轮第三次动作或把 finish 当成 complete。
+recovery_no_effect_budget_exhausted/partial 与恢复 gap；不会执行同轮第三次动作或忽略恢复缺口。
 有任务恢复继续使用原有任务预算/Android 保留数据重启逻辑，未扩大此路径的修改范围。
 
 待结算动作的 Page/State 报告由查看最新完整截图的主 Agent 直接提交。runtime 只校验
@@ -112,10 +112,12 @@ runtime 以 transient `last_context_task_id` 约束全部 correction：只要离
 runtime 会把它作为无进展合同拒绝并复用上述四次收束，防止“重复清单、等待下一轮”无限空转。
 活动 Operation 的其余回复也使用同一进展不变量：没有前一动作结算、账本新增、GUI 动作和任务结算的轮次一律拒绝，
 不通过关键词或应用状态猜测模型意图。
-任务队列为空时，runtime 不再只发送 `task=none`，而是发送一次 `completion_check`：明确当前 `gaps=[]` 只证明
-已登记账本闭合，要求主 Agent 对照最新截图补报仍可见但未登记的区块或操作；当前可见结构确已登记完整时才结束。
+全局结束由runtime决定，不再请求主Agent的completion_check，输出Schema和AgentTurn已删除finish。
+任务调度无可执行项、无pending动作且当前定位/恢复已完成时，已有gaps为空则complete，否则terminal_gaps/partial。
+同轮新报告仍先校验和登记，新任务继续调度；最后一个动作的结果必须结算，不因队列暂时为空跳过。
+初次清点和resume的fresh定位不被自动结束跳过。complete只表示已登记范围闭合，不能证明未知入口不存在。
 同一任务连续两次真实 `recover + no_effect` 时，runtime 在第二次 ActionAttempt 正常落盘后将该任务置为 `failed`，
-不再等待第三个恢复提案。failed 任务纳入 `gaps`；其余任务继续调度，最后一次 completion check 后以
+不再等待第三个恢复提案。failed 任务纳入 `gaps`；其余任务继续调度，无可执行项时自动以
 `stop_reason=terminal_gaps`、`status=partial` 结束。该路径不调用额外模型，也不使用像素变化决定真实 State。
 
 状态栏中的待结算动作是框架已经真实执行的事实。主 Agent 必须比较 before/after 并只回填实际完成的

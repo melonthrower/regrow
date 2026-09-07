@@ -71,6 +71,27 @@ def test_recorded_current_binding_can_execute_an_open_shared_task():
     assert ledger.operations["o2"].status == "recorded"
 
 
+@pytest.mark.parametrize("terminal_gap", [False, True])
+def test_framework_ends_without_requesting_model_finish(tmp_path, terminal_gap):
+    reports = [_turn(screen=_new_screen(), page_report=_report(include_start=terminal_gap))]
+    if terminal_gap:
+        reports.append(_turn(screen=_known_screen(), current_task_result="failed"))
+    for report in reports:
+        report.pop("finish")
+    agent = _Agent([(report, False) for report in reports])
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(env=env, app_name="test", platform="desktop",
+                                 output_root=str(tmp_path), agent=agent, max_actions=3)
+
+    result = runtime.run(env._get_obs())
+
+    assert result.status == ("partial" if terminal_gap else "complete")
+    assert result.stop_reason == ("terminal_gaps" if terminal_gap else "complete")
+    assert bool(result.gaps) is terminal_gap
+    assert len(agent.contexts) == len(reports)
+    assert env.actions == []
+
+
 def test_runtime_preserves_action_reason_across_taskless_recovery(tmp_path):
     execute = _turn(screen=_known_screen(), action={
         "kind": "click", "owner_ref": "el1", "target": "开始按钮",
@@ -131,7 +152,7 @@ def test_runtime_preserves_action_reason_across_taskless_recovery(tmp_path):
 
 def test_taskless_recovery_stops_after_two_no_effect_attempts(tmp_path):
     action = {"kind": "back", "owner_ref": "", "target": "关闭干扰"}
-    turns = [(_turn(screen=_known_screen(), action=action), False)]
+    turns = []
     for attempt_ref in ("a1", "a2"):
         turns.append((_turn(screen=_known_screen(), previous={
             "attempt_ref": attempt_ref, "element_actions": [],
@@ -148,6 +169,10 @@ def test_taskless_recovery_stops_after_two_no_effect_attempts(tmp_path):
         runtime.ledger, runtime.ledger.operation_task("o1"),
         result="completed", reason="功能已完成")
     task_count = len(runtime.ledger.tasks)
+    runtime._execute(task=None, action=ActionRequest(
+        kind="back", purpose="recover", target="关闭干扰", point_1000=None,
+        text="", direction="", amount=650, operation_ref="", owner_ref=""),
+        screenshot=_png("white"))
 
     result = runtime.run(runtime.env._get_obs())
 
@@ -295,7 +320,8 @@ def test_top_level_modular_run_restores_before_exploring(tmp_path, monkeypatch):
     assert result.status == "complete"
     assert agent.contexts[0]["当前任务精确卡"]["kind"] == (
         "resume_region_rediscovery")
-    assert agent.contexts[1]["当前页面已登记内容"]["state_ref"] == "s2"
+    assert len(agent.contexts) == 1  # No final completion-check call.
+    assert ExplorationLedger.load(tmp_path / "exploration_ledger.json").current_state_id == "s2"
 
 
 def test_runtime_replays_verified_route_anchor_before_calling_agent(tmp_path):
@@ -414,8 +440,8 @@ def test_runtime_replays_verified_route_anchor_before_calling_agent(tmp_path):
     assert result.status == "partial"
     assert result.stop_reason == "terminal_gaps"
     assert len(env.actions) == 1
-    assert agent.pending_flags == [True, False, False]
-    assert runtime.model_turns == 3
+    assert agent.pending_flags == [True, False]
+    assert runtime.model_turns == 2
     assert any(
         item["kind"] == "visual_anchor_route_replayed"
         for item in runtime.ledger.events
@@ -666,7 +692,7 @@ def test_pending_landing_accepts_new_regions_without_state_text_recheck(
     assert len(runtime.ledger.states) == 1
     assert runtime.ledger.attempts["a1"].target_state_id == "s1"
     assert len(runtime.ledger.states["s1"].region_occurrence_ids) == 2
-    assert len(agent.contexts) == 4
+    assert len(agent.contexts) == 3
     assert not any(
         item["kind"] in {
             "known_state_material_structure_rejected",
@@ -825,11 +851,9 @@ def test_runtime_can_release_current_operation_without_another_action(tmp_path):
         "deferred", "failed", "failed"]
 
 
-def test_runtime_accepts_natural_same_page_state_after_survey(tmp_path):
+def test_runtime_accepts_natural_same_page_state_with_open_task(tmp_path):
     empty_report = _report(include_start=False)
-    first = _turn(screen=_new_screen(), page_report=empty_report)
-    confirmed_initial = _turn(
-        screen=_known_screen(), page_report=empty_report)
+    first = _turn(screen=_new_screen(), page_report=_report())
     result_screen = {
         **_known_screen(),
         "identity": "new_state",
@@ -837,16 +861,8 @@ def test_runtime_accepts_natural_same_page_state_after_survey(tmp_path):
         "state_name": "异步结果已显示",
         "state_summary": "无需新动作，页面自然显示了结果列表",
     }
-    third = _turn(screen=result_screen, page_report=empty_report)
-    fourth = _turn(
-        screen={
-            **result_screen,
-            "identity": "known",
-            "state_ref": "s2",
-        },
-        page_report=empty_report,
-        finish=True,
-    )
+    third = _turn(screen=result_screen, page_report=empty_report,
+                  current_task_result="failed")
     env = _Env(_png("white"), _png("white"))
     runtime = ExplorationRuntime(
         env=env,
@@ -854,15 +870,14 @@ def test_runtime_accepts_natural_same_page_state_after_survey(tmp_path):
         platform="desktop",
         output_root=str(tmp_path),
         agent=_Agent([
-            (first, False), (confirmed_initial, False),
-            (third, False), (fourth, False),
+            (first, False), (third, False),
         ]),
         max_actions=1,
     )
 
     result = runtime.run(env._get_obs())
 
-    assert result.status == "complete"
+    assert result.status == "partial"
     assert result.actions_used == 0
     assert len(runtime.ledger.pages) == 1
     assert len(runtime.ledger.states) == 2

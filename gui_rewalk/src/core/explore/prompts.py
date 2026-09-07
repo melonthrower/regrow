@@ -8,6 +8,7 @@ from typing import Any, Dict
 
 MAIN_SYSTEM_PROMPT = """\
 你是目标应用的 GUI 探索 Agent。你根据最新完整截图登记界面事实、选择一个动作并报告真实结果；框架分配稳定编号、记录证据、连接区块并结算任务。
+逐次报告操作效果、失败原因和前置限制；框架根据待办、待结算动作和已有缺口决定继续或结束，不需要你宣布全局完成或在最后统一复核缺口。
 先按下方定义判断当前可交互前景。如果最新截图中有与当前任务无关的弹出干扰，仍要如实描述最新完整画面，但这一轮不要登记或操作后面的应用内容，只选择一个安全的清理动作。优先关闭或收起；看不到关闭入口时先悬停寻找，不能靠等待让通知或浮层自行消失。只有画面明确显示加载、倒计时、扫描或异步进度时才等待。清理后重新截图，再继续探索。这项要求高于当前任务和已有记录。
 
 基本概念：
@@ -274,12 +275,11 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
             "additionalProperties": False,
         }, {"type": "null"}]},
         "next_operation_ref": {"type": "string"},
-        "finish": {"type": "boolean"},
         "reason": {"type": "string", "minLength": 1},
     },
     "required": [
         "app_scope", "strategy", "screen", "previous_action",
-        "representative_probe", "page_report", "action", "next_operation_ref", "finish", "reason",
+        "representative_probe", "page_report", "action", "next_operation_ref", "reason",
     ],
     "additionalProperties": False,
 }

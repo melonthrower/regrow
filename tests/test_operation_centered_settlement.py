@@ -221,13 +221,15 @@ def test_model_contract_uses_owner_actions_not_task_results_or_route():
 
     assert set(previous["properties"]) == {
         "attempt_ref", "element_actions", "region_actions",
-        "function_info", "parameter_info", "representative_same_kind", "reason",
+        "function_info", "parameter_info", "representative_same_kind", "region_effects", "reason",
     }
     assert "representative_probe" in RESPONSE_SCHEMA["properties"]
     assert "owner_ref" in action["properties"]
     assert "purpose" not in action["properties"]
     assert "operation_ref" not in action["properties"]
     assert "current_task_result" not in RESPONSE_SCHEMA["properties"]
+    assert "finish" not in RESPONSE_SCHEMA["properties"]
+    assert "finish" not in RESPONSE_SCHEMA["required"]
 
 
 def test_new_model_contract_parses_completed_actions_and_owner_ref():
@@ -332,7 +334,6 @@ def test_runtime_applies_declared_probe_before_its_first_action():
             operation_ref="", owner_ref="el1",
         ),
         current_task_result="",
-        finish=False,
         reason="先执行第一个已声明的代表控件。",
         representative_probe=proposal,
     )
@@ -355,7 +356,7 @@ def test_probe_groups_new_same_region_members_before_representative_actions():
             point_1000=[500, 420], text="", direction="", amount=650,
             operation_ref="", owner_ref="el1",
         ),
-        current_task_result="", finish=False,
+        current_task_result="",
         reason="两个代表用于确认所有播放速度的单选机制。",
         representative_probe=_playback_probe(),
     )
@@ -641,7 +642,7 @@ def test_framework_only_vetoes_region_scroll_when_frame_is_effectively_unchanged
     turn = AgentTurn(
         app_scope="target_app", strategy="调整落点后继续调查", screen=None,
         previous_action=report, page_report=None, action=None,
-        current_task_result="", finish=False, reason=report.reason,
+        current_task_result="", reason=report.reason,
     )
 
     runtime._settle_pending(
@@ -781,7 +782,7 @@ def test_first_pending_report_error_returns_precise_correction_card(monkeypatch)
     turn = AgentTurn(
         app_scope="target_app", strategy="只修正报告", screen=None,
         previous_action=report, page_report=None, action=None,
-        current_task_result="", finish=False, reason=report.reason,
+        current_task_result="", reason=report.reason,
     )
     error = SettlementContractError(
         code="UNKNOWN_OWNER",
@@ -839,7 +840,7 @@ def test_second_pending_report_error_releases_attempt_without_new_action(
     turn = AgentTurn(
         app_scope="target_app", strategy="只修正报告", screen=None,
         previous_action=report, page_report=None, action=None,
-        current_task_result="", finish=False, reason=report.reason,
+        current_task_result="", reason=report.reason,
     )
     error = SettlementContractError(
         code="UNKNOWN_OWNER",
@@ -884,7 +885,7 @@ def test_corrected_second_report_settles_without_forced_failure(monkeypatch):
     bad_turn = AgentTurn(
         app_scope="target_app", strategy="只修正报告", screen=None,
         previous_action=bad_report, page_report=None, action=None,
-        current_task_result="", finish=False, reason=bad_report.reason,
+        current_task_result="", reason=bad_report.reason,
     )
     error = SettlementContractError(
         code="UNKNOWN_OWNER", field_path="owner_ref",
@@ -906,7 +907,7 @@ def test_corrected_second_report_settles_without_forced_failure(monkeypatch):
     corrected_turn = AgentTurn(
         app_scope="target_app", strategy="报告已修正", screen=None,
         previous_action=corrected, page_report=None, action=None,
-        current_task_result="", finish=False, reason=corrected.reason,
+        current_task_result="", reason=corrected.reason,
     )
 
     runtime._settle_pending(
@@ -979,7 +980,7 @@ def test_identical_frame_click_is_no_effect_even_when_model_marks_owner_complete
     turn = AgentTurn(
         app_scope="target_app", strategy="换一个可靠落点重试", screen=None,
         previous_action=report, page_report=None, action=None,
-        current_task_result="", finish=False, reason=report.reason,
+        current_task_result="", reason=report.reason,
     )
 
     runtime._settle_pending(
@@ -1029,7 +1030,7 @@ def test_unbound_parameter_info_is_ignored_when_owner_is_not_completed(
     turn = AgentTurn(
         app_scope="target_app", strategy="使用新截图重新定位", screen=None,
         previous_action=report, page_report=None, action=None,
-        current_task_result="", finish=False, reason=report.reason,
+        current_task_result="", reason=report.reason,
     )
 
     runtime._settle_pending(
@@ -1105,7 +1106,7 @@ def test_android_input_delivery_error_overrides_completed_owner(monkeypatch):
     turn = AgentTurn(
         app_scope="target_app", strategy="改用 ASCII 代表文本", screen=None,
         previous_action=report, page_report=None, action=None,
-        current_task_result="", finish=False, reason=report.reason,
+        current_task_result="", reason=report.reason,
     )
 
     runtime._settle_pending(
@@ -1170,7 +1171,7 @@ def test_successful_survey_scroll_to_new_state_records_transition(monkeypatch):
     turn = AgentTurn(
         app_scope="target_app", strategy="清点新内容", screen=None,
         previous_action=report, page_report=None, action=None,
-        current_task_result="", finish=False, reason=report.reason,
+        current_task_result="", reason=report.reason,
     )
 
     runtime._settle_pending(
@@ -1241,7 +1242,7 @@ def test_runtime_derives_task_settlement_from_completed_owner_action():
     turn = AgentTurn(
         app_scope="target_app", strategy="继续探索 Alarms", screen=None,
         previous_action=report, page_report=None, action=None,
-        current_task_result="", finish=False, reason=report.reason,
+        current_task_result="", reason=report.reason,
     )
 
     runtime._settle_pending(
@@ -1327,7 +1328,7 @@ def test_opportunistic_owner_completion_keeps_current_focus_task_active():
             element_actions=(CompletedElementAction("el2", "click", True),),
             reason="Timer 页面已经出现。",
         ),
-        page_report=None, action=None, current_task_result="", finish=False,
+        page_report=None, action=None, current_task_result="",
         reason="Timer 页面已经出现。",
     )
 
@@ -1405,7 +1406,7 @@ def _same_page_duplicate_element_runtime(*, target):
     turn = AgentTurn(
         app_scope="target_app", strategy="结算设置按钮", screen=None,
         previous_action=report, page_report=None, action=None,
-        current_task_result="", finish=False, reason=report.reason,
+        current_task_result="", reason=report.reason,
     )
     return runtime, turn
 
@@ -1507,6 +1508,10 @@ def test_detour_attempt_stays_attributed_to_current_focus(monkeypatch):
     runtime.confirmed_screenshot = b"before"
     monkeypatch.setattr(
         "gui_rewalk.src.core.explore.runtime.to_primitive",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        "gui_rewalk.src.core.explore.actions.to_primitive",
         lambda *_args, **_kwargs: None,
     )
     monkeypatch.setattr(

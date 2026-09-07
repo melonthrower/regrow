@@ -256,7 +256,7 @@ def test_openai_api_agent_sends_image_strict_schema_and_records_usage(
         "previous_action"]["anyOf"][0]
     assert strict_previous["required"] == [
         "attempt_ref", "element_actions", "region_actions",
-        "function_info", "parameter_info", "representative_same_kind", "reason",
+        "function_info", "parameter_info", "representative_same_kind", "region_effects", "reason",
     ]
     assert "task_result" not in strict_previous["properties"]
 

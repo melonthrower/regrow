@@ -49,6 +49,10 @@ Gmail 场景是简化示例，不假定产品固定布局，也不是应用专�
 未知结构应探索或保留明确缺口；不能因为任务队列暂时为空，就宣称任意应用的全部功能已经发现。
 当前实机迭代优先证明可从已有图继续发现功能并保存真实关系，暂不要求所有待办清零。
 合法的不完整清单可无动作补充或纠正，不强制每轮执行GUI；保持未完成状态，已有预算耗尽时保留缺口。
+全局结束由框架根据已有任务与gap判定：还有可执行任务则继续，pending动作先结算，无可执行项时按有无gap返回partial/complete。
+主Agent在执行当下报告效果、失败原因及限制，不要求最后统一复核缺口，也不需要看到全部待办。
+已移除finish输出及completion_check调用；实现位于runtime.py::run、status.py::build_task_view、contracts.py::AgentTurn和prompts.py::RESPONSE_SCHEMA。
+该结束判定已有离线检查；complete仍仅指已发现范围闭合，不替代实际覆盖评估。
 
 ## 3. Region、共享组件与页面去重
 

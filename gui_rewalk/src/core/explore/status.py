@@ -465,11 +465,10 @@ def build_task_view(
                 "instruction": "首次识别当前 Page/State，并提交完整 page_report",
             }
         return {
-            "kind": "completion_check",
+            "kind": "no_task",
             "instruction": (
-                "任务队列为空只表示已登记账本闭合。结束前再看最新截图："
-                "若仍有未登记的前景区块或操作，补交当前 State 的完整 "
-                "page_report；只有当前可见结构已经完整登记时才 finish=true。"
+                "当前没有可执行待办；如有待结算动作，仅报告其实际结果。"
+                "框架根据账本决定结束状态，不要求你判断全局完成。"
             ),
         }
     result: Dict[str, Any] = {

@@ -277,7 +277,6 @@ class ExplorationRuntime:
             page_report=None,
             action=None,
             current_task_result="",
-            finish=False,
             reason=reason,
         )
         self._settle_pending(
@@ -439,7 +438,6 @@ class ExplorationRuntime:
             page_report=None,
             action=None,
             current_task_result="",
-            finish=False,
             reason=str(error)[:500],
         )
         self._handle_pending_report_rejection(
@@ -1753,6 +1751,11 @@ class ExplorationRuntime:
                 continue
 
             task = self.scheduler.choose(self.ledger)
+            if (task is None and not self.pending_attempt_id
+                    and self.ledger.current_state_id
+                    and not self.resume_region_rediscovery_required):
+                stop_reason = "terminal_gaps" if self.scheduler.gaps(self.ledger) else "complete"
+                break
             if task is not None and not self.pending_attempt_id:
                 replay_action = self._visual_anchor_route_action(
                     task=task,
@@ -1810,7 +1813,6 @@ class ExplorationRuntime:
                         else frozen.page_report if frozen is not None else None),
                     action=None,
                     current_task_result="",
-                    finish=False,
                     representative_probe=None,
                     next_operation_ref="",
                 )
@@ -1893,7 +1895,6 @@ class ExplorationRuntime:
                     page_report=None,
                     action=None,
                     current_task_result="",
-                    finish=False,
                 )
                 self._settle_pending(
                     safe_turn,
@@ -2279,7 +2280,6 @@ class ExplorationRuntime:
                     and turn.previous_action is None
                     and turn.action is None
                     and not turn.current_task_result
-                    and not turn.finish
                     and not inventory_progress):
                 issue = (
                     f"Region {', '.join(inventory.observed_operations)} 已登记，"
@@ -2318,8 +2318,7 @@ class ExplorationRuntime:
                     and turn.previous_action is None
                     and page_report is None
                     and turn.action is None
-                    and not turn.current_task_result
-                    and not turn.finish):
+                    and not turn.current_task_result):
                 issue = (
                     "本轮没有结算前一动作、登记新页面事实、执行 GUI 动作或"
                     "结算当前 Operation，因此没有产生任何探索进展。请立即执行"
@@ -2396,17 +2395,12 @@ class ExplorationRuntime:
 
             self.artifacts.checkpoint(self.ledger)
             gaps = self.scheduler.gaps(self.ledger)
-            if turn.finish and not gaps and not self.pending_attempt_id:
-                stop_reason = "complete"
+            if (not self.pending_attempt_id
+                    and not self.resume_region_rediscovery_required
+                    and not any(task.status in OPEN_TASK_STATES
+                                for task in self.ledger.tasks.values())):
+                stop_reason = "terminal_gaps" if gaps else "complete"
                 break
-            if turn.finish and gaps:
-                if (not self.pending_attempt_id
-                        and not any(
-                            task.status in OPEN_TASK_STATES
-                            for task in self.ledger.tasks.values())):
-                    stop_reason = "terminal_gaps"
-                    break
-                self.correction = "仍有未结算任务：" + "；".join(gaps[:6])
             observation = self.env._get_obs() or observation
         gaps = self.scheduler.gaps(self.ledger)
         if self.taskless_recovery_error:

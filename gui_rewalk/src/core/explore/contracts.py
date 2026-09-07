@@ -156,7 +156,6 @@ class AgentTurn:
     page_report: Optional[PageReport]
     action: Optional[ActionRequest]
     current_task_result: str
-    finish: bool
     reason: str
     representative_probe: Optional[RepresentativeProbe] = None
     next_operation_ref: str = ""
@@ -549,13 +548,11 @@ def parse_turn(
         raise ValueError("current_task_result 只允许 deferred/failed")
     previous_action = _parse_previous(raw.get("previous_action"))
     action = _parse_action(raw.get("action"))
-    finish = bool(raw.get("finish"))
     if (has_pending_action
             and current_task_result
             and previous_action is not None
             and current_task_result == previous_action.task_result
-            and action is None
-            and not finish):
+            and action is None):
         current_task_result = ""
     turn = AgentTurn(
         app_scope=app_scope,
@@ -565,7 +562,6 @@ def parse_turn(
         page_report=_parse_page_report(raw.get("page_report")),
         action=action,
         current_task_result=current_task_result,
-        finish=finish,
         reason=_text(raw.get("reason"), required=True),
         next_operation_ref=_text(raw.get("next_operation_ref"), limit=40),
         representative_probe=_parse_representative_probe(
@@ -588,10 +584,6 @@ def parse_turn(
         )
     if turn.current_task_result and turn.action is not None:
         raise ValueError("current_task_result requires action=null")
-    if turn.current_task_result and turn.finish:
-        raise ValueError(
-            "current_task_result settles only the current task; finish must be false"
-        )
     if turn.app_scope == "target_app" and turn.screen is None:
         raise ValueError("target_app requires a screen report")
     if turn.app_scope != "target_app" and turn.page_report is not None:

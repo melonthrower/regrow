@@ -75,7 +75,7 @@ def test_pending_report_commits_location_inventory_and_result_together(tmp_path,
                                  output_root=str(tmp_path), agent=agent, max_actions=1)
     result = runtime.run(env._get_obs())
 
-    assert result.stop_reason == "action_limit"
+    assert result.stop_reason == ("complete" if complete else "action_limit")
     assert runtime.pending_attempt_id == ""
     assert len(env.actions) == 1
     assert runtime.ledger.current_state_id == "s2"

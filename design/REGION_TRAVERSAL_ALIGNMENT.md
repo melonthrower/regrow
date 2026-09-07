@@ -10,6 +10,8 @@ Gmail 场景是简化示例，不假定产品固定布局，也不是应用专�
 
 ## 1. 整体目标与职责
 
+恢复定位只要求确认当前实际区块，不要求先证明整条返回路线；刚登记的中间控件可在下一轮帮助发现路线。此修正对应 `runtime.py` 的 `resume_region_rediscovery_completed` 分支，未改变任务完成或真实动作证据要求。
+
 2026-09-08：纠正轮不再把旧strategy展示为当前思路；contracts定位具体字段，settlement保留已有期望/收到值，runtime按真实执行阶段反馈。完整报错检查与不能自动判断的语义边界见 [反馈检查](modules/explore_kernel/feedback_review_20260908.md)。GUI按钮是否相同仍由最新截图和视觉判断确定，不能按名称硬编码；Gmail等例子仍只是设计说明。
 
 通过低重复的 GUI 探索尽量发现不同功能，以 Region 及动作造成的 Region 变化组织图，

@@ -33,7 +33,7 @@
 
 ## 验证
 
-离线：10个直接相关测试文件共218 passed in 3.81s，覆盖解析字段、实际下一轮输入、动作绑定、清单事务、身份/因果、任务和存档。
+离线：10个直接相关测试文件共218 passed in 3.81s；续测恢复修正的47项检查通过（1.66s），覆盖解析字段、实际下一轮输入、动作绑定、清单事务、身份/因果、任务和存档。
 未运行全框架发布门禁、第三方故障注入或穷举GUI测试。实机效果必须由本次提交后续跑单独验证。
 
 ## 逐项位置
@@ -348,14 +348,14 @@ Region审核既有重答 / Element清单重提 / Operation保留不复用。
 | run:1959 | 保留（correction） | `'当前没有待结算动作，不能把预期结果提前登记为新 Page/State；同一 Page 若自然出现了新的可见结构，可提交该新 State 及完整 page_report；否则请先执行动作，再根据真实结果新建。'` |
 | run:2017 | 保留（correction） | `f'当前任务要清点 {task.state_id}，但当前位置是 {self.ledger.current_state_id}；不能用当前位置的重复清单结算另一个状态。请令 page_report=null，并用当前可见 owner 逐步返回来源状态。'` |
 | run:2147 | 保留（correction） | `'重启后请先根据最新截图提交目标或路线起点 Region 的 page_report；不要求完整清点，也不要求恢复旧 Page/State。确认当前区块和操作前，不能沿用旧位置执行或结束遍历。'` |
-| run:2218 | 保留（correction） | `'本次点击未执行：缺少 owner_ref。清单已保存；请先选择当前页面其他已绑定、可执行的待办，用 next_operation_ref 改选，并使用该控件的 owner_ref 点击。原操作保留，不记失败；清点尚未完成时先补充所需观察。单独的恢复点击请令 page_report=null。'` |
-| run:2228 | 保留（correction） | `'页面清单已保存，但不能在提交 page_report 的同一轮执行功能操作。请下一轮从当前页面卡片填写 owner_ref。'` |
-| run:2233 | 保留（correction） | `'本轮 page_report 仍标记 survey_complete=false，页面调查尚未完成，框架不会派发功能操作。请继续使用 已登记 Region owner 滚动或非滚动恢复取得缺失证据；确认清单完整时提交 survey_complete=true 且 action=null。清点不要求先点击已列操作；不能仅为了放行点击把未完成的调查标为完整。'` |
-| run:2252 | 保留（correction） | `str(exc)[:500]` |
-| run:2278 | 保留（correction） | `'page_report 缺少本轮所需清点信息；请补充当前截图中的新事实，或用已登记 Region 的 action.owner_ref 滚动观察。不要为了继续而虚报 survey_complete=true。'` |
-| run:2358 | 保留（correction） | `'current_task_result 只能结算当前 active 的操作任务'` |
-| _build_explorer_agent:2494 | 保留（raise） | `ValueError('openai_api requires validated local API config')` |
-| _build_explorer_agent:2503 | 保留（raise） | `ValueError(f'unknown modular explore backend: {backend}')` |
+| run:2213 | 保留（correction） | `'本次点击未执行：缺少 owner_ref。清单已保存；请先选择当前页面其他已绑定、可执行的待办，用 next_operation_ref 改选，并使用该控件的 owner_ref 点击。原操作保留，不记失败；清点尚未完成时先补充所需观察。单独的恢复点击请令 page_report=null。'` |
+| run:2223 | 保留（correction） | `'页面清单已保存，但不能在提交 page_report 的同一轮执行功能操作。请下一轮从当前页面卡片填写 owner_ref。'` |
+| run:2228 | 保留（correction） | `'本轮 page_report 仍标记 survey_complete=false，页面调查尚未完成，框架不会派发功能操作。请继续使用 已登记 Region owner 滚动或非滚动恢复取得缺失证据；确认清单完整时提交 survey_complete=true 且 action=null。清点不要求先点击已列操作；不能仅为了放行点击把未完成的调查标为完整。'` |
+| run:2247 | 保留（correction） | `str(exc)[:500]` |
+| run:2273 | 保留（correction） | `'page_report 缺少本轮所需清点信息；请补充当前截图中的新事实，或用已登记 Region 的 action.owner_ref 滚动观察。不要为了继续而虚报 survey_complete=true。'` |
+| run:2353 | 保留（correction） | `'current_task_result 只能结算当前 active 的操作任务'` |
+| _build_explorer_agent:2489 | 保留（raise） | `ValueError('openai_api requires validated local API config')` |
+| _build_explorer_agent:2498 | 保留（raise） | `ValueError(f'unknown modular explore backend: {backend}')` |
 
 ### settlement.py
 

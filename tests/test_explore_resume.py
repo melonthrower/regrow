@@ -127,6 +127,36 @@ def test_resume_survey_exits_rediscovery_without_claiming_inventory_complete(tmp
     assert build_task_view(runtime.ledger, runtime.ledger.current_task())["kind"] == "survey_page"
 
 
+def test_resume_can_use_observed_intermediate_control_without_verified_route(tmp_path):
+    ledger = _seed_ledger()
+    focus = TaskScheduler().choose(ledger)
+    ledger.states["s2"] = PageState("s2", "p1", "Intermediate", "Need to find a route", "")
+    ledger.pages["p1"].state_ids.append("s2")
+    ledger.current_state_id = "s2"
+    ledger.save(tmp_path / "exploration_ledger.json")
+    screen = {**_known_screen(), "state_ref": "s2"}
+    report = {"regions": [{"region_ref": "", "name": "Return controls", "summary": "Current back button",
+        "elements": [{"element_ref": "", "name": "Back", "operations": [{"operation_ref": "",
+            "action": "click", "target": "Return to parent", "handling": "record", "reason": "Find route",
+            "parameter_status": "none", "parameter_summary": "No parameters"}]}], "region_operations": []}],
+        "survey_complete": False, "coverage_note": "Only the current navigation control confirmed"}
+    agent = _Agent([
+        (_turn(screen=screen, page_report=report), False),
+        (_turn(screen=screen, action={"kind": "click", "owner_ref": "el2", "point_1000": [200, 200]}), False),
+    ])
+    runtime = ExplorationRuntime(env=_Env(_png("white"), _png("black")), app_name="fixture",
+        platform="desktop", output_root=str(tmp_path), agent=agent, max_actions=1)
+    runtime.max_turns = 2
+    assert runtime.restore(str(tmp_path / "exploration_ledger.json"))
+    runtime.run(runtime.env._get_obs())
+    assert runtime.resume_region_rediscovery_required is False
+    assert runtime.ledger.states["s2"].survey_complete is False
+    assert len(runtime.env.actions) == 1
+    assert runtime.ledger.tasks[focus.task_id].status == "active"
+    assert not runtime.ledger.transitions
+    assert runtime.ledger.attempts["a1"].action["owner_ref"] == "el2"
+
+
 def test_runtime_resume_always_requires_fresh_region_discovery(tmp_path):
     ledger = _seed_ledger()
     task = ledger.operation_task("o1")
@@ -619,5 +649,6 @@ def test_resume_repeated_wording_uses_existing_rejection_budget(tmp_path, new_pa
     counts = [event["payload"]["consecutive_count"] for event in runtime.ledger.events
               if event["kind"] == "action_rejected"]
     assert counts == ([1, 2, 3, 1] if new_parameter else [1, 2, 3, 4])
-    assert "Region r2 已登记" in agent.contexts[2]["状态栏"]
+    assert "清单没有新增引用" in agent.contexts[2]["状态栏"]
+    assert runtime.resume_region_rediscovery_required is False
     assert runtime.ledger.regions["r2"].memory.endswith(f"说明 {last_turn}")

@@ -448,6 +448,13 @@ def build_task_view(
         if task is not None:
             result["task_ref"] = task.task_id
             result["resume_task_kind"] = task.kind
+            if task.kind == "survey_page":
+                result["instruction"] = (
+                    f"这是重启后的最新截图。请确认清点任务来源 {task.state_id} 的"
+                    "当前可见 Region，提交 page_report 且 action=null；不要求本轮"
+                    "完成清点。确认来源区块后框架退出恢复定位，继续普通清点任务。"
+                    "若尚未回到来源，先根据当前截图使用已有恢复路线。"
+                )
             operation = ledger.operations.get(task.operation_id)
             if operation is not None:
                 result.update({

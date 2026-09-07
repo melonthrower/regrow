@@ -2183,12 +2183,14 @@ class ExplorationRuntime:
                         state_id=self.ledger.current_state_id,
                         region_ids=list(pending_reviews),
                     )
+                resumed_task = self.ledger.current_task()
                 if (rediscovering and page_report.regions
                         and (confirmed_state.survey_complete
-                             or self._current_region_route_ready(
-                                 self.ledger.current_task()))):
+                             or self._current_region_route_ready(resumed_task)
+                             or (resumed_task is not None
+                                 and resumed_task.kind == "survey_page"
+                                 and resumed_task.state_id == self.ledger.current_state_id))):
                     self.resume_region_rediscovery_required = False
-                    resumed_task = self.ledger.current_task()
                     if resumed_task is not None:
                         resumed_task.strategy = ""
                     self.ledger.event(

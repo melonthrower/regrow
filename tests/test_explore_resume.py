@@ -99,6 +99,34 @@ def test_prepare_resume_leaves_position_unbound_for_region_discovery():
         for item in ledger.events)
 
 
+def test_resume_survey_exits_rediscovery_without_claiming_inventory_complete(tmp_path):
+    ledger = _seed_ledger()
+    ledger.operation_task("o1").status = "done"
+    ledger.operations["o1"].status = "recorded"
+    ledger.states["s1"].survey_complete = False
+    ledger.survey_task("s1").status = "pending"
+    ledger.current_task_id = ""
+    path = tmp_path / "exploration_ledger.json"
+    ledger.save(path)
+    (tmp_path / "screenshots").mkdir()
+    (tmp_path / "screenshots/first.png").write_bytes(_png("white"))
+    report = {**_report(include_start=False), "survey_complete": False}
+    report["regions"][0]["region_ref"] = "r1"
+    agent = _Agent([(_turn(screen=_known_screen(), page_report=report), False)])
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(env=env, app_name="fixture", platform="desktop",
+                                 output_root=str(tmp_path), agent=agent, max_actions=2)
+    assert runtime.restore(str(path))
+    runtime.max_turns = 1
+    runtime.run(env._get_obs())
+
+    assert runtime.resume_region_rediscovery_required is False
+    assert runtime.ledger.states["s1"].survey_complete is False
+    assert runtime.ledger.survey_task("s1").status == "active"
+    assert env.actions == []
+    assert build_task_view(runtime.ledger, runtime.ledger.current_task())["kind"] == "survey_page"
+
+
 def test_runtime_resume_always_requires_fresh_region_discovery(tmp_path):
     ledger = _seed_ledger()
     task = ledger.operation_task("o1")

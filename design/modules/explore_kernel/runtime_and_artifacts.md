@@ -31,6 +31,8 @@ runtime 保留任务切换、pending、位置和纠正状态，通过显式参�
 提交page_report的同轮click统一留到下一轮，空owner也不能绕过；合法清单保留，未执行的点击不创建Attempt、不把候选记失败。
 缺owner时返回具体反馈，优先由Luna用现有next_operation_ref改选另一当前可见且可执行的绑定；不做名称匹配或黑名单。
 该反馈属于页面登记，不因旧任务刚结算、新任务接替而清空。单独恢复点击仍使用page_report=null。
+resume接替清点任务时，接受其来源State的可见Region报告即可结束恢复定位；不等待一个不存在的Operation binding。
+这只清除恢复阶段标记，不将survey_complete或清点任务改为完成，之后继续普通清点。
 
 模型动作的非空 `owner_ref` 在当前 State 的 Variant 中唯一解析本地 Operation；解析后的
 `operation_ref` 和内部 purpose 只写 ActionAttempt，不回显为模型决策字段。待结算时 runtime 校验模型报告的

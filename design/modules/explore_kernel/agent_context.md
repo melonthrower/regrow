@@ -4,6 +4,7 @@
 
 主Agent逐次报告效果、失败原因和限制，不做全局结束判定；Schema不再包含finish。
 清单同轮不能用空owner点击；收到缺owner反馈后优先选择另一已绑定可执行待办，保留原候选，不将无效提议当作按钮失败。
+恢复清点任务的工作卡明确“确认来源State的可见Region后继续普通清点”，不要求取得Operation binding或本轮完成清点。
 全局队列和gap由框架处理，无待办时不追加完成复核调用；若仍有pending，只提供其结算上下文。
 
 不新增输出字段。主 Agent 在已有 target/reason/memory 中选择最能说明功能的结果，region_effects 继续保存实际因果。

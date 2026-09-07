@@ -285,19 +285,39 @@ class TaskScheduler:
     @staticmethod
     def select_visible_operation(ledger, canonical_ref, reason):
         """Honor an explicit model choice without completing the old task."""
+        old = ledger.current_task()
+        old_operation = ledger.operations.get(old.operation_id) if old else None
+        if (old is not None and old.status == "active" and old_operation is not None
+                and old_operation.canonical_operation_id == canonical_ref):
+            return old
+        continuation = (
+            "继续当前任务时将 next_operation_ref 留空；"
+            "寻找入口或补充清点的滚动用 action.owner_ref 引用已登记区块，仍须通过动作检查。")
         state = ledger.states.get(ledger.current_state_id)
         if state is None or not state.survey_complete:
-            raise ValueError("先完成当前区块清点，再选择新的探索操作。")
-        candidates = [task for task in ledger.tasks.values()
+            raise ValueError(
+                f"next_operation_ref={canonical_ref}：当前 State 清点尚未完成，不能切换探索任务。"
+                + continuation)
+        open_tasks = [task for task in ledger.tasks.values()
                       if task.kind == "explore_operation" and task.status in {"pending", "active", "deferred"}
-                      and ledger.current_state_id in task_source_states(ledger, task)
                       and ledger.operations[task.operation_id].canonical_operation_id == canonical_ref]
+        candidates = [task for task in open_tasks
+                      if ledger.current_state_id in task_source_states(ledger, task)]
         if len(candidates) != 1:
-            raise ValueError(f"{canonical_ref} 不是当前可见的唯一开放操作。")
+            if not open_tasks:
+                detail = ("编号不存在，请复制当前任务卡或已登记操作中的稳定 co。"
+                          if canonical_ref not in ledger.canonical_operations else
+                          "该操作没有开放探索任务，已记录操作不等于待探索任务。")
+            elif not candidates:
+                sources = sorted({source for task in open_tasks
+                                  for source in task_source_states(ledger, task)})
+                detail = (
+                    f"开放任务的来源 State 为 {sources}，"
+                    f"当前为 {ledger.current_state_id}，没有当前 State 的任务绑定。")
+            else:
+                detail = f"当前 State 匹配到 {len(candidates)} 个开放任务，框架无法唯一选择；不要编造新编号。"
+            raise ValueError(f"next_operation_ref={canonical_ref}：{detail}" + continuation)
         selected = candidates[0]
-        old = ledger.current_task()
-        if old is not None and old.task_id == selected.task_id:
-            raise ValueError("该操作已经是当前焦点；next_operation_ref 留空并继续执行。")
         if old is not None and old.task_id != selected.task_id and old.status == "active":
             old.status = "pending"
         selected.status = "active"

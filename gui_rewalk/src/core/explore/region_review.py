@@ -405,17 +405,18 @@ def review_page_report_element_candidates(
     )
     decisions = reviewed.get("decisions")
     if not isinstance(decisions, list):
-        raise ValueError("Element identity decisions must be an array")
+        raise ValueError("Element Reviewer 的 decisions 不是数组；原候选清单保持不变重新提交以重做审核，action 留空。")
     expected = set(positions)
     seen = set()
     replacements: Dict[int, str] = {}
     for item in decisions:
         if not isinstance(item, Mapping):
-            raise ValueError("each Element identity decision must be an object")
+            raise ValueError("Element Reviewer 的 decisions 项不是对象；原候选保持不变重新提交以重做审核，action 留空。")
         candidate_index = item.get("candidate_index")
         if candidate_index not in expected or candidate_index in seen:
             raise ValueError(
-                "Element identity decision has an unknown or duplicate candidate")
+                f"Element Reviewer 的 candidate_index={candidate_index!r} 未知或重复；"
+                "原候选保持不变重新提交以重做审核，action 留空，不要修改控件身份来迁就审核回复。")
         seen.add(candidate_index)
         decision = str(item.get("decision") or "").strip()
         known_ref = str(item.get("known_element_ref") or "").strip()
@@ -424,11 +425,14 @@ def review_page_report_element_candidates(
             element = ledger.elements.get(known_ref)
             if element is None or element.variant_id != variant_id:
                 raise ValueError(
-                    "Element reuse references a ref outside the current Variant")
+                    f"Element Reviewer 候选 {candidate_index} 的 known_element_ref={known_ref!r} "
+                    f"不属于当前 Variant {variant_id}；原候选保持不变重新提交以重做审核，action 留空。")
             replacements[candidate_index] = known_ref
         elif decision == "new":
             if known_ref:
-                raise ValueError("new Element must not reference a known Element")
+                raise ValueError(
+                    f"Element Reviewer 候选 {candidate_index} 同时返回 new 和 known_element_ref={known_ref!r}；"
+                    "审核回复自相矛盾，原候选保持不变重新提交，action 留空。")
             replacements[candidate_index] = ""
         elif decision == "uncertain":
             region_index, element_index, _ = positions[candidate_index]
@@ -439,9 +443,13 @@ def review_page_report_element_candidates(
                 f"(region_ref={candidate['region_ref']}, variant_ref={variant_id}): "
                 f"{item.get('reason') or '(not provided)'}")
         else:
-            raise ValueError("invalid Element identity decision")
+            raise ValueError(
+                f"Element Reviewer 候选 {candidate_index} 的 decision={decision!r} 非法；"
+                "原候选保持不变重新提交以重做审核，action 留空。")
     if seen != expected:
-        raise ValueError("Element identity response omitted candidate elements")
+        raise ValueError(
+            f"Element Reviewer 遗漏候选 {sorted(expected - seen)}；"
+            "原候选保持不变重新提交以重做审核，action 留空，不要删除未审核控件。")
     if issues:
         raise ValueError("; ".join(issues))
     regions = list(report.regions)

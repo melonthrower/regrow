@@ -1,5 +1,7 @@
 # 内部 Operation Task 与探索焦点
 
+2026-09-07：重复选择当前 active 操作不改变任务，运行时按普通继续轮校验动作。选择其他任务失败时区分未知 co、无开放任务、非当前 State 和多个匹配，并明确继续当前任务应留空 next_operation_ref；清点期间允许已有调查动作，不要求用任务切换表达滚动。不新增任务类型或拒绝计数器。
+
 ## 2026-09-07 当前共享入口可继续旧待办
 
 current_operation_binding 允许未完成来源操作使用同 Region、同 canonical/action/scope/direction 的当前 recorded binding。

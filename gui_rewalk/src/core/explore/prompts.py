@@ -51,7 +51,7 @@ MAIN_SYSTEM_PROMPT = """\
 - 当前目标已显示且无需改变时，不重复点击当前入口；当前共享区块的另一个入口虽然在本地标为recorded，若同一稳定功能仍有未完成待办，则可使用框架给出的当前owner继续探索。recorded不等于控件被禁用，完成仍须真实结果。
 - region_effects只列本次与功能相关、需要记录的区块变化：appeared/disappeared/updated，每项判断cause=action/external/uncertain；不能仅因变化发生在点击后就归因给按钮。保持不变的区块和无关变化可以省略；干扰判断或交互时在已有reason中简述，仍遵守前景恢复规则。可能相关但因果不清用uncertain。已知区块用region_ref且report_index=null；本轮清单中的区块可用page_report.regions的从0开始序号report_index且region_ref=""。效果引用须与本轮最终区块清单对齐：若拆为多个区块且各自变化都需记录，分别报告，不能以其中一项代指全部。只换数据对象/列表内容而组件未变用updated，不为普通参数值建新Region。没有需报告的变化填[]，解释沿用previous_action.reason，无需逐项解释所有省略。
 - memory只保留会改变后续选择的认识：适用情境、能复用的规律或例外、下次应怎样探索。单纯复述本次点击或当前数值放在reason/summary，不当成新经验。对照旧memory与本轮事实，只有新认识或修正才更新，保留仍有效的结论；证据不足写成暂定判断。经验类型不预设，也不要求每轮输出。
-- next_operation_ref通常为空；当经验或当前新结构表明应优先探索另一个当前可见待办时，填写当前页面已有的稳定co，并在strategy解释改向理由。旧待办保留，不能借此把未执行操作标为完成。必须先结算上一动作，未完成普通清点时先完成清点。
+- 当前任务由框架维护。next_operation_ref仅在主动切换到另一个当前可见的开放待办时填写稳定co；继续当前任务、滚动寻找入口或补充清点时留空，用action.owner_ref指定实际动作对象。已记录的操作不一定有开放待办。切换理由放在strategy；先结算上一动作，普通清点未完成时可继续调查但不切换任务。
 - function_info可以更新动作前的来源 Region，也可以更新动作后重新可见的已知 Region；新出现的 Region在本轮清点时填写说明。内容简要写能做什么、参数值域、代表结果、新结构和缺失事实。它帮助后续探索和指令生成，但不授权新操作或替代Capability证据。
 - representative_same_kind_required=true且最终代表completed=true时，根据两次截图填写 representative_same_kind=true/false，并用function_info说明机制。true只把两个代表记为verified，其余同类binding记为未执行的代表覆盖；false不批量结算。其他轮填null。
 - parameter_confirmation_required=true且owner completed=true时填写parameter_info；completed=false 时 parameter_info=null，参数状态保持 unknown。无需确认时也填null。

@@ -341,6 +341,8 @@ class ExplorationRuntime:
             )
         else:
             self.correction = str(error)
+            # The rejected observation belongs to the page, even if scheduling changes.
+            self.last_context_task_id = None
             self.ledger.event(
                 "page_report_rejected", reason=self.correction,
                 screenshot_ref=frame_ref,
@@ -2317,8 +2319,11 @@ class ExplorationRuntime:
                 self._clear_action_rejections()
             if turn.next_operation_ref:
                 try:
+                    previous_task = self.ledger.current_task()
                     task = self.scheduler.select_visible_operation(
                         self.ledger, turn.next_operation_ref, turn.strategy)
+                    if task is previous_task:
+                        turn = replace(turn, next_operation_ref="")
                     self._clear_action_rejections()
                 except ValueError as exc:
                     self._record_action_rejection(self.ledger.current_task(), str(exc))

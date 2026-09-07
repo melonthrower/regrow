@@ -79,6 +79,98 @@ def test_model_can_change_visible_focus_without_completing_old_work():
     assert not ledger.attempts
 
 
+def test_selecting_current_focus_keeps_task_even_before_survey_finishes():
+    from copy import deepcopy
+    ledger = _seed_ledger()
+    held = ledger.tasks["t2"]
+    held.status = "active"
+    ledger.current_task_id = held.task_id
+    ledger.states["s1"].survey_complete = False
+    ref = ledger.operations[held.operation_id].canonical_operation_id
+    before = deepcopy(vars(ledger))
+    assert TaskScheduler.select_visible_operation(ledger, ref, "continue") is held
+    assert vars(ledger) == before
+
+
+@pytest.mark.parametrize("case, detail", [
+    ("survey", "清点尚未完成"), ("unknown", "不存在"),
+    ("recorded", "没有开放探索任务"), ("elsewhere", "来源 State"),
+    ("duplicate", "匹配到 2 个"),
+])
+def test_task_selection_feedback_names_field_cause_and_continuation(case, detail):
+    from dataclasses import replace
+    ledger = _seed_ledger()
+    held = ledger.tasks["t2"]
+    operation = ledger.operations[held.operation_id]
+    ref = operation.canonical_operation_id
+    if case == "survey":
+        ledger.states["s1"].survey_complete = False
+    elif case == "unknown":
+        ref = "co-missing"
+    elif case == "recorded":
+        held.status = "done"
+        operation.status = "recorded"
+    elif case == "elsewhere":
+        ledger.current_state_id = "s-elsewhere"
+        ledger.states["s-elsewhere"] = replace(ledger.states["s1"], state_id="s-elsewhere")
+    else:
+        ledger.tasks["t-copy"] = replace(held, task_id="t-copy")
+    with pytest.raises(ValueError) as caught:
+        TaskScheduler.select_visible_operation(ledger, ref, "switch")
+    message = str(caught.value)
+    assert "next_operation_ref" in message
+    assert detail in message
+    assert "留空" in message
+
+
+def test_repeated_current_ref_reaches_normal_action_binding(tmp_path, monkeypatch):
+    from .explore_fixtures import _Agent
+    ledger = _seed_ledger()
+    task = ledger.tasks["t2"]
+    task.status = "active"
+    ledger.current_task_id = task.task_id
+    operation = ledger.operations[task.operation_id]
+    raw = _turn(screen=_known_screen(), action={
+        "kind": "click", "owner_ref": operation.element_id, "point_1000": [500, 500]})
+    raw["next_operation_ref"] = operation.canonical_operation_id
+    runtime = ExplorationRuntime(env=_Env(_png("white"), _png("black")), app_name="fixture", platform="desktop",
+                                 output_root=str(tmp_path), agent=_Agent([(raw, False)]), max_actions=1)
+    runtime.ledger = ledger
+
+    class BoundActionReached(BaseException):
+        pass
+
+    def execute(**kwargs):
+        assert kwargs["action"].operation_ref == operation.operation_id
+        assert kwargs["task"].task_id == task.task_id
+        raise BoundActionReached()
+
+    monkeypatch.setattr(runtime, "_execute", execute)
+    with pytest.raises(BoundActionReached):
+        runtime.run(runtime.env._get_obs())
+    assert not any(event["kind"] == "action_rejected" for event in ledger.events)
+
+
+def test_survey_selection_correction_is_in_next_model_context(tmp_path):
+    from .explore_fixtures import _Agent
+    ledger = _seed_ledger()
+    ledger.states["s1"].survey_complete = False
+    task = Task("t-survey", "survey_page", "active", "s1")
+    ledger.tasks[task.task_id] = task
+    ledger.current_task_id = task.task_id
+    runtime = ExplorationRuntime(env=_Env(_png("white"), _png("black")), app_name="fixture", platform="desktop",
+                                 output_root=str(tmp_path), agent=_Agent([]), max_actions=1)
+    runtime.ledger = ledger
+    with pytest.raises(ValueError) as caught:
+        TaskScheduler.select_visible_operation(ledger, "co1", "scroll to see more")
+    runtime._record_action_rejection(task, str(caught.value))
+    context = runtime._context(task, "target")
+    assert "next_operation_ref 留空" in context["状态栏"]
+    assert "action.owner_ref" in context["状态栏"]
+    assert not ledger.attempts
+    assert not ledger.states["s1"].survey_complete
+
+
 def test_v5_completion_reports_one_canonical_parameter_gap():
     ledger = _parameter_ledger("unknown")
     operation = next(iter(ledger.operations.values()))

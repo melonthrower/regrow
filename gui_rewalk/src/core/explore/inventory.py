@@ -192,24 +192,29 @@ def _accept_operation(
             report.operation_ref)
         if reported_identity is None:
             raise ValueError(
-                f"operation_ref {report.operation_ref} 不存在。")
+                f"operation_ref {report.operation_ref} 不存在。已知操作复制当前区块的稳定 co；"
+                "新操作将 operation_ref 留空供框架登记，不要编造编号。")
         if reported_identity.region_id != occurrence.region_id:
             raise ValueError(
                 f"operation_ref {report.operation_ref} 不属于当前 Region "
-                f"{occurrence.region_id}。")
+                f"{occurrence.region_id}，而属于 {reported_identity.region_id}。"
+                "请引用当前区块的操作；新操作留空，不要跨区块复制 co。")
         if (_key(reported_identity.action) != _key(report.action)
                 or reported_identity.scope != scope
                 or _key(reported_identity.direction)
                 != _key(report.direction)):
             raise ValueError(
-                f"operation_ref {report.operation_ref} 的 owner/action/direction "
-                "与当前报告不一致。")
+                f"operation_ref {report.operation_ref} 的 scope/action/direction "
+                f"应为 {reported_identity.scope}/{reported_identity.action}/{reported_identity.direction!r}，"
+                f"当前报告为 {scope}/{report.action}/{report.direction!r}。"
+                "核对当前控件的操作引用；不同操作留空登记，不要为匹配旧编号改写界面事实。")
         if (operation is not None
                 and operation.canonical_operation_id
                 != reported_identity.canonical_operation_id):
             raise ValueError(
                 f"operation_ref {report.operation_ref} 与当前本地 Operation "
-                f"{operation.operation_id} 不一致。")
+                f"{operation.operation_id} 不一致；该绑定的稳定引用是 {operation.canonical_operation_id}。"
+                "若仍是这个控件操作，请复制此 co；若是另一控件，请先修正 Element 引用，不要改绑已有操作。")
     parameter_evidence_ref = (
         screenshot_ref or ledger.states[state_id].screenshot_ref
         if report.parameter_status in {"none", "observed"} else ""

@@ -1,5 +1,23 @@
 # Region-function collection research prototype
 
+## 2026-09-08 首条有监督实机采集
+
+`artifacts/runs/region_data_20260908/` 使用现有 Region 采集代码与 Luna API，
+初期由 Terra 审核实际输入输出和 GUI 截图、主对话逐次放行；用户随后改为正常遍历、
+Terra 旁路检查、遇到问题再暂停和修复。源 Settings 账本保持不变。
+生成任务要求选择第三张内置壁纸；采集输入实际包含 `e18/a52` 的共享导航到 Background
+关系，新截图下执行导航和选择，共 2 个动作，最终截图核验通过。
+
+这不是合格自主训练轨迹：Luna 对导航动作回报 `previous_action_outcome=none`，
+写入器如实保留 `committed=false`；独立监督记录未覆盖原始回填。业务目标成功与逐步记录
+合格分开。`tools/export_sft_dataset.py` 实际读取该 episode 后得到 0 条样本，旧导出器仍
+不识别当前步骤的 `frames/action_spec/grounding` 结构。未进行 SFT 训练或 benchmark。
+
+本次复用实验脚本暂停机制，并使传输层重试也单独等待批准；没有新增框架模型角色。
+框架源码和 CLI 的既有未提交改动均保留，本节不表示这些改动已整体验收。
+后续阶段仅做新图遍历，没有插入新的指令采集；按用户最新约定，之后按遍历批次、批量指令、
+实机采集三个阶段串行切换。完整本批统计与未结算 a7 见 `final_summary.json`。
+
 ## 2026-09-06 可执行入口（离线验证，未实机验收）
 
 本文件原有的 State 图片到达、调用方 branch_taken 辅助类保留为旧原型。

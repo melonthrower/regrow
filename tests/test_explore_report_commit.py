@@ -46,9 +46,9 @@ def test_pending_report_commits_location_inventory_and_result_together(tmp_path,
         page_report=_result_report(invalid=invalid_part == "page_report", complete=complete),
     )
     corrected = _turn(
-        # A correction cannot replace the already checked location proposal.
-        screen=_known_screen(), previous=_completed(),
-        page_report=_result_report(complete=complete) if invalid_part == "page_report" else None,
+        # Uncommitted location/partition and effect indices can be corrected together.
+        screen=_new_result_screen(), previous=_completed(),
+        page_report=_result_report(complete=complete),
     )
 
     for reply in (rejected, corrected):
@@ -116,7 +116,7 @@ def test_repeated_bad_inventory_uses_existing_pending_budget(tmp_path):
     })
     invalid = _turn(screen=_new_result_screen(), previous=_completed(),
                     page_report=_result_report(invalid=True))
-    agent = _Agent([(first, False), (execute, False), (invalid, True), (invalid, True)])
+    agent = _Agent([(first, False), (execute, False)] + [(invalid, True)] * 3)
     env = _Env(_png("white"), _png("black"))
     runtime = ExplorationRuntime(env=env, app_name="fixture", platform="desktop",
                                  output_root=str(tmp_path), agent=agent, max_actions=1)
@@ -130,6 +130,142 @@ def test_repeated_bad_inventory_uses_existing_pending_budget(tmp_path):
     assert runtime.ledger.attempts["a1"].after_ref
     assert len(env.actions) == 1
     assert not runtime.ledger.transitions
+
+
+@pytest.mark.parametrize("failure_path", ["main", "handoff", "location"])
+def test_no_pending_identity_loop_stops_after_three_changed_proposals(tmp_path, failure_path):
+    from .explore_fixtures import _seed_ledger
+    ledger = _seed_ledger()
+    original = ledger.snapshot()
+
+    class LoopAgent:
+        calls = 0
+        reviews = 0
+
+        def decide(self, **kwargs):
+            from dataclasses import replace
+            from gui_rewalk.src.core.explore.contracts import parse_turn
+            self.calls += 1
+            report = parse_turn(_turn(screen=_known_screen(), page_report=_report()), has_pending_action=False)
+            region = report.page_report.regions[0]
+            candidates = [replace(region.elements[0], element_ref="", name=f"Candidate {name} wording {self.calls}")
+                          for name in ("A", "B")]
+            if self.calls % 2 == 0:
+                candidates.reverse()
+            return replace(report,
+                screen=replace(report.screen, state_ref="s-missing") if failure_path == "location" and self.calls > 1 else report.screen,
+                page_report=replace(report.page_report, regions=[replace(region, region_ref="r1", elements=candidates)]))
+
+        def review_element_identities(self, **kwargs):
+            self.reviews += 1
+            if failure_path == "handoff" and self.reviews != 2:
+                return {"decisions": [{"candidate_index": 0, "decision": "reuse", "known_element_ref": "el-missing"}]}
+            return {"decisions": [{"candidate_index": item["candidate_index"], "decision": "uncertain",
+                "known_element_ref": "", "reason": "分区和候选描述仍无法唯一对应"}
+                for item in kwargs["payload"]["candidate_elements"]]}
+
+    agent = LoopAgent()
+    runtime = ExplorationRuntime(env=_Env(_png("white"), _png("white")), app_name="fixture",
+        platform="desktop", output_root=str(tmp_path), agent=agent, max_actions=1)
+    runtime.ledger = ledger
+    anchor_checks = []
+    runtime._visual_anchor_route_action = lambda **kwargs: anchor_checks.append(runtime._report_budget().count)
+    result = runtime.run(runtime.env._get_obs())
+    assert result.status == "partial"
+    assert agent.calls == (2 if failure_path == "handoff" else 3)
+    assert agent.reviews == (1 if failure_path == "location" else 3)
+    assert runtime.env.actions == []
+    assert runtime.pending_attempt_id == ""
+    assert anchor_checks == [0]
+    for key in ("states", "regions", "elements", "operations", "transitions"):
+        assert runtime.ledger.snapshot()[key] == original[key]
+    assert any(e["kind"] == "report_correction_exhausted" for e in runtime.ledger.events)
+    rejected = [e["payload"] for e in runtime.ledger.events
+                if e["kind"] == "report_correction" and e["payload"]["phase"] == "rejected"]
+    assert [e["round"] for e in rejected] == [1, 2, 3]
+    if failure_path == "handoff":
+        assert [e["recipient"] for e in rejected] == ["element_reviewer", "main_agent", "element_reviewer"]
+
+
+def test_format_errors_share_runtime_budget_without_nested_model_retries(tmp_path):
+    from gui_rewalk.src.core.explore.agent import QwenExplorerAgent
+
+    class BadAgent(QwenExplorerAgent):
+        def __init__(self):
+            self.calls = 0
+
+        def _call(self, **kwargs):
+            self.calls += 1
+            return {"app_scope": "invalid"}
+
+    agent = BadAgent()
+    runtime = ExplorationRuntime(env=_Env(_png("white"), _png("white")), app_name="fixture",
+        platform="desktop", output_root=str(tmp_path), agent=agent, max_actions=0)
+    result = runtime.run(runtime.env._get_obs())
+    assert result.status == "partial"
+    assert result.stop_reason == "report_correction_exhausted"
+    assert agent.calls == 3
+    assert not runtime.ledger.states and not runtime.env.actions
+
+
+def test_task_switch_does_not_clear_report_correction_budget(tmp_path):
+    from dataclasses import replace
+    from .explore_fixtures import _seed_ledger
+    runtime = ExplorationRuntime(env=_Env(_png("white"), _png("white")), app_name="fixture",
+        platform="desktop", output_root=str(tmp_path), agent=_Agent([]), max_actions=0)
+    runtime.ledger = _seed_ledger()
+    first = runtime.ledger.tasks["t2"]
+    other = replace(first, task_id="t-other")
+    runtime.last_context_task_id = first.task_id
+    runtime._report_budget().reject(ValueError("候选归属冲突"), "main_agent")
+    runtime.correction = "候选归属冲突"
+    context = runtime._context(other, "target")
+    assert runtime._report_budget().count == 1
+    assert "候选归属冲突" in context["状态栏"]
+
+
+@pytest.mark.parametrize("repeat_report", [False, True])
+def test_exhausted_report_allows_known_other_action_but_not_same_review(tmp_path, repeat_report):
+    from dataclasses import replace
+    from gui_rewalk.src.core.explore.contracts import parse_turn
+    from gui_rewalk.src.core.explore.inventory import apply_page_report
+    from .explore_fixtures import _seed_ledger
+    ledger = _seed_ledger()
+    base = parse_turn(_turn(screen=_known_screen(), page_report=_report()), has_pending_action=False)
+    region = base.page_report.regions[0]
+    other = replace(region.elements[0], element_ref="", name="Other control", operations=[
+        replace(region.elements[0].operations[0], operation_ref="", target="Open other content", handling="explore")])
+    extra = replace(base.page_report, regions=[replace(region, region_ref="r1", elements=[other])])
+    ledger = apply_page_report(ledger, state_id="s1", report=extra).ledger
+    bad = replace(base, page_report=replace(base.page_report, regions=[replace(region, region_ref="r1",
+        elements=[replace(region.elements[0], element_ref="", name="Uncertain candidate")])]))
+    action = parse_turn(_turn(screen=_known_screen(), action={"kind":"click", "owner_ref":"el2",
+        "point_1000":[500,500]}), has_pending_action=False)
+
+    class Agent:
+        replies = [bad, bad, bad, bad if repeat_report else action]
+        reviews = 0
+
+        def decide(self, **kwargs):
+            return self.replies.pop(0)
+
+        def review_element_identities(self, **kwargs):
+            self.reviews += 1
+            return {"decisions":[{"candidate_index":0,"decision":"uncertain","known_element_ref":"","reason":"候选需澄清"}]}
+
+    agent = Agent()
+    runtime = ExplorationRuntime(env=_Env(_png("white"), _png("black")), app_name="fixture",
+        platform="desktop", output_root=str(tmp_path), agent=agent, max_actions=1)
+    runtime.ledger = ledger
+    runtime.max_turns = 5 if repeat_report else 4
+    result = runtime.run(runtime.env._get_obs())
+    assert agent.reviews == 3 and not agent.replies
+    assert runtime.ledger.tasks["t2"].status == "failed"
+    assert len(runtime.env.actions) == (0 if repeat_report else 1)
+    if repeat_report:
+        assert result.stop_reason == "report_correction_exhausted"
+    else:
+        assert runtime.ledger.attempts["a1"].action["owner_ref"] == "el2"
 
 
 @pytest.mark.parametrize("complete", [False, True])

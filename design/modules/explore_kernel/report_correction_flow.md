@@ -1,0 +1,35 @@
+# 报告纠正流程
+
+2026-09-08。适用于模块化 Region 遍历主循环；不是对整个仓库所有异常已修复的声明。
+
+## 规则
+
+主 Agent 和 Element、Region、Operation Reviewer 共用三次失败预算：首次失败后最多再纠正两次。正常流程可能包含多个角色调用，因此不等于总 API 调用最多三次。它替代独立 pending 计数；runtime 调用主 Agent 时不再叠加内部格式重试。不新增 CLI 参数、持久 Schema 或模型必填字段。
+
+改写理由、候选排序、切换任务、单纯刷新截图不清零。报告通过检查后结束纠正。耗尽后不重审同页清单；已有真实动作进入不同 State 且画面发生变化时，可开始新报告。画面变化只用于防止无动作重开预算，不用于判断两个 Region 是否相同。
+
+## 错误交给谁
+
+| 触发 | 接收者 | 可以修改什么 | 退出方式 |
+| --- | --- | --- | --- |
+| 主回复格式错误 | 主 Agent | 指出的格式、字段和值 | 计入共享预算 |
+| 主清单直接引用其他 Variant 的 Element | 主 Agent；不先调用 Reviewer | 候选归属、引用或分区 | 同上 |
+| Element Reviewer 引用非法、重复、遗漏或结构错误 | Element Reviewer 的下一次输入 | 对应 decisions；不能确认可用 uncertain | 同上 |
+| Element Reviewer 不能确认候选归属 | 主 Agent | 分区、具体控件描述和相关效果判断 | 不强制原候选保持不变；同上 |
+| Region/Operation 审核回复非法 | 对应 Reviewer | 原候选编号对应的审核决定 | 同上；不提交半批身份合并 |
+| pending 结算与清单冲突 | 主 Agent 的合同纠正卡 | 同步修改 screen、page_report、previous_action 的相关判断 | 耗尽保守结算并留下 failed gap |
+| Element 审核证据读取失败 | 运行日志/操作者 | 修复证据或服务 | 停止，不让模型反复改清单 |
+| Region/Operation 审核证据读取失败 | 运行日志/操作者 | 修复证据或服务 | 沿用已有保守结果，不批准无法验证的复用 |
+| RegionVariant 对应多个 State 等账本不变量错误 | 运行日志/操作者 | 修复框架记录 | 停止，不交模型猜测修复 |
+
+纠正期间不执行新 GUI 动作，不冻结未接受的位置、清单或效果提案；真实 ActionAttempt、attempt_ref 和执行证据不能改写。清单/结算检查仍使用临时 ledger；独立身份合并也先校验整批。预算耗尽保留未解决候选、截图、错误和任务缺口；只有可信的已知位置才可继续其他已有绑定，不能宣称图完整。
+
+## 检查与监督
+
+检查路径是“错误产生处 → 捕获处 → 下一次实际输入 → 回复校验 → 停止或继续”，不能仅搜索 raise 后润色文字。主要代码是 `contracts.ReportCorrections`、`runtime._reject_observation_report` / `_handle_pending_report_rejection` / `_end_report_corrections`，以及 `region_review` 的三个审核入口。
+
+监督每次核对：谁收到错误；他能改什么；下一次是否改了对应问题并通过检查；还剩几轮、何时结束。ledger 的 `report_correction`、`report_correction_delivered`、`report_correction_resolved`、`report_correction_exhausted` 记录接收角色、原因和轮数；结合原始回复看具体改动。通过结构检查不证明视觉语义正确，候选被删也不自动证明问题已解决。
+
+离线证据：`tests/test_explore_report_commit.py` 覆盖跨角色共享预算、任务切换、无 pending 格式错误、事务回滚和耗尽后其他已知动作；`tests/test_explore_region_review.py` 覆盖 Reviewer 收到具体纠正及剩余预算；`tests/test_operation_centered_settlement.py` 覆盖 pending 释放。
+
+保存案例重放使用 `artifacts/runs/settings_luna_safety_c68d8c82_20260908/calls/0072` 的主报告及 `0073` 的审核回复、账本和截图：el211 被错误用于 rv23。相同非法回复重复返回三次即退出，第二、三次输入含具体引用纠正；正式账本与原始证据哈希不变。结果见 `artifacts/replays/report_correction_20260908/result.json`。这是离线固定回复重放，零 API 调用、零 GUI 动作，不能证明 Luna 已会自行修正。

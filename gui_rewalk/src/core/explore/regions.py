@@ -7,6 +7,7 @@ import re
 from typing import Any, Dict, List, Mapping, Sequence, Tuple
 
 from .ledger import ExplorationLedger
+from .settlement import SettlementContractError
 
 
 def _key(value: str) -> str:
@@ -381,8 +382,10 @@ def _coalesce_region_variants_by_state(
             for occurrence_id in variant.occurrence_ids
         }
         if len(state_ids) != 1:
-            raise ValueError(
-                f"a RegionVariant must belong to exactly one Page State: {variant_id} 当前关联 {sorted(state_ids)}；属于图结构问题，不能由模型猜测删除 occurrence。")
+            raise SettlementContractError(
+                code="LEDGER_INVARIANT_ERROR", field_path=f"ledger.region_variants[{variant_id}].occurrence_ids",
+                expected="exactly one Page State", received=str(sorted(state_ids)),
+                message="a RegionVariant must belong to exactly one Page State；属于图结构问题，不能由模型猜测删除 occurrence。")
         state_id = next(iter(state_ids))
         owner_id = owner_by_state.get(state_id)
         if owner_id is None:

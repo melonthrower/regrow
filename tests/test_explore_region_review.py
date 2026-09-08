@@ -2,6 +2,38 @@
 
 import pytest
 
+
+@pytest.mark.parametrize("corrected", [False, True])
+def test_element_reviewer_receives_its_error_with_shared_limit(corrected):
+    from dataclasses import replace
+    from gui_rewalk.src.core.explore.contracts import ReportCorrections, ReportCorrectionExhausted
+    ledger = _seed_ledger()
+    report = parse_turn(_turn(screen=_known_screen(), page_report=_report()), has_pending_action=False).page_report
+    region = report.regions[0]
+    report = replace(report, regions=[replace(region, region_ref="r1", elements=[
+        replace(region.elements[0], element_ref="")])])
+    calls = []
+
+    class Reviewer:
+        def review_element_identities(self, **kwargs):
+            calls.append(kwargs["payload"])
+            if len(calls) > 1:
+                assert "el-missing" in kwargs["payload"]["correction"]
+            return {"decisions": [{"candidate_index": 0, "decision": "reuse",
+                "known_element_ref": "el1" if corrected and len(calls) > 1 else "el-missing"}]}
+
+    budget = ReportCorrections()
+    if corrected:
+        resolved = review_page_report_element_candidates(ledger, Reviewer(), report=report,
+            state_id="s1", screenshot=b"frame", corrections=budget)
+        assert resolved.regions[0].elements[0].element_ref == "el1"
+        assert len(calls) == 2 and budget.count == 1
+    else:
+        with pytest.raises(ReportCorrectionExhausted):
+            review_page_report_element_candidates(ledger, Reviewer(), report=report,
+                state_id="s1", screenshot=b"frame", corrections=budget)
+        assert len(calls) == budget.count == 3
+
 from gui_rewalk.src.core.explore import region_review
 from gui_rewalk.src.core.explore.region_review import (
     apply_region_identity_result,
@@ -346,12 +378,12 @@ def test_known_variant_uncertain_element_candidate_fails_closed():
             }], "reason": "存在歧义。"}
 
     runtime.agent = _UncertainAgent()
-    with pytest.raises(ValueError, match="Element candidate remains uncertain") as error:
+    with pytest.raises(ValueError, match="el-foreign") as error:
         review_page_report_element_candidates(runtime.ledger, runtime.agent,
             report=report, state_id="s1", screenshot=b"current")
     message = str(error.value)
     assert "el-foreign" in message and "rv1" in message
-    assert "歧义候选" in message and "当前截图不足以确认这个候选" in message
+    assert "请主Agent核对" in message
     assert len(message) <= 500
 
 
@@ -1313,7 +1345,7 @@ def test_explicit_region_hint_reaches_reviewer_without_text_match(
     assert set(runtime.ledger.regions) == {"r1", "r2"}
     assert runtime.ledger.states["s2"].survey_complete is False
     assert runtime.ledger.occurrences["ro2"].region_id == "r2"
-    assert runtime.resume_region_rediscovery_required is True
+    assert runtime.resume_region_rediscovery_required is False
 
 
 def _same_state_candidate(tmp_path):
@@ -1418,3 +1450,44 @@ def test_same_state_same_name_stays_separate_when_reviewer_does_not_reuse(tmp_pa
     assert reviewer.calls == 1
     assert len(accepted.state_occurrences("s1")) == 2
     assert list(accepted.operations) == ["o1", "o2"]
+
+
+def test_region_reviewer_uses_remaining_shared_budget(tmp_path):
+    from gui_rewalk.src.core.explore.contracts import ReportCorrections, ReportCorrectionExhausted
+    ledger, artifacts = _same_state_candidate(tmp_path)
+    budget = ReportCorrections()
+    budget.reject(ValueError("first"), "main_agent")
+    budget.reject(ValueError("second"), "element_reviewer")
+
+    class Reviewer:
+        calls = 0
+        def correspond_regions(self, **kwargs):
+            self.calls += 1
+            return {"decisions": []}
+
+    reviewer = Reviewer()
+    with pytest.raises(ReportCorrectionExhausted):
+        review_region_identity(ledger, reviewer, artifacts, state_id="s1", current_region_ids=["r2"],
+                               screenshot=_png("white"), corrections=budget)
+    assert reviewer.calls == 1 and budget.count == 3
+
+
+def test_operation_reviewer_uses_remaining_shared_budget():
+    from gui_rewalk.src.core.explore.contracts import ReportCorrections, ReportCorrectionExhausted
+    budget = ReportCorrections()
+    budget.reject(ValueError("first"), "main_agent")
+    budget.reject(ValueError("second"), "region_reviewer")
+    payload = {"current_regions": [{"current_region_ref":"r2", "operations":[{"operation_ref":"o2"}]}],
+               "known_region_candidates": [{"known_region_ref":"r1", "operations":[{"operation_ref":"o1"}]}]}
+    result = {"decisions":[{"decision":"reuse", "current_region_ref":"r2", "known_region_ref":"r1",
+                           "shared_operations":[{"current_operation_ref":"o2", "known_operation_ref":"o1", "reuse_level":"identity"}]}]}
+    class Reviewer:
+        calls = 0
+        def review_operation_identities(self, **kwargs):
+            self.calls += 1
+            return {"decisions": []}
+    reviewer = Reviewer()
+    with pytest.raises(ReportCorrectionExhausted):
+        region_review._review_operation_identity_candidates(_seed_ledger(), reviewer, result=result,
+            payload=payload, screenshots=[b"frame"], state_id="s1", corrections=budget)
+    assert reviewer.calls == 1 and budget.count == 3

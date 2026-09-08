@@ -1,6 +1,6 @@
 # 区块身份
 
-2026-09-07：Element Reviewer 的非法结构、未知/重复/遗漏候选、错误 Variant 引用均明确归因于审核回复，反馈带相关字段和值，要求原候选保持不变重新提交、action 留空。不自动重试、不新增调用；uncertain 仍按原机制保留不确定性。
+主 Agent、Element/Region/Operation Reviewer 共用三轮失败预算（首次失败加两次纠正）。错误直接交给能修改它的角色；措辞、排序、任务切换和刷新截图不清零。报告通过检查才结束纠正。耗尽后保留候选、截图和 gap，不再审核同页冲突；位置可信时可沿已有绑定探索其他内容，否则 partial 停止。详见 [报告纠正流程](report_correction_flow.md)。
 
 ## 问题
 
@@ -11,7 +11,7 @@
 实现分为两处：`region_review.py` 从 ledger 和保存截图准备候选，调用现有 Agent 的身份审核接口，
 校验结果并返回处理后的 ledger；`regions.py` 负责引用与已批准身份的确定性合并。
 `runtime.py` 只决定何时调用和接受返回账本，不把整个运行对象传入审核模块。
-审核条件、候选排序、错误文字、两次纠正和批量调用方式均保持原合同。
+审核条件、候选排序和批量方式沿用现有机制；非法回复向对应 Reviewer 反馈，共享报告失败预算。
 Reviewer Prompt 明确允许主 Agent 省略无关变化，不要求补齐整屏；仅审核已提供区块，真实进入动作不单独证明因果。
 显露补充仍须前后图和动作支持；明确外部/不确定归因不通过补漏覆盖。此说明未增加字段或调用。
 对应测试是 `tests/test_explore_region_review.py` 与 `tests/test_explore_regions.py`。
@@ -78,12 +78,11 @@ Region 名称中的展开、折叠、选中或具体数据只描述 Variant，�
 位置、形状、主题、相似布局和部分同名操作都不能单独证明相同。多个当前小区块若只是把一个已知完整组件拆开，
 只有它们合起来确实重构该完整组件时才可共同复用；单个片段不能借此复用完整组件，代码随后合并合法组的 occurrence。
 同一候选 Region 的合法结构只能是一个 `same_complete_component`，或至少两个全部为 `reconstructing_fragment` 的当前区块；
-混合关系、单片重构或多个完整当前组件会拒绝整批落账，并把具体合同错误交给 Reviewer 重试一次。两次都不合法时保持
-原账本，不做半批合并。
+混合关系、单片重构或多个完整当前组件会拒绝整批落账，并把具体合同错误交给 Reviewer 在共享预算内纠正。耗尽时不做半批身份合并，保留未解决记录。
 runtime 不再追加第二个窄审计调用。Reviewer 在同一次完整截图判断中同时报告因果方向：Region 复用要求
 `causal_relation=none`；`trigger_or_result` 必须 `separate` 并明确是候选 Operation 显露当前表面，还是反向显露。
 非因果的 `separate` 必须使用 `none`，不确定结论的两个关系字段都必须为 `uncertain`。这些组合由 runtime 原子校验，
-非法整批会带具体错误重试一次；第二次仍不合法时保持原账本。
+非法整批带具体错误在共享预算内纠正；耗尽时不应用本批合并。
 若方向是进入当前 State 的已验证来源 Operation 显露当前 Region，runtime 还会核对 Reviewer 输入中的精确
 Transition 与当前前景 Region 集合，再把该 Region 记到 Transition；Reviewer 不需要也不能在页面清点前猜新编号。
 该记录只表达“这个真实操作使该 Region 可见”，不表示目标 Region 的内部 Operation 已验证。

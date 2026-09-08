@@ -9,7 +9,7 @@ import json
 
 import requests
 
-from .contracts import AgentTurn, parse_turn
+from .contracts import AgentTurn, ReportCorrections, parse_turn
 from .prompts import (
     MAIN_SYSTEM_PROMPT,
     RESPONSE_SCHEMA,
@@ -222,10 +222,11 @@ class QwenExplorerAgent:
         screenshots: Sequence[bytes],
         has_pending_action: bool,
         pending_attempt_id: str = "",
+        corrections: Optional[ReportCorrections] = None,
     ) -> AgentTurn:
         correction = ""
         error = ""
-        for _attempt in range(2):
+        for _attempt in range(1 if corrections is not None else 2):
             user_prompt = build_user_prompt(context, correction=correction)
             try:
                 raw = self._call(

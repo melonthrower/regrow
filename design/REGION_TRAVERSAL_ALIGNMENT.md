@@ -20,7 +20,7 @@ Gmail 场景是简化示例，不假定产品固定布局，也不是应用专�
 
 恢复定位只要求确认当前实际区块，不要求先证明整条返回路线；刚登记的中间控件可在下一轮帮助发现路线。此修正对应 `runtime.py` 的 `resume_region_rediscovery_completed` 分支，未改变任务完成或真实动作证据要求。
 
-2026-09-08：纠正轮不再把旧strategy展示为当前思路；contracts定位具体字段，settlement保留已有期望/收到值，runtime按真实执行阶段反馈。完整报错检查与不能自动判断的语义边界见 [反馈检查](modules/explore_kernel/feedback_review_20260908.md)。GUI按钮是否相同仍由最新截图和视觉判断确定，不能按名称硬编码；Gmail等例子仍只是设计说明。
+2026-09-08：纠正轮不再把旧strategy展示为当前思路；contracts定位具体字段，settlement保留已有期望/收到值，runtime按真实执行阶段反馈。旧逐项文字检查见 [反馈检查](modules/explore_kernel/feedback_review_20260908.md)；当前接收角色、允许修改范围和共用三轮退出规则见 [报告纠正流程](modules/explore_kernel/report_correction_flow.md)。GUI按钮是否相同仍由最新截图和视觉判断确定，不能按名称硬编码；Gmail等例子仍只是设计说明。
 
 通过低重复的 GUI 探索尽量发现不同功能，以 Region 及动作造成的 Region 变化组织图，
 积累功能、可达关系和经验；根据发现的功能生成用户目标，再指导 Agent 到达功能区块，
@@ -260,7 +260,7 @@ before 包含条件判定前的准备目标；业务核心仍是 A/B/C/D/E。动
 | 取出 Region 经验 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L236) 第 236 行，`semantic_exploration_focus` | 已有 Region memory 投影；同区块近期证据及显式改向已接入，真实经验质量仍待验证。 |
 | 近期操作经验 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L381) 第 381 行，`recent_actions` | 近期窗口还可包含同一 Region 的其他任务结果；不增加历史窗口大小或反思调用。 |
 | 组装 Luna 上下文 | [explore/status.py](../gui_rewalk/src/core/explore/status.py#L650) 第 650 行，`build_agent_context` | 已有截图以外的任务、图、路由和反馈输入；可复用，不必新建记忆系统。 |
-| 动作、观察、恢复协调 | [explore/runtime.py](../gui_rewalk/src/core/explore/runtime.py#L1711) 第 1711 行，`ExplorationRuntime.run` | 现有主循环、pending、预算与纠正；本轮不改固定次数和动作边界。 |
+| 动作、观察、恢复协调 | [explore/runtime.py](../gui_rewalk/src/core/explore/runtime.py#L1711) 第 1711 行，`ExplorationRuntime.run` | 现有主循环、pending、预算与纠正；报告与身份审核共用三轮失败预算，保留原 GUI 动作预算。 |
 | 证据文件 | [explore/artifacts.py](../gui_rewalk/src/core/explore/artifacts.py#L13) 第 13 行，`ArtifactStore` | 已有截图、Attempt 前后帧、checkpoint 和 completion 落盘。 |
 | 导出采集资料 | [explore/bundle.py](../gui_rewalk/src/core/explore/bundle.py#L393) 第 393 行，`compile_modular_bundle` | 另导出 function_inventory.json；从已登记 Region/操作直接生成含零动作功能的目录，不依赖效果晋升。 |
 | 从效果归纳能力 | [scenario/capability_induction.py](../gui_rewalk/src/core/scenario/capability_induction.py#L1166) 第 1166 行，`induce_capability_graph` | 旧效果归纳保留为证据视图；新 Region 任务生成直接用 region_function_inventory，不经过此晋升门槛。 |

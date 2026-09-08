@@ -1002,7 +1002,6 @@ def test_unbound_route_ignores_reported_operation_completion(
     runtime.pending_before = b"before"
     runtime.pending_action_error = ""
     runtime.state_identity_rechecks = set()
-    runtime.pending_report_rejection_counts = {}
     runtime.pending_report_correction = {}
     monkeypatch.setattr(
         "gui_rewalk.src.core.explore.runtime.visible_change_ratio",

@@ -2,7 +2,7 @@
 
 2026-09-08续测：恢复定位完成的判据是当前最新截图非空Region报告通过，而非survey_complete或已验证目标路线。此前中间返回控件虽登记仍无法执行，与工作卡及拒绝反馈冲突。现在只解除旧位置恢复标志，保留原Task、未完成清点和正常owner/action校验；没有新字段或计数器。
 
-2026-09-07：同一当前任务的 next_operation_ref 在选择后归为空，继续经过正常无进展/动作绑定检查；非 pending 清单拒绝复用 last_context_task_id 的现有保留方式，将页面纠正传入下一轮。其余任务切换仍清理旧任务纠正；没有新增持久状态、调用或重试上限。
+2026-09-07：同一当前任务的 next_operation_ref 在选择后归为空，继续经过正常无进展/动作绑定检查；非 pending 清单拒绝复用 last_context_task_id 的现有保留方式，将页面纠正传入下一轮。普通任务切换清理旧动作纠正；当前报告纠正跨任务保留，现行上限见报告纠正流程。
 
 ## 2026-09-06 当前增量
 
@@ -113,9 +113,7 @@ ActionAttempt、截图动作证据或连接。
 Scheduler 每次选择前还会对齐 open Task 与 terminal Operation：verified/recorded -> done，
 failed -> failed，cancelled -> cancelled，并清除 current ref。这样 Region/Variant 合并或拒绝收束后
 不会留下“Operation 已终态、Task 仍 active”的 orphan gap。
-runtime 以 transient `last_context_task_id` 约束全部 correction：只要离开一个非空旧 task，上一任务纠正与动作拒绝计数
-就不进入新 task 或无任务上下文；同一 task 的纠正继续保留。初始化、Scope 和首次 Page/State 登记阶段尚未绑定 task 的
-全局纠正可以进入随后创建的首个 survey task。拒绝预算释放的失败理由只写 event/gap。
+runtime 用 `last_context_task_id` 清理旧任务动作反馈；尚未结束的报告纠正与共享计数跨任务保留，不能借调度清零。
 当前位置已属于某 Operation 的来源 State时，模型直接填写当前卡片的 owner；框架自动绑定本地 Operation。
 已完成清点的已知 State 在操作任务期间重报 `page_report` 时仍只忽略清单；但若同轮也没有前一动作结算或 action，
 runtime 会把它作为无进展合同拒绝并复用上述四次收束，防止“重复清单、等待下一轮”无限空转。
@@ -141,12 +139,8 @@ Operation，并从真实绑定自动更新 Task/completion。绑定 Operation �
 同一 pending Attempt 留在无限纠正循环中。
 模型误填参数时，runtime 在 Operation settlement 前确定性清空未绑定的 `parameter_info`，保存
 `parameter_info_ignored_without_completed_owner` 事件；不从自然语言 reason 推断参数或成功。
-其他 settlement 或清单检查失败保存结构化 `completed_action_report_rejected` 事件，点名 previous_action
-或 page_report 并只允许修正相应部分。运行期缓存的原 AgentTurn 在结算、保守释放或 restore 后清除。
-每个 attempt最多接受两份
-合法 JSON语义报告：第一份错误产生纠正卡，第二份错误触发 `pending_report_correction_budget_exhausted`；
-Attempt仍保留唯一 before/action/after，实际 Operation成为 failed gap，pending清空。Agent内部两次
-schema解析都失败视为已耗尽该预算，不再启动额外 runtime模型轮。
+主 Agent、Element/Region/Operation Reviewer 共用三轮失败预算（首次失败加两次纠正）。错误直接交给能修改它的角色；措辞、排序、任务切换和刷新截图不清零。报告通过检查才结束纠正。耗尽后保留候选、截图和 gap，不再审核同页冲突；位置可信时可沿已有绑定探索其他内容，否则 partial 停止。详见 [报告纠正流程](report_correction_flow.md)。
+结构化错误点名字段、期望和收到值。可同步修改相关位置、分区和效果判断，不缓存冻结的 AgentTurn；真实 Attempt 不可改写。纠正期不执行新动作或自动路线，耗尽后 pending 保守释放；不存在独立 pending 两轮或 Agent 内层两轮重试。
 框架不再按同 Page、同名 Element 或相同 target 自动结算其他 canonical Operation。重复任务关闭只依赖已经由截图 Reviewer
 确认的 CanonicalOperation 身份，不依赖操作名称词表。
 

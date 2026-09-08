@@ -82,7 +82,7 @@ run_visual_collection.py --region-ledger 使用 RegionGuidedCollector，图关�
 | `explore / record / defer` 及帮助/About 等仅记录边界 | Prompt 决定探索范围；登记的操作并非全部自动执行 |
 | 代表项及已确认的结果复用 | 减少同质操作；身份相同不等于结果相同 |
 | scheduler 默认保持当前任务；Luna 可明确选择当前可见的另一开放 co | 保留旧待办，不无限重选同一焦点；非可见全图改向尚不支持 |
-| 同 Task/源 State/规范操作累计 2 次 no_effect；pending 报告 2 次拒绝；连续动作拒绝 4 次 | 固定停止策略，会留下 gap；不是通用 GUI 定律 |
+| 同 Task/源 State/规范操作累计 2 次 no_effect；报告与身份审核共用 3 次失败；连续动作拒绝 4 次 | 固定停止策略，会留下 gap；不是通用 GUI 定律 |
 | 操作任务/清点各 12 次动作上限，以及全局动作/轮次预算 | 防止不结束，也可能中断有效探索 |
 | 指令与采集接收 discovered/executable | 本轮已解除事前重复执行要求；状态不晋升，本次成功仍须验证 |
 | 旧独立能力图路径仍需 recipe、参数历史样例 | 新 --region-ledger 路径以 Region goal 为目标，不套用旧门禁 |
@@ -427,13 +427,8 @@ ambiguous Region路线下同一非焦点实际Operation多次no-effect/uncertain
 上下文无本地`o*`泄漏和确定性离线门禁；可见入口完整性、虚构入口防护与门禁fresh live正例仍未验收。
 同一操作任务连续四轮收到动作合同拒绝且没有真实动作或账本进展时，框架把该操作记为 `failed` 并继续其他任务；
 拒绝理由改写不重置计数。拒绝轮不计作真实 GUI 动作，不生成动作边，状态栏显示当前次数和上限。
-真实 GUI动作后的 pending报告使用独立两轮门禁：settlement以 `error_code/field_path/expected/received`
-返回 `合同纠正卡`，纠正轮只修改点名的 `previous_action` 或 `page_report`，保持原位置和另一部分，action=null。
-合法的不完整清单及无清单的恢复回执不因该提交边界被禁止。第二份合法报告仍失败，
-或主 Agent内部两次schema解析都失败时，runtime丢弃未绑定声明，将 Attempt保守保存为 no-effect/uncertain，
-把实际 Operation记为 failed gap并释放 pending；同一 GUI动作不会再次投递。
-位置尚为 uncertain 时保持同一 pending，按需等待并取得新截图；不重复原动作，也不将 uncertain
-计入报告格式纠正。持续无法确定时沿用全局模型轮次上限，以 partial/gap 停止。
+主 Agent、Element/Region/Operation Reviewer 共用三轮失败预算（首次失败加两次纠正）。错误直接交给能修改它的角色；措辞、排序、任务切换和刷新截图不清零。报告通过检查才结束纠正。耗尽后保留候选、截图和 gap，不再审核同页冲突；位置可信时可沿已有绑定探索其他内容，否则 partial 停止。详见 [报告纠正流程](modules/explore_kernel/report_correction_flow.md)。
+纠正允许同步修改 screen、page_report、previous_action 的相关判断，action=null；真实动作及 attempt_ref 不可改写。pending 耗尽仍保存 before/action/after，保守结算 no_effect/uncertain 和 failed gap。运行期不叠加 Agent 内部格式重试。正常 uncertain 落点仍沿用等待/全局预算；进入报告纠正后不能用 uncertain 绕过预算。
 桌面 input_text 在一个 Attempt 内执行 CLICK、一次 Ctrl+A、无坐标 TYPING（空文本用 Backspace），
 最终输入不再点击取消选择；pending 卡回显已有目标 text，仍由 Luna 根据新截图判断结果。
 同一活动任务连续两次真实 `recover` 都结算为 `no_effect` 时，不再允许第三次仅换文字或坐标继续恢复；框架把

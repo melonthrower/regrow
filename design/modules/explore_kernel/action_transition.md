@@ -95,10 +95,10 @@ grounding、改用其他可见 owner、恢复动作或继续目标 Operation。�
 
 owner settlement错误使用结构化 `code/field_path/expected/received`。动作结果和本轮提交的清单先在
 临时 ledger 中处理，通过必要检查才发布位置、清单和动作结果并释放 pending。错误时回到正式账本，
-保留真实 before/action/after。运行期只缓存原 AgentTurn 供纠正，不新增持久状态。
-纠正卡点名 previous_action 或 page_report；只允许修改被拒部分，保持原位置及另一部分，action=null。
-第二份仍失败时不再调用模型：框架用原 before/action/after保存 no-effect/uncertain，
-将实际 Operation/Task标为 failed gap并释放 pending，因此不会重复已经执行的 GUI动作。
+保留真实 before/action/after。纠正卡允许同步修改尚未接受的位置、分区和效果判断，action=null，不重放真实动作。
+主 Agent、Element/Region/Operation Reviewer 共用三轮失败预算（首次失败加两次纠正）。错误直接交给能修改它的角色；措辞、排序、任务切换和刷新截图不清零。报告通过检查才结束纠正。耗尽后保留候选、截图和 gap，不再审核同页冲突；位置可信时可沿已有绑定探索其他内容，否则 partial 停止。详见 [报告纠正流程](report_correction_flow.md)。
+pending 耗尽时用真实证据保存 no_effect/uncertain，将实际 Operation/Task 保留为 failed gap 并释放 pending。
+
 
 Android 同一任务连续两次 `recover` 均无可见效果时，不直接执行第三次 Back/点击恢复。框架先通过
 既有 data-preserving lifecycle 执行一次 `force-stop + launch`，不调用 `pm clear`，也不生成图边或

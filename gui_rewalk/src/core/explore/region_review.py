@@ -11,10 +11,11 @@ from dataclasses import asdict, replace
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from .artifacts import ArtifactStore
-from .contracts import PageReport
+from .contracts import PageReport, ReportCorrections, ReportCorrectionExhausted
 from .inventory import _find_element, _validate_unique_element_refs
 from .ledger import ExplorationLedger
 from .models import Operation
+from .settlement import SettlementContractError
 from .regions import (
     coalesce_complete_region_occurrences,
     merge_region_identity,
@@ -331,6 +332,7 @@ def review_page_report_element_candidates(
     report: PageReport,
     state_id: str,
     screenshot: bytes,
+    corrections: Optional[ReportCorrections] = None,
 ) -> PageReport:
     _validate_unique_element_refs(report)
     reviewer = getattr(agent, "review_element_identities", None)
@@ -390,33 +392,59 @@ def review_page_report_element_candidates(
                 "operation_hints": [asdict(item)
                                     for item in element.operations],
             })
+    if issues:
+        raise ValueError("; ".join(issues) + "；请主Agent核对候选的区块归属和引用，允许修正清单，不要跨区块借用控件。")
     if not candidates:
-        if issues:
-            raise ValueError("; ".join(issues))
         return report
-    reviewed = reviewer(
-        payload={
-            "current_page": page.name if page is not None else "",
+    corrections = corrections or ReportCorrections()
+    correction = ""
+    while corrections.count < corrections.limit:
+        payload = {
+            "current_page": page.name if page is not None else state.page_id,
             "current_state": state.name,
             "variant_contexts": list(variant_contexts.values()),
             "candidate_elements": candidates,
-        },
-        screenshots=[screenshot],
-    )
+        }
+        if correction:
+            payload["correction"] = correction
+            corrections.events.append({"round": corrections.count + 1, "recipient": "element_reviewer", "phase": "delivered", "required_change": correction})
+        try:
+            reviewed = reviewer(payload=payload, screenshots=[screenshot])
+            return _resolve_element_identity_decisions(ledger, report, candidates, positions, reviewed)
+        except ElementCandidateConflict:
+            raise  # The main Agent can change the proposal; the Reviewer cannot.
+        except (TypeError, ValueError) as exc:
+            if not corrections.reject(exc, "element_reviewer"):
+                raise ReportCorrectionExhausted(str(exc)) from exc
+            correction = (
+                f"第{corrections.count + 1}/{corrections.limit}轮纠正：你的上次审核回复未通过。{exc} "
+                "请核对每个候选自己的region_ref/variant_ref，只选对应版本中的已知引用或new；"
+                "若候选分区有疑问，返回uncertain并说明需主Agent修改哪里。")
+    raise ReportCorrectionExhausted("本轮清单纠正预算已经用完，不再调用Reviewer。")
+
+
+class ElementCandidateConflict(ValueError):
+    """The main Agent must clarify its proposed partition or target."""
+
+
+def _resolve_element_identity_decisions(ledger, report, candidates, positions, reviewed):
+    issues = []
+    if not isinstance(reviewed, Mapping):
+        raise ValueError("Element Reviewer 回复必须是包含 decisions 的对象。")
     decisions = reviewed.get("decisions")
     if not isinstance(decisions, list):
-        raise ValueError("Element Reviewer 的 decisions 不是数组；原候选清单保持不变重新提交以重做审核，action 留空。")
+        raise ValueError("Element Reviewer 的 decisions 不是数组；请修正审核回复的结构。")
     expected = set(positions)
     seen = set()
     replacements: Dict[int, str] = {}
     for item in decisions:
         if not isinstance(item, Mapping):
-            raise ValueError("Element Reviewer 的 decisions 项不是对象；原候选保持不变重新提交以重做审核，action 留空。")
+            raise ValueError("Element Reviewer 的 decisions 项不是对象；请修正该审核项；若候选归属本身无法确认，返回uncertain并指出需主Agent核对的分区或控件。")
         candidate_index = item.get("candidate_index")
         if candidate_index not in expected or candidate_index in seen:
             raise ValueError(
                 f"Element Reviewer 的 candidate_index={candidate_index!r} 未知或重复；"
-                "原候选保持不变重新提交以重做审核，action 留空，不要修改控件身份来迁就审核回复。")
+                "请只使用本次candidate_index且每项一次。")
         seen.add(candidate_index)
         decision = str(item.get("decision") or "").strip()
         known_ref = str(item.get("known_element_ref") or "").strip()
@@ -426,13 +454,13 @@ def review_page_report_element_candidates(
             if element is None or element.variant_id != variant_id:
                 raise ValueError(
                     f"Element Reviewer 候选 {candidate_index} 的 known_element_ref={known_ref!r} "
-                    f"不属于当前 Variant {variant_id}；原候选保持不变重新提交以重做审核，action 留空。")
+                    f"不属于当前 Variant {variant_id}；请修正该审核项；若候选归属本身无法确认，返回uncertain并指出需主Agent核对的分区或控件。")
             replacements[candidate_index] = known_ref
         elif decision == "new":
             if known_ref:
                 raise ValueError(
                     f"Element Reviewer 候选 {candidate_index} 同时返回 new 和 known_element_ref={known_ref!r}；"
-                    "审核回复自相矛盾，原候选保持不变重新提交，action 留空。")
+                    "审核回复自相矛盾；new对应的known_element_ref应为空。")
             replacements[candidate_index] = ""
         elif decision == "uncertain":
             region_index, element_index, _ = positions[candidate_index]
@@ -445,13 +473,13 @@ def review_page_report_element_candidates(
         else:
             raise ValueError(
                 f"Element Reviewer 候选 {candidate_index} 的 decision={decision!r} 非法；"
-                "原候选保持不变重新提交以重做审核，action 留空。")
+                "请修正该审核项；若候选归属本身无法确认，返回uncertain并指出需主Agent核对的分区或控件。")
     if seen != expected:
         raise ValueError(
             f"Element Reviewer 遗漏候选 {sorted(expected - seen)}；"
-            "原候选保持不变重新提交以重做审核，action 留空，不要删除未审核控件。")
+            "请补齐这些候选的审核决定，不要删除未审核控件。")
     if issues:
-        raise ValueError("; ".join(issues))
+        raise ElementCandidateConflict("主Agent可修正候选分区、具体控件描述或引用，再提交page_report；不要强制保持原候选不变。冲突：" + "; ".join(issues))
     regions = list(report.regions)
     for candidate_index, element_ref in replacements.items():
         region_index, element_index, _variant_id = positions[candidate_index]
@@ -466,7 +494,7 @@ def review_page_report_element_candidates(
     except ValueError as exc:
         raise ValueError(
             "Element Reviewer 应用身份后出现引用冲突：" + str(exc).split("。", 1)[0]
-            + "。这不证明两个候选是同一控件；请保留真实独立控件，重新提交候选审核，action 留空，不要为通过检查合并按钮。") from exc
+            + "。这不证明两个候选是同一控件；请重新核对reuse/new决定；不能确认身份时返回uncertain并说明冲突，不要为通过检查合并按钮。") from exc
     ledger.event(
         "element_identity_batch_reviewed",
         candidate_count=len(candidates),
@@ -483,6 +511,7 @@ def _review_operation_identity_candidates(
     payload: Mapping[str, Any],
     screenshots: Sequence[bytes],
     state_id: str,
+    corrections: Optional[ReportCorrections] = None,
 ) -> Optional[Dict[tuple[str, str], str]]:
     reviewer = getattr(agent, "review_operation_identities", None)
     if not callable(reviewer):
@@ -560,62 +589,72 @@ def _review_operation_identity_candidates(
             }
     if not candidates:
         return {}
-    try:
-        reviewed = reviewer(
-            payload={"candidate_pairs": list(candidates.values())},
-            screenshots=screenshots,
-        )
-        decisions = reviewed.get("decisions")
-        if not isinstance(decisions, list):
-            raise ValueError("Operation Reviewer.decisions must be an array；未批准任何操作复用，原操作分别保留。")
-        expected = set(candidates)
-        seen: set[tuple[str, str]] = set()
-        approved: Dict[tuple[str, str], str] = {}
-        for item in decisions:
-            if not isinstance(item, Mapping):
-                raise ValueError(
-                    "each Operation identity decision must be an object")
-            key = (
-                str(item.get("current_operation_ref") or "").strip(),
-                str(item.get("known_operation_ref") or "").strip(),
+    corrections = corrections or ReportCorrections()
+    correction = ""
+    while corrections.count < corrections.limit:
+        try:
+            reviewed = reviewer(
+                payload={"candidate_pairs": list(candidates.values()), **({"correction": correction} if correction else {})},
+                screenshots=screenshots,
             )
-            if key not in expected or key in seen:
-                raise ValueError(
-                    f"Operation identity decision has an unknown or duplicate pair {key}；"
-                    "只复制 candidate_pairs 中的编号，每对报告一次；本批次复用未批准。")
-            seen.add(key)
-            decision = str(item.get("decision") or "").strip()
-            reuse_level = str(item.get("reuse_level") or "").strip()
-            if decision == "same":
-                if reuse_level not in {"identity", "result"}:
+            decisions = reviewed.get("decisions")
+            if not isinstance(decisions, list):
+                raise ValueError("Operation Reviewer.decisions must be an array；未批准任何操作复用，原操作分别保留。")
+            expected = set(candidates)
+            seen: set[tuple[str, str]] = set()
+            approved: Dict[tuple[str, str], str] = {}
+            for item in decisions:
+                if not isinstance(item, Mapping):
                     raise ValueError(
-                        f"Operation pair {key}: same Operation requires identity or result reuse_level，收到 {reuse_level!r}")
-                approved[key] = (
-                    "result"
-                    if reuse_level == "result"
-                    and candidates[key]["proposed_reuse_level"] == "result"
-                    else "identity")
-            elif decision in {"different", "uncertain"}:
-                if reuse_level != "none":
+                        "each Operation identity decision must be an object")
+                key = (
+                    str(item.get("current_operation_ref") or "").strip(),
+                    str(item.get("known_operation_ref") or "").strip(),
+                )
+                if key not in expected or key in seen:
                     raise ValueError(
-                        f"Operation pair {key}: different or uncertain Operation requires reuse_level=none，收到 {reuse_level!r}")
-            else:
-                raise ValueError(f"Operation pair {key}: invalid Operation identity decision {decision!r}；允许 same/different/uncertain。")
-        if seen != expected:
-            raise ValueError(f"Operation identity response omitted candidate pairs {sorted(expected - seen)}；所有候选对都需报告，未批准本批次复用。")
-        ledger.event(
-            "operation_identity_batch_reviewed",
-            candidate_count=len(expected),
-            approved_count=len(approved),
-        )
-        return approved
-    except (OSError, TypeError, ValueError) as exc:
-        ledger.event(
-            "operation_identity_batch_unresolved",
-            candidate_count=len(candidates),
-            reason=str(exc)[:500],
-        )
-        return {}
+                        f"Operation identity decision has an unknown or duplicate pair {key}；"
+                        "只复制 candidate_pairs 中的编号，每对报告一次；本批次复用未批准。")
+                seen.add(key)
+                decision = str(item.get("decision") or "").strip()
+                reuse_level = str(item.get("reuse_level") or "").strip()
+                if decision == "same":
+                    if reuse_level not in {"identity", "result"}:
+                        raise ValueError(
+                            f"Operation pair {key}: same Operation requires identity or result reuse_level，收到 {reuse_level!r}")
+                    approved[key] = (
+                        "result"
+                        if reuse_level == "result"
+                        and candidates[key]["proposed_reuse_level"] == "result"
+                        else "identity")
+                elif decision in {"different", "uncertain"}:
+                    if reuse_level != "none":
+                        raise ValueError(
+                            f"Operation pair {key}: different or uncertain Operation requires reuse_level=none，收到 {reuse_level!r}")
+                else:
+                    raise ValueError(f"Operation pair {key}: invalid Operation identity decision {decision!r}；允许 same/different/uncertain。")
+            if seen != expected:
+                raise ValueError(f"Operation identity response omitted candidate pairs {sorted(expected - seen)}；所有候选对都需报告，未批准本批次复用。")
+            ledger.event(
+                "operation_identity_batch_reviewed",
+                candidate_count=len(expected),
+                approved_count=len(approved),
+            )
+            return approved
+        except OSError as exc:
+            ledger.event(
+                "operation_identity_batch_unresolved",
+                candidate_count=len(candidates),
+                reason=str(exc)[:500],
+            )
+            return {}
+
+        except (TypeError, ValueError) as exc:
+            if not corrections.reject(exc, "operation_reviewer"):
+                raise ReportCorrectionExhausted(str(exc)) from exc
+            correction = f"第{corrections.count + 1}/{corrections.limit}轮：上次操作审核未接受。{exc} 请修正对应候选对的decisions，不能确认时用uncertain。"
+            corrections.events.append({"round": corrections.count + 1, "recipient": "operation_reviewer", "phase": "delivered", "required_change": correction})
+    raise ReportCorrectionExhausted("操作审核已达到本次报告共用上限。")
 
 
 def review_region_identity(
@@ -627,6 +666,7 @@ def review_region_identity(
     suggested_region_ids: Sequence[str] = (),
     review_records: Optional[Mapping[str, Any]] = None,
     rediscovering: bool = False,
+    corrections: Optional[ReportCorrections] = None,
 ) -> ExplorationLedger:
     if not current_region_ids:
         return ledger
@@ -650,7 +690,8 @@ def review_region_identity(
         return ledger
     baseline = ledger
     correction = ""
-    for review_attempt in range(2):
+    corrections = corrections or ReportCorrections()
+    while corrections.count < corrections.limit:
         ledger = baseline.clone()
         try:
             result = agent.correspond_regions(
@@ -665,6 +706,7 @@ def review_region_identity(
                     payload=payload,
                     screenshots=screenshots,
                     state_id=state_id,
+                    corrections=corrections,
                 )
             )
             ledger = apply_region_identity_result(
@@ -676,10 +718,17 @@ def review_region_identity(
                 reviewed_operation_levels=reviewed_operation_levels,
             )
             return ledger
-        except (OSError, TypeError, ValueError) as exc:
+        except OSError as exc:
+            baseline.event("region_identity_unresolved", state_id=state_id,
+                           region_ids=list(current_region_ids),
+                           reason=f"审核证据或服务读取失败，不要求模型修改分区：{exc}")
+            return baseline
+        except SettlementContractError:
+            raise  # A ledger invariant is not a Reviewer-editable decision.
+        except (TypeError, ValueError) as exc:
             ledger = baseline
             issue = str(exc)[:500]
-            if review_attempt == 0:
+            if corrections.reject(exc, "region_reviewer"):
                 baseline.event(
                     "region_identity_response_rejected",
                     state_id=state_id,
@@ -689,6 +738,7 @@ def review_region_identity(
                 correction = (
                     "上次 Region 审核回复未接受，尚未应用该次合并。" + issue
                     + " 请根据原候选编号和截图修正 decisions；不能确认时保留 uncertain，不要编造引用或因果。")
+                corrections.events.append({"round": corrections.count + 1, "recipient": "region_reviewer", "phase": "delivered", "required_change": correction})
                 continue
             baseline.event(
                 "region_identity_unresolved",
@@ -696,8 +746,8 @@ def review_region_identity(
                 region_ids=list(current_region_ids),
                 reason=issue,
             )
-            return ledger
-    return ledger
+            raise ReportCorrectionExhausted(issue) from exc
+    raise ReportCorrectionExhausted("Region审核已达到本次报告共用上限。")
 
 
 def apply_region_identity_result(

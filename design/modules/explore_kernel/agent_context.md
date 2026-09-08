@@ -4,7 +4,7 @@
 
 2026-09-08续测：恢复工作卡的“取得当前绑定后即可继续”现与运行时一致；当前区块报告通过后解除恢复阶段，允许通过刚登记的中间控件发现返回路线，不要求路线事先验证。任务目标仍保留，普通动作检查不放宽。
 
-2026-09-07：next_operation_ref 的说明明确区分任务切换与辅助调查，当前任务由框架维护。任务选择拒绝具体指出字段、原因和继续方式；非 pending 清单拒绝不会因下一轮任务切换立刻丢失。Element Reviewer 非法回复的反馈要求保留原候选重提审核，不要求主 Agent 编造身份。沿用既有纠正入口和调用，不新增字段。
+2026-09-07：next_operation_ref 的说明明确区分任务切换与辅助调查，当前任务由框架维护。任务选择拒绝具体指出字段、原因和继续方式；非 pending 清单拒绝不会因下一轮任务切换立刻丢失。Element Reviewer 非法回复直接交回 Reviewer；候选分区不清时交主 Agent 修改。共用失败预算，不新增模型字段。
 
 ## 2026-09-07 结果重点与经验
 
@@ -55,7 +55,7 @@ API `cached_tokens`，不能从消息形状推断。
 ## 动态输入
 
 实现入口是 `status.build_task_view()` 和 `status.build_agent_context()`，只从传入账本和运行期信息投影字典。
-任务切换时清除旧纠正、更新当前任务等状态操作仍由 `runtime._context()` 完成，再调用上述投影；
+任务切换时清除旧动作纠正、保留未完成的报告纠正、更新当前任务等状态操作仍由 `runtime._context()` 完成，再调用上述投影；
 上下文模块不持有第二份 pending、计数器或 ledger。对应测试为 `tests/test_explore_status.py`。
 
 每轮只给主 Agent：
@@ -78,7 +78,7 @@ API `cached_tokens`，不能从消息形状推断。
   source/target State、outcome、visible result 和是否精确完成焦点；
 - 一个最新合同错误（若有）。
 - pending settlement失败时的一张 `合同纠正卡`：精确 error code、field path、期望/收到值、
-  已接受事实、禁止动作与 `1/2` 计数；
+  已接受事实、禁止动作与 `1/3` 至 `3/3` 的共享计数；
 - 当前两个代表共同探索时，`探索焦点`列出问题、全部成员、两个代表和已完成 owner；
   第二个代表的 pending 卡只在需要最终结论时增加 `representative_same_kind_required=true`。
 
@@ -242,14 +242,13 @@ ElementOperation/RegionOperation。普通长页逐帧登记、清点结束后批
 Page/State 时读取持久 binding，不重复审核。Operation Reviewer把 element/target/result视为待核对 hint，
 结合每张完整截图独立判断same/different/uncertain，只有same才允许共享身份或结果。
 
-输入含 `合同纠正卡` 时，只修正 required_change 指定的 previous_action 或 page_report，action=null。
-修 previous_action 时不重报清单，runtime 沿用原清单；修 page_report 时保留原回执。已检查的位置提案
-在纠正期间保持不变。第二次仍不合法时保守释放 pending并形成 failed gap；reason改写不重置计数。
+输入含 `合同纠正卡` 时，修正点名字段，并同步修正相关 screen/page_report/previous_action.region_effects；action=null。真实动作和 attempt_ref 不可改写，不冻结尚未接受的位置或清单判断。
+主 Agent、Element/Region/Operation Reviewer 共用三轮失败预算（首次失败加两次纠正）。错误直接交给能修改它的角色；措辞、排序、任务切换和刷新截图不清零。报告通过检查才结束纠正。耗尽后保留候选、截图和 gap，不再审核同页冲突；位置可信时可沿已有绑定探索其他内容，否则 partial 停止。详见 [报告纠正流程](report_correction_flow.md)。
 
 ## 状态栏
 
 状态栏只列当前位置、系统前景、当前探索焦点、pending Attempt、当前焦点尝试数、最新纠正和
-拒绝预算。模型切换 Focus 后不继承上一内部 Task 的纠正。上一动作无效果时，状态栏要求改变
+拒绝预算。模型切换 Focus 后仍保留未解决的报告纠正；普通旧任务动作反馈清理。上一动作无效果时，状态栏要求改变
 可靠点位或做空 owner 的恢复；确定性上限由框架产生 failed gap，不要求模型提交任务终态。
 恢复阶段重复清单没有新增绑定或状态时，状态栏的“必须修正”直接带本轮 Region ref，并说明仍无目标绑定或
 已验证路线。复用原连续动作拒绝预算；只改描述不清零，真实清单进展或首次解除恢复许可才清零。

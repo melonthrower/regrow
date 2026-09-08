@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 
@@ -20,6 +20,31 @@ ACTION_PURPOSES = frozenset({"survey", "execute", "route", "recover"})
 ACTION_OUTCOMES = frozenset({"success", "no_effect", "failed", "uncertain"})
 TASK_RESULTS = frozenset({"completed", "retry", "deferred", "failed", "unchanged"})
 CURRENT_TASK_RESULTS = frozenset({"deferred", "failed"})
+
+
+class ReportCorrectionExhausted(ValueError):
+    """The current report and its reviewers have used their correction budget."""
+
+
+@dataclass
+class ReportCorrections:
+    count: int = 0
+    required_report: bool = False
+    events: List[Dict[str, Any]] = field(default_factory=list)
+    limit: int = field(default=3, init=False)
+
+    def reject(self, error: Exception, recipient: str) -> bool:
+        if self.count < self.limit:
+            self.count += 1
+            self.events.append({"round": self.count, "limit": self.limit,
+                                "recipient": recipient, "required_change": str(error),
+                                "resolved": False, "phase": "rejected"})
+        return self.count < self.limit
+
+    def reset(self) -> None:
+        self.count = 0
+        self.required_report = False
+        self.events.clear()
 
 
 def _text(value: Any, *, required: bool = False, limit: int = 600, name: str = "text") -> str:

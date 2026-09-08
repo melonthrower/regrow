@@ -692,7 +692,7 @@ def test_settlement_error_identifies_invalid_owner_field():
 
     error = caught.value
     assert error.code == "UNKNOWN_OWNER"
-    assert error.field_path == "owner_ref"
+    assert error.field_path == "previous_action.element_actions[0].element_ref"
     assert error.expected == "known Element or Region in the current source Variant"
     assert error.received == "el999"
 
@@ -711,7 +711,7 @@ def test_settlement_error_identifies_primitive_mismatch():
 
     error = caught.value
     assert error.code == "COMPLETED_PRIMITIVE_MISMATCH"
-    assert error.field_path == "previous_action.element_actions[].action"
+    assert error.field_path == "previous_action.element_actions[0].action"
     assert error.expected == "click"
     assert error.received == "input_text"
 
@@ -751,7 +751,6 @@ def _runtime_for_pending_report_budget(monkeypatch):
     runtime.pending_attempt_id = "a1"
     runtime.pending_before = b"before"
     runtime.pending_action_error = ""
-    runtime.pending_report_rejection_counts = {}
     runtime.pending_report_correction = {}
     runtime.state_identity_rechecks = set()
     runtime.restart_recovery_task_id = ""
@@ -813,22 +812,21 @@ def test_first_pending_report_error_returns_precise_correction_card(monkeypatch)
         "accepted_facts": [
             "attempt_ref=a1",
             "GUI action already executed",
-            "before/after screenshots are fixed",
+            "the real action and before screenshot are retained; after is the current observation",
         ],
-        "required_change": "只修正 owner_ref 后重新提交 previous_action",
+        "required_change": "修正 owner_ref；若分区或状态相关，同步修正 screen/page_report/previous_action.region_effects",
         "forbidden": [
             "action must be null",
-            "page_report must be null",
             "do not repeat the GUI action",
         ],
         "correction_count": 1,
-        "correction_limit": 2,
+        "correction_limit": 3,
     }
     context = runtime._context(runtime.ledger.tasks["t1"], "target")
     assert context["合同纠正卡"] == runtime.pending_report_correction
 
 
-def test_second_pending_report_error_releases_attempt_without_new_action(
+def test_third_pending_report_error_releases_attempt_without_new_action(
     monkeypatch,
 ):
     runtime = _runtime_for_pending_report_budget(monkeypatch)
@@ -849,6 +847,9 @@ def test_second_pending_report_error_releases_attempt_without_new_action(
         received="el999",
         message="unknown owner el999 in current source Variant",
     )
+    runtime._handle_pending_report_rejection(
+        turn=turn, task=runtime.ledger.tasks["t1"], error=error,
+        screenshot=b"after", frame_ref="screenshots/after.png")
     runtime._handle_pending_report_rejection(
         turn=turn, task=runtime.ledger.tasks["t1"], error=error,
         screenshot=b"after", frame_ref="screenshots/after.png")
@@ -927,6 +928,10 @@ def test_agent_schema_exhaustion_releases_pending_without_runtime_retry(
 ):
     runtime = _runtime_for_pending_report_budget(monkeypatch)
 
+    for _ in range(2):
+        runtime._handle_agent_decide_failure(
+            task=runtime.ledger.tasks["t1"], error=ValueError("previous_action.element_actions is invalid"),
+            screenshot=b"after", frame_ref="screenshots/after.png")
     handled = runtime._handle_agent_decide_failure(
         task=runtime.ledger.tasks["t1"],
         error=ValueError("previous_action.element_actions is invalid"),

@@ -1,5 +1,9 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+2026-09-09：主Prompt明确移动scroll起点与像素幅度，需避开独立覆盖控件；左右方向与执行器保持一致。
+参数observed不要求穷尽边界/步长。none/observed只是同一已确认操作的参数观察标签，允许有证据地修正，
+但标签变更不计作新的探索进展。输出Schema不变。
+
 2026-09-09 Region Reviewer补充：组件边界是对比较候选的判断，显露因果是对其独立source_transition的判断；
 候选不同不禁止真实来源动作显露当前组件，不要求为满足字段组合改写视觉判断。输出Schema未变。
 

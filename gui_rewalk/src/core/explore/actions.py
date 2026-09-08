@@ -55,9 +55,12 @@ def to_primitive(
                 {"action_type": "PRESS", "parameters": {"key": "esc"}})
     if action.kind == "scroll" and point is not None:
         if mobile:
+            with Image.open(BytesIO(screenshot)) as image:
+                axis = image.height if action.direction in {"up", "down"} else image.width
             return {
                 "action_type": "scroll", "direction": action.direction,
                 "x": point[0], "y": point[1],
+                "frac": min(1.0, float(action.amount) / max(1, axis)),
             }
         wheel = max(1, round(action.amount / 125))
         dx, dy = {

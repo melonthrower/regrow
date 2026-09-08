@@ -13,6 +13,11 @@
 
 ## 合同
 
+2026-09-09：同一已确认owner的none/observed参数分类可由新报告修正，保存parameter_observation_revised
+事件中的旧标签/摘要与新截图；不因这两个已知标签的差异阻塞遍历，也不重写Operation执行结果。
+unknown到已知仍是信息进展；none/observed来回改标在runtime进展比较中归一为known，不刷新空转预算。
+未穷尽范围、步长或所有值不等于unknown；形式或代表值可见时记录observed，未观察细节在摘要说明。
+
 2026-09-09：`_validate_report_region_refs()` 在 Element付费审核和清单写账前检查当前 State归属；
 跨State引用会得到精确 `page_report.regions[i].region_ref` 错误、该State可用ref/名称及空Element候选用法。
 不让结构上已非法的整份清单先做部分语义审核。新State的旧Region提示仍由既有准备步骤先转换为候选，规则未改。

@@ -326,9 +326,8 @@ class AndroidController:
           content moves up = a downward finger swipe).
         * Semantic ``direction`` ("up"/"down"/"left"/"right") + ``amount``
           (number of swipe pages, default 1), used by ``scroll_discovery``.
-          A swipe in the named direction moves the *content* that way, i.e.
           ``direction="down"`` reveals content further down the page (finger
-          swipes upward).
+          swipes upward). Explicit x/y is the touch start, not the swipe center.
         """
         from android_world.env import adb_utils
 
@@ -356,7 +355,7 @@ class AndroidController:
         # the gesture span to that fraction of the screen (default = 2/3, the big
         # fling), and ``slow`` lengthens the gesture so it scrolls with little
         # momentum (content advances ≈ the gesture distance, lots of overlap).
-        # Defaults reproduce the prior behaviour exactly.
+        # Unanchored requests retain the previous centered gesture.
         try:
             frac = params.get("frac", None)
             frac = float(frac) if frac is not None else None
@@ -368,16 +367,20 @@ class AndroidController:
         if not dy and not dx and direction:
             # Translate semantic direction → finger swipe endpoints.
             # To reveal lower content ("down"), the finger swipes UP.
-            span = int(h * span_frac)
+            span = round(h * span_frac)
+            anchored = "x" in params and "y" in params
+            origin = (max(1, min(w - 1, cx)), max(1, min(h - 1, cy)))
             if direction in ("down", "up"):
                 sign = -1 if direction == "down" else 1
-                start = (cx, _cy(cy - sign * span // 2))
-                end = (cx, _cy(cy + sign * span // 2))
+                start = origin if anchored else (cx, _cy(cy - sign * span // 2))
+                end = ((start[0], max(1, min(h - 1, start[1] + sign * span)))
+                       if anchored else (cx, _cy(cy + sign * span // 2)))
             elif direction in ("left", "right"):
-                spanx = int(w * span_frac)
+                spanx = round(w * span_frac)
                 sign = -1 if direction == "right" else 1
-                start = (_cx(cx - sign * spanx // 2), cy)
-                end = (_cx(cx + sign * spanx // 2), cy)
+                start = origin if anchored else (_cx(cx - sign * spanx // 2), cy)
+                end = ((max(1, min(w - 1, start[0] + sign * spanx)), start[1])
+                       if anchored else (_cx(cx + sign * spanx // 2), cy))
             else:
                 return
             for _ in range(max(1, amount)):

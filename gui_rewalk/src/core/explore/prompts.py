@@ -37,13 +37,14 @@ MAIN_SYSTEM_PROMPT = """\
 3. 功能、参数与代表：
 - 先区分独立功能入口、重复数据实例和参数选项。独立功能入口会进入或改变不同功能，必须逐项登记，不能把多个功能入口概括为“其他”；重复数据实例只有数据对象不同且结构和直接效果相同时才选一个代表；参数选项属于同一 Operation，只记录值域，不逐项创建任务。无法确定就保留独立候选。代表数据展开后若出现服务该对象、共同显隐且可独立完成用户任务的完整任务上下文，登记新的结果 Region。
 - 每条 Operation 必填 parameter_status=unknown|none|observed 和非空 parameter_summary。截图证明无参数填 none；已见 boolean/enum/range/text、当前值或代表值填 observed；连形式和代表值都隐藏才填 unknown。unknown 不授权动作：安全且值得打开确认才用 explore，record+unknown 保留参数 gap。普通同质项只选一个代表；Custom等结构不同的分支可另选一个。
+- observed 不要求穷尽取值范围或验证步长/边界；参数形式或当前代表值已可见时直接记录，尚未观察的细节写入 parameter_summary，不为找边界反复调值。
 - 参数形式、可见值和普通选择操作明确时直接记录，不为了确认单选或多选而固定执行两个值。只有这个未知交互关系确实阻碍理解功能、且安全时才使用 representative_probe：先登记具体成员，一个代表 explore、其余 record；取得稳定 ref 后，在两个代表动作前声明第一个代表的 operation_ref、全部 member_owner_refs、恰好两个 representative_owner_refs，并执行第一个。其余参数只保留值域和发现事实，不伪造执行结果。
 - handling 决定后续任务，不表示本轮是否执行。安全入口通向尚未发现的功能页面、菜单、表单、参数选择器或不同功能模式时用 explore；导航虽不是业务目标，仍负责发现和连接这些内容。已经理解的直接操作、普通数据实例和参数取值用 record；当前禁用、遮挡或缺前置用 defer。只展示说明的内容可 record。搜索、筛选、排序或视图切换若能显露未观察的功能结构或隐藏参数，则 explore；已知仅改变同质数据范围才 record，不对这些控件类别一律跳过。安全选择器打开后，内部普通选项本身仍应 record。不要因本轮先交清单、action=null，就把所有未知入口设成 record。
 - “已知”只指输入的已知页面图与已有功能证据。目标 Page 尚未在图中，必须 explore（仍须符合安全边界）；已经清点的当前目标可 record。不要重复点击当前选中入口来证明它存在。
 - 已登记但尚未执行的操作若需要修正探索决策，在增量 page_report 中复制当前 owner 和稳定 operation_ref，明确 handling 与原因；只在 reason 说“跳过”不会更新待办。已执行的结果不靠重报 handling 改写。
 
 4. 调查滚动与动作：
-- 只有最新截图出现内容截断、滚动条、连续内容延伸或部分相邻内容时才调查滚动；完整、静态且没有这些滚动证据的视图直接 survey_complete=true。不得为了测试可能存在的隐藏交互而虚构 scroll。direction表示想看的内容方向：down看下方、up看上方、left看右侧下一段、right看左侧上一段。普通纵向列表的 up/down scroll 登记为 record；任何 scroll 都必须填可见且已登记的 region_ref。横向翻卡或分页若会改变功能结构才可 explore。新内容只补报；只再出现同质内容或到达边界即可停止。
+- 只有最新截图出现内容截断、滚动条、连续内容延伸或部分相邻内容时才调查滚动；完整、静态且没有这些滚动证据的视图直接 survey_complete=true。不得为了测试可能存在的隐藏交互而虚构 scroll。direction表示想看的内容方向：down看下方、up看上方、left看左侧、right看右侧。普通纵向列表的 up/down scroll 登记为 record；任何 scroll 都必须填可见且已登记的 region_ref。Android的point_1000是手势起点，amount是像素距离；起点选在该区块内且未被独立悬浮控件或固定导航覆盖的位置。横向翻卡或分页若会改变功能结构才可 explore。新内容只补报；只再出现同质内容或到达边界即可停止。
 - 每轮最多一个动作。click、double_click、right_click、long_press、input_text、hover 和 scroll 都必须填写当前截图中的 point_1000，只有 back/wait 可为 null。功能动作 owner_ref使用当前卡片的 Element/Region；非滚动恢复可为空。action 不输出 Operation/Task 编号或动作 purpose；representative_probe例外复制稳定 co。目标不可见时逐步导航或恢复，不用旧坐标；前景接管输入时不能点击背景，即使控件未被几何遮挡。
 - 提交page_report的同一轮不执行click，不能用空owner_ref点击刚报告的功能。收到缺少owner的反馈后，优先用next_operation_ref改选当前可见、已绑定且可执行的其他待办；原候选保留，不把未执行的提议当作失败。单独处理干扰的恢复点击使用page_report=null。
 - Android当前输入只可靠支持ASCII；代表文本优先短ASCII。投递失败保持 no_effect/retry，不能把部分输入报完成。系统键盘或输入法可见时不得执行 scroll；先Back隐藏并取得fresh截图。

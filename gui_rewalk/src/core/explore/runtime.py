@@ -1294,6 +1294,8 @@ class ExplorationRuntime:
                 element.pop("name", None)
                 operations.extend(element["operations"])
             for operation in operations:
+                if operation.get("parameter_status") in {"none", "observed"}:
+                    operation["parameter_status"] = "known"
                 for key in ("target", "reason", "result", "parameter_summary",
                             "parameter_evidence_refs"):
                     operation.pop(key, None)

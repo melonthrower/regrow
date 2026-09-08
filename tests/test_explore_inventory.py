@@ -197,9 +197,14 @@ def test_incremental_parameter_confirmation_uses_current_inventory_frame():
         "screenshots/current-inventory.png"]
 
 
-def test_inventory_returns_exact_parameter_conflict_for_agent_correction():
-    ledger = _parameter_ledger("none", handling="record")
+@pytest.mark.parametrize("old_status,new_status", [("none", "observed"), ("observed", "none")])
+def test_parameter_classification_can_be_corrected_without_rewriting_execution(old_status, new_status):
+    ledger = _parameter_ledger(old_status, handling="record")
     operation = next(iter(ledger.operations.values()))
+    operation.status = "verified"
+    operation.attempt_count = 1
+    operation.result = "Previously verified effect."
+    old_summary = operation.parameter_summary
     element = ledger.elements[operation.element_id]
     region = ledger.regions[operation.region_id]
     operation_report = OperationReport(
@@ -207,7 +212,7 @@ def test_inventory_returns_exact_parameter_conflict_for_agent_correction():
         target=operation.target,
         handling="record",
         reason="当前截图把可见值补充为参数。",
-        parameter_status="observed",
+        parameter_status=new_status,
         parameter_summary="当前值为 Control volume。",
         operation_ref=operation.canonical_operation_id,
     )
@@ -230,14 +235,22 @@ def test_inventory_returns_exact_parameter_conflict_for_agent_correction():
         coverage_note="补充当前可见参数。",
     )
 
-    result = apply_page_report(ledger, state_id="s1", report=report)
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger = ledger
+    before_facts = runtime._inventory_facts()
+    result = apply_page_report(ledger, state_id="s1", report=report,
+                              screenshot_ref="current.png")
 
-    assert result.ok is False
-    assert operation.operation_id in result.issue
-    assert region.region_id in result.issue
-    assert element.element_id in result.issue
-    assert "saved none" in result.issue
-    assert "reported observed" in result.issue
+    assert result.ok
+    updated = result.ledger.operations[operation.operation_id]
+    assert updated.parameter_status == new_status
+    assert (updated.status, updated.attempt_count, updated.result) == (
+        "verified", 1, "Previously verified effect.")
+    assert operation.parameter_status == old_status
+    event = next(e for e in result.ledger.events if e["kind"] == "parameter_observation_revised")
+    assert event["payload"]["previous_summary"] == old_summary
+    runtime.ledger = result.ledger
+    assert runtime._inventory_facts() == before_facts
 
 
 def test_unknown_operation_rejects_settlement_without_parameter_info():

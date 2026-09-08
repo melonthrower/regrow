@@ -2,6 +2,10 @@
 
 Android 与桌面共享视觉遍历、视觉 StateGraph、Router、capability 和未来 collection 契约。
 
+2026-09-09：显式x/y的语义scroll以该点为真实触摸起点，不再向外偏移半个手势长度；端点限制在屏幕内。
+未给锚点的旧请求保留居中手势，桌面wheel分支不变。模块化动作的amount按截图轴长转为既有frac，
+表达一次手势的像素距离，不直接作为底层amount（手势次数）传递。模型仍须避开覆盖目标区块的独立悬浮控件。
+
 ## 2026-07-18 foreground 判定
 
 `AndroidController.foreground_package()` 提供当前 activity 对应的 package；

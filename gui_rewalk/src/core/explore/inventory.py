@@ -325,19 +325,18 @@ def _accept_operation(
         if (operation.parameter_status not in {
                 "unknown", report.parameter_status}
                 and report.parameter_status != "unknown"):
-            raise ValueError(
-                f"Region {occurrence.region_id} / Element "
-                f"{element_id or '<region>'} / Operation "
-                f"{operation.operation_id} parameter conflict: saved "
-                f"{operation.parameter_status} "
-                f"({operation.parameter_summary or 'no summary'}; evidence="
-                f"{operation.parameter_evidence_refs or []}), reported "
-                f"{report.parameter_status} "
-                f"({report.parameter_summary or 'no summary'}). "
-                "Recheck whether the visible value belongs to the action's "
-                "input parameter; do not replace saved evidence by wording."
+            ledger.event(
+                "parameter_observation_revised",
+                operation_id=operation.operation_id, state_id=state_id,
+                previous_status=operation.parameter_status,
+                previous_summary=operation.parameter_summary,
+                parameter_status=report.parameter_status,
+                parameter_summary=report.parameter_summary,
+                screenshot_ref=screenshot_ref,
             )
-        if operation.parameter_status == "unknown":
+            operation.parameter_status = report.parameter_status
+            operation.parameter_summary = report.parameter_summary
+        elif operation.parameter_status == "unknown":
             operation.parameter_status = report.parameter_status
             operation.parameter_summary = report.parameter_summary
         if (parameter_evidence_ref

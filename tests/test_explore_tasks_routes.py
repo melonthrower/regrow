@@ -673,6 +673,43 @@ def test_active_task_uses_current_canonical_binding_without_route():
     assert held.status == "done"
 
 
+@pytest.mark.parametrize("pending_action", [False, True])
+def test_unreachable_focus_yields_to_visible_new_function_after_settlement(pending_action):
+    ledger, held = _ledger_with_current_canonical_binding()
+    ledger.canonical_operations["co1"].operation_ids.remove("o2")
+    ledger.canonical_operations["co2"] = CanonicalOperation("co2", "r1", "click", "Other function", ["o2"])
+    ledger.operations["o2"].canonical_operation_id = "co2"
+    if pending_action:
+        ledger.attempts["a-pending"] = ActionAttempt("a-pending", held.task_id, "s1", "route",
+            {"kind": "back"}, "before.png")
+
+    selected = TaskScheduler().choose(ledger)
+
+    if pending_action:
+        assert selected is held
+    else:
+        assert selected.task_id == "t-current"
+        assert held.status == "pending"
+        assert ledger.operations[held.operation_id].status == "pending"
+        assert any(e["kind"] == "unreachable_focus_parked" for e in ledger.events)
+    assert ledger.operations["o2"].canonical_operation_id == "co2"
+    assert ledger.operations["o1"].status != "verified"
+    assert not ledger.transitions
+
+
+def test_active_focus_with_verified_route_is_not_parked_for_other_work():
+    ledger = _contextual_region_route_ledger()
+    ledger.current_state_id = "s-alarm"
+    ledger.current_page_id = "p-alarm"
+    ledger.operations["o-duration"].status = "pending"
+    ledger.operations["o-alarm"].status = "pending"
+    held = Task("t-target", "explore_operation", "active", "s-alarm-editor", "o-duration")
+    ledger.tasks[held.task_id] = held
+    ledger.tasks["t-local"] = Task("t-local", "explore_operation", "pending", "s-alarm", "o-alarm")
+    ledger.current_task_id = held.task_id
+    assert TaskScheduler().choose(ledger) is held
+
+
 def test_active_task_routes_when_current_canonical_binding_is_deferred():
     ledger, held = _ledger_with_current_canonical_binding(executable=False)
     task = TaskScheduler().choose(ledger)
@@ -693,7 +730,7 @@ def test_active_task_routes_when_current_canonical_binding_is_deferred():
 
 
 @pytest.mark.parametrize("boundary", ["cross_region", "unconfirmed_canonical"])
-def test_active_task_does_not_switch_without_same_region_confirmed_canonical(
+def test_scheduler_does_not_confuse_other_work_with_the_focus_identity(
     boundary,
 ):
     ledger, held = _ledger_with_current_canonical_binding()
@@ -716,5 +753,12 @@ def test_active_task_does_not_switch_without_same_region_confirmed_canonical(
             "co2", "r1", "click", "开始按钮", ["o2"])
         ledger.operations["o2"].canonical_operation_id = "co2"
 
-    assert TaskScheduler().choose(ledger) is held
-    assert ledger.current_task_id == held.task_id
+    chosen = TaskScheduler().choose(ledger)
+    if boundary == "cross_region":
+        assert chosen is held
+    else:
+        assert chosen.task_id == "t-current"
+        assert held.status == "pending"
+        assert ledger.operations["o1"].canonical_operation_id == "co1"
+        assert ledger.operations["o2"].canonical_operation_id == "co2"
+    assert ledger.current_task_id == chosen.task_id

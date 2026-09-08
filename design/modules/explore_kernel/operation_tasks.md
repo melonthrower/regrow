@@ -1,5 +1,9 @@
 # 内部 Operation Task 与探索焦点
 
+2026-09-09：完成当前State清点且没有未结算Attempt时，若active操作无当前binding、无ready的Region路线，
+而另一个pending操作有合法当前binding，则先探索该可见功能。旧Task和active Operation回pending，已有结果不改，
+写unreachable_focus_parked事件。新目标独立选择，不认作旧目标身份复用或完成；没有替代项、仍有绑定或路线时保持原焦点。
+
 2026-09-09：独立动作结算后的坏清单可使未完成 survey 暂为 deferred，其他已有任务继续。
 deferred_inventory_reports 从既有事件账本派生待补状态，TaskScheduler.gaps 保留 inventory 缺口；
 只有后续完整清点与身份审核成功的 inventory_report_resolved 才消除，不新增任务种类或第二张账本。

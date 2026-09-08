@@ -122,6 +122,15 @@ ElementOperation 不复制到 `region_operations`；Region 的整体能力由框
 - `record`：语义已经清楚，仍应进入命令目录，但无需专门执行；
 - `defer`：操作有价值，但当前确实不可执行。
 
+2026-09-09：handling 是后续探索决策，不是当前这轮是否执行。安全的未知功能页、菜单、表单和参数入口
+应建立 explore 待办；搜索、筛选、排序或模式切换按是否有未观察的功能结构判断，不按控件类别一律跳过。
+清单中的图标或名称不足以证明业务对象时保留未知；外层独立导航也是首帧清点范围。
+
+已有操作尚无 Attempt 时，有效增量报告可通过明确的当前 owner 和稳定 operation_ref 修正 handling，
+记录 `operation_handling_revised` 并同步原 Task；record 结束待办但不表示验证成功，改回 explore 可重开尚未执行的 Task。
+defer 保留缺口。无显式 co 的普通清单不会覆盖旧决策；原 unknown 参数确认更新规则保留。
+有 Attempt 或 verified/failed/cancelled 的操作不允许靠重报 handling 改写；未新增模型字段或文本意图分类器。
+
 会解锁或改变后续操作集合的代表前置操作属于 `explore`；仅翻页、筛选、切换显示方式或选择同质值且不会改变
 操作集合时通常属于 `record`。已显示为可输入字段时使用 `input_text`，只有点击后才出现输入表面时才登记 `click`。
 值选择器可用一个入口操作 `explore` 来发现选项；普通选项本身只记录，不能只因关闭选择器或改变显示值而逐项探索。

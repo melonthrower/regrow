@@ -99,6 +99,46 @@ def test_unknown_record_operation_remains_non_executable_parameter_gap():
     ]
 
 
+@pytest.mark.parametrize("handling,status", [("record", "recorded"), ("defer", "deferred")])
+def test_explicit_unexecuted_binding_can_revise_exploration_decision(handling, status):
+    ledger = _seed_ledger()
+    TaskScheduler().choose(ledger)
+    raw = _report()
+    operation = raw["regions"][0]["operations"][0]
+    operation.update(operation_ref="co1", handling=handling,
+                     reason="Fresh observation changes whether this action should be explored.")
+    report = parse_turn(_turn(screen=_known_screen(), page_report=raw),
+                        has_pending_action=False).page_report
+    applied = apply_page_report(ledger, state_id="s1", report=report)
+    assert applied.ok
+    assert applied.ledger.operations["o1"].status == status
+    task = applied.ledger.operation_task("o1")
+    assert task.status == ("done" if handling == "record" else "deferred")
+    assert applied.ledger.operations["o1"].attempt_count == 0
+    assert applied.ledger.attempts == ledger.attempts
+    if handling == "record":
+        operation["handling"] = "explore"
+        reopened = apply_page_report(applied.ledger, state_id="s1", report=parse_turn(
+            _turn(screen=_known_screen(), page_report=raw), has_pending_action=False).page_report)
+        assert reopened.ok
+        assert reopened.ledger.operations["o1"].status == "pending"
+        assert reopened.ledger.operation_task("o1").status == "pending"
+
+
+def test_handling_revision_cannot_rewrite_an_executed_operation():
+    ledger = _seed_ledger()
+    ledger.operations["o1"].attempt_count = 1
+    ledger.operations["o1"].status = "verified"
+    raw = _report()
+    raw["regions"][0]["operations"][0].update(operation_ref="co1", handling="defer")
+    report = parse_turn(_turn(screen=_known_screen(), page_report=raw),
+                        has_pending_action=False).page_report
+    applied = apply_page_report(ledger, state_id="s1", report=report)
+    assert applied.ok
+    assert applied.ledger.operations["o1"].status == "verified"
+    assert applied.ledger.operations["o1"].attempt_count == 1
+
+
 def test_unknown_explore_operation_is_pending_for_one_parameter_probe():
     ledger = _parameter_ledger("unknown", handling="explore")
     operation = next(iter(ledger.operations.values()))

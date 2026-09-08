@@ -2,6 +2,7 @@
 from copy import deepcopy
 
 from gui_rewalk.src.core.explore.status import build_agent_context, current_page_record
+from gui_rewalk.src.core.explore.models import PageState
 from .explore_fixtures import _ledger_with_current_canonical_binding, _seed_ledger
 
 
@@ -45,3 +46,17 @@ def test_compact_context_keeps_operations_and_unique_text():
     assert region["elements"] == full["regions"][0]["elements"]
     assert region["region_operations"] == full["regions"][0]["region_operations"]
     assert current_page_record(ledger) == full
+
+
+def test_state_candidates_keep_content_identity_without_old_click_targets():
+    ledger = _seed_ledger()
+    ledger.states["s1"].summary = "Shared navigation with a document editor."
+    ledger.states["s2"] = PageState(
+        "s2", "p1", "Other content", "Shared navigation with file search.", "search.png")
+    before = ledger.clone()
+    states = {s["state_ref"]: s for s in _context(ledger)["已知页面图"]["states"]}
+    assert states["s1"]["state_summary"] == ledger.states["s1"].summary
+    assert states["s2"]["state_summary"] == ledger.states["s2"].summary
+    assert "elements" not in states["s2"]
+    assert "operations" not in states["s2"]
+    assert ledger.states == before.states

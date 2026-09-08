@@ -371,6 +371,7 @@ def known_graph(ledger: ExplorationLedger) -> Dict[str, Any]:
             "page_name": page.name,
             "state_ref": state.state_id,
             "state_name": state.name,
+            "state_summary": state.summary,
             "distance": distances.get(state.state_id),
         })
     connections = [{

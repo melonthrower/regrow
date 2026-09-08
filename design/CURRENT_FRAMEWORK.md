@@ -2,6 +2,20 @@
 
 最后更新：2026-09-09
 
+## 2026-09-09 恢复功能遍历目标
+
+通用主 Prompt 以不同功能页面、Region 和必要关系为目标；删除按搜索/筛选/视图类别一律 record
+及普通参数固定做两个代表的要求。未知功能结构或隐藏参数才值得探索，已明确操作和普通值只记录，
+安全边界仍优先，外部账户/成员关系、对外发送/共享不作探针。首次清点包括外层功能导航。
+已有 State 候选附带持久内容摘要，主 Agent 必须按当前内容核对身份；相同导航不等于同一 State。
+这是视觉判断的输入与指引，不是代码自动证明身份正确。
+
+有效增量清单显式引用当前 owner/co 时，可修正尚未执行操作的 explore/record/defer 决策；
+同步既有 Task 并记录事件。缺少显式 co 的普通重报不覆盖原决策，原 unknown 参数确认更新仍保留；
+有 Attempt 或 verified/failed/cancelled 的结果不能被改写。
+无新增输出 Schema、模型角色或应用特例。121 项聚焦检查及132项运行时相邻检查通过（有重叠，不相加）；
+原 a17 保存帧主回复已正确改为新 State。双端实机正在验证，公开 Calendar 语义反例尚未解决。
+
 ## 2026-09-09 已知页面的动作与清单分离
 
 已知 State、已有 Region/owner、合法回执及真实前后图能独立确认动作成功时，无关 page_report
@@ -178,10 +192,10 @@ Codex CLI 结构化多模态调用器，可用 `--explore-model gpt-5.6-luna` �
 `parameter_unknown` completion gap。ElementOperation 属于具体 Element，RegionOperation 属于 Region 整体并保存滚动方向；
 普通纵向列表的 up/down RegionOperation 初始记为 `recorded`；真实调查滚动绑定 Region，由 Luna报告完成后验证该 Operation，不在清点后重复调度；会改变功能结构的横向翻卡/分页仍可建立独立探索任务。
 模型若把普通纵向 Region scroll 的 `handling` 误写为动作目的 `survey`，合同层窄归一为 `record`；横向 RegionOperation 与其他非法 handling 仍拒绝。
-主 Agent 的 `handling=explore` 只用于发现、启用或验证能够完成用户任务的应用功能表面及必要前置；新的视觉结构本身不再
-自动成为任务。菜单容器可打开一次清点入口，但帮助、快捷键文档、About/版本、许可证、Credits/致谢及其内部搜索、筛选、
-展开一律 `record`。设置、偏好、账户、权限、同步等会改变应用行为的配置表面仍属任务功能；同质数据筛选只有在解锁提交、
-开始、继续等新任务控件时才 `explore`。该边界复用现有 `explore/record/defer`，不增加页面或任务类型。
+主 Agent 的 `handling=explore` 用于安全发现尚未观察的功能结构、菜单、参数或不同功能模式，
+包括必要导航。已经理解的直接操作、纯说明内容、普通数据和参数值用 `record`；
+搜索、筛选、排序和视图切换按是否显露未知功能结构判断，不按控件类别一律跳过。
+该边界复用现有 `explore/record/defer`，不增加页面或任务类型；本轮 action=null 不代表后续无需探索。
 survey scroll 必须有最新截图中的截断、滚动条、连续内容延伸或部分相邻内容证据；完整静态视图直接完成首帧清点，不用动作试探未知隐藏交互。
 清点报告标记 `survey_complete=true` 时同轮 `action=null`；首份不完整清单可先 action=null 取得 ref，后续调查滚动必须绑定当前 Region owner，
 非滚动恢复才使用空 owner。独立功能入口逐项登记，重复数据实例才选代表，参数选项只记录值域和代表值。

@@ -177,7 +177,9 @@ def _ensure_operation_task(
         )
     else:
         task.state_id = task.state_id or state_id
-        if task.status not in {"active", "done", "failed", "cancelled"}:
+        if (task.status not in {"active", "done", "failed", "cancelled"}
+                or operation.status == "deferred"
+                or (task.status == "done" and operation.attempt_count == 0)):
             task.status = operation.status
             task.reason = operation.reason
 
@@ -322,9 +324,16 @@ def _accept_operation(
         if (parameter_evidence_ref
                 and parameter_evidence_ref not in operation.parameter_evidence_refs):
             operation.parameter_evidence_refs.append(parameter_evidence_ref)
-        if (previous_parameter_status == "unknown"
-                and operation.status in {"pending", "deferred", "recorded"}
-                and operation.attempt_count == 0):
+        if ((previous_parameter_status == "unknown" or report.operation_ref)
+                and operation.status in {"pending", "active", "deferred", "recorded"}
+                and operation.attempt_count == 0
+                and operation.status != desired
+                and not (operation.status == "active" and desired == "pending")):
+            ledger.event(
+                "operation_handling_revised", operation_id=operation.operation_id,
+                state_id=state_id, previous_status=operation.status,
+                status=desired, reason=report.reason,
+            )
             operation.status = desired
     if occurrence.occurrence_id not in operation.source_occurrence_ids:
         operation.source_occurrence_ids.append(occurrence.occurrence_id)

@@ -63,6 +63,11 @@ screen identity 和 target 文本都不能替代 owner/action binding。
 
 ## 两个代表共同完成一次探索
 
+2026-09-09：普通参数已有形式/可见值时只记录，不固定验证两个值。只有未确认的交互关系确实阻碍功能理解且安全，
+才使用下面的既有代表机制。删去主 Prompt 的强制步骤，不删除已有数据合同或执行证据。
+尚未执行操作的明确 handling 修正通过 inventory 同步 Task；record 可关闭未执行任务，explore 可重开，
+defer 保留缺口，已执行结果不变。只在 reason 中说跳过不会改变待办，主 Agent需提交带当前 owner/co 的增量清单。
+
 提案入口为 `tasks.apply_representative_probe()`，成员校验与登记由 `tasks.register_representative_probe()` 完成。
 两者接收当前 ledger、Task 和既有报告，不持有 runtime，也不判断控件的 GUI 含义；
 runtime 仍在原动作轮调用入口。此职责搬迁不改变代表项优先级、预算或结算条件。

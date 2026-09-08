@@ -18,6 +18,12 @@ Gmail 场景是简化示例，不假定产品固定布局，也不是应用专�
 减少导航按钮的重复验证，不等于减少页面探索；参数确认也不能扩展成阻止继续发现其他页面的穷举任务。
 共享身份、增量报告、缓存与纠正机制均应服务于这条主线，不取代它成为框架的主要工作。
 
+2026-09-09 实现：`prompts.py` 按未知功能结构决定 explore，不再把搜索/筛选/显示方式一律跳过，也不为普通参数
+固定做两个代表。`status.known_graph()` 提供已有 State 的内容摘要供视觉核对，导航相同不证明内容相同；
+`inventory._accept_operation()` 接受明确当前 owner/co 对尚未执行操作的决策修正，沿用原 Task并保留修正事件。
+已有 Attempt、verified/failed/cancelled 结果不会被覆盖。原 a17 保存帧身份回复已纠正，双端实机验证尚在进行；
+Gmail遗漏与Calendar对象误判仍有反例，不把图中条目数称为功能覆盖率。
+
 ### 安全反例：可逆设置使无人值守遍历失去控制
 
 2026-09-08实机中，Agent打开Screen Blank菜单后实际选择了1 minute（a131）；随后画面显示设置值为1分钟，并最终进入密码界面。监督仅确认了点位和代表值任务，没有考虑模型等待期间的延迟熄屏/锁屏风险。证据：[设置为1分钟](../../artifacts/runs/settings_luna_resume_c9c1fc1f_20260908/actions/0119/before.png)、[最终密码界面](../../artifacts/runs/settings_luna_resume_c9c1fc1f_20260908/final.png)。

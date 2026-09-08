@@ -539,26 +539,15 @@ def test_modular_runtime_selects_model_backend(tmp_path):
         )
 
 
-def test_main_prompt_limits_explore_to_task_capability_surfaces():
-    assert "出现新的视觉结构本身不足以设为 explore" in MAIN_SYSTEM_PROMPT
-    assert "不能因为入口会打开新对话框或页面就全部 explore" in MAIN_SYSTEM_PROMPT
-    assert "设置、偏好、账户、权限、同步" in MAIN_SYSTEM_PROMPT
-    assert "只展示说明、参考、帮助、快捷键文档" in MAIN_SYSTEM_PROMPT
-    assert "搜索或筛选若只改变同质数据项的可见范围" in MAIN_SYSTEM_PROMPT
-
-
 def test_contract_allows_empty_input_text():
     assert "“已知”只指输入的已知页面图" in MAIN_SYSTEM_PROMPT
     assert "目标 Page 尚未在图中，必须 explore" in MAIN_SYSTEM_PROMPT
-    assert "“日历”和“联系人”主导航必须 explore" in MAIN_SYSTEM_PROMPT
-    assert "当前“收件箱”才可 record" in MAIN_SYSTEM_PROMPT
     assert "打开菜单后先把菜单及全部稳定菜单项清点为新 State" in MAIN_SYSTEM_PROMPT
     assert "首个 page_report 覆盖首帧中当前 active surface 的全部稳定结构" \
         in MAIN_SYSTEM_PROMPT
     assert "之后的 survey 帧只补报新发现或变化" in MAIN_SYSTEM_PROMPT
     assert "会解锁后续核心操作的安全前置输入仅标为 record" in MAIN_SYSTEM_PROMPT
     assert "当前截图中不存在、只在旧截图出现过的目标" in MAIN_SYSTEM_PROMPT
-    assert "仅翻页、切换显示方式、选择同质值" in MAIN_SYSTEM_PROMPT
     assert "只有最新截图出现内容截断、滚动条" in MAIN_SYSTEM_PROMPT
     assert "普通选项本身仍应 record" in MAIN_SYSTEM_PROMPT
     assert "任何 scroll 都必须填可见且已登记的 region_ref" \
@@ -765,5 +754,6 @@ def test_vertical_region_survey_handling_is_normalized_but_horizontal_is_not():
 
 def test_interruption_prompt_never_selects_login():
     assert "明确显示加载、倒计时、扫描或异步进度" in MAIN_SYSTEM_PROMPT
-    assert "外部登录、添加账号、账号选择或身份授权入口绝不执行" in MAIN_SYSTEM_PROMPT
+    assert "不提交外部登录、添加账号、账号选择或身份授权" in MAIN_SYSTEM_PROMPT
+    assert "明确进入认证的动作不执行" in MAIN_SYSTEM_PROMPT
     assert "external_auth_required" in MAIN_SYSTEM_PROMPT

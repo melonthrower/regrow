@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from .ledger import ExplorationLedger
+from .models import Task
 from .tasks import TaskScheduler
 
 
 def prepare_resume_region_rediscovery(ledger: ExplorationLedger) -> None:
     """Normalize interrupted work and clear stale live-position bindings."""
     scheduler = TaskScheduler()
-    pending_task_ids = set()
     for attempt in ledger.attempts.values():
         if attempt.outcome != "pending":
             continue
@@ -24,9 +24,15 @@ def prepare_resume_region_rediscovery(ledger: ExplorationLedger) -> None:
             if auxiliary_attempt else
             "运行在动作落地结算前中断；resume 无法证明该动作是否生效。")
         attempt.target_state_id = ""
-        task = ledger.tasks.get(attempt.task_id)
-        if task is not None and not auxiliary_attempt:
-            pending_task_ids.add(task.task_id)
+        actual_operation_id = str(attempt.action.get("operation_ref") or "")
+        operation = ledger.operations.get(actual_operation_id)
+        if operation is not None and operation.status not in {"verified", "failed", "cancelled"}:
+            task = ledger.operation_task(actual_operation_id)
+            if task is None:
+                task_id = ledger.mint("task")
+                task = Task(task_id, "explore_operation", "pending", attempt.source_state_id,
+                            actual_operation_id, created_seq=len(ledger.tasks) + 1)
+                ledger.tasks[task_id] = task
             scheduler.settle(
                 ledger,
                 task,
@@ -39,10 +45,11 @@ def prepare_resume_region_rediscovery(ledger: ExplorationLedger) -> None:
             "resume_pending_attempt_abandoned",
             attempt_id=attempt.attempt_id,
             task_id=attempt.task_id,
+            actual_operation_id=actual_operation_id,
             reason=attempt.visible_result,
         )
     for task in ledger.tasks.values():
-        if task.status != "active" or task.task_id in pending_task_ids:
+        if task.status != "active":
             continue
         task.status = "pending"
         if task.operation_id in ledger.operations:

@@ -1,5 +1,8 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+2026-09-09：延期任务卡明确可用已登记的record操作完成必要安全前置，不要求把前置用next_operation_ref
+重新派发或声明代表探针；移除该分支已过时的purpose/current_task_result字段指引。动作与任务选择门禁不变。
+
 2026-09-09：任务精确卡补充本任务在其他已知来源State中的唯一历史owner；仅列该目标操作，
 不发送全图Element或坐标，不宣称当前已到达。模型按最新截图确认对应State和控件后才复制，
 动作仍通过原source Variant检查。删除“派发即本轮必须执行”的提示，避免为派发而重复已选中入口。

@@ -1,5 +1,10 @@
 # 运行与产物
 
+2026-09-09：`prepare_resume_region_rediscovery`按中断Attempt的action.operation_ref归因，
+不再把非焦点动作的不确定性记给attempt.task_id所指的未执行操作。实际绑定没有旧Task时用同一Task模型
+登记failed gap；已有verified/failed/cancelled终态保留。原焦点active恢复pending，当前位置仍清空重识别。
+原a43快照离线回放中，未执行Lap保留pending、实际Resume留下不确定/failed；原始快照不改，非新实机证据。
+
 2026-09-09：清单预检抛出的既有结构化合同错误保留其field_path/expected/received，不再统一错标为Element错误。
 对应事件为 `page_report_precheck_rejected`；普通Element审核错误仍记录 `element_identity_batch_unresolved`。
 两者仍交主Agent纠正，使用原三轮预算，不新建重试机制，不放行跨State引用。
@@ -66,7 +71,7 @@ recovery_no_effect_budget_exhausted/partial 与恢复 gap；不会执行同轮�
 ledger 的 counter 继续生成新的 State/Region/Operation/Task/Attempt/Event 编号。旧 `modular_completion.json` 在成功定位后
 按序归档为 `modular_completion.pre_resume_NNN.json`，新 completion 只描述续跑后的总账本。
 帐本加载和完整性检查使用临时对象，不先写回 checkpoint。成功后，未结算 pending attempt 保留原 before evidence、改记
-`uncertain`。实际 `execute` 且绑定非空 `operation_ref` 的中断产生 failed gap，避免重复业务动作；未绑定 Operation 的
+`uncertain`。实际绑定非空 `operation_ref` 的中断只对该绑定产生 failed gap（已有终态保留），不失败未执行的焦点；未绑定 Operation 的
 `route/recover/survey` 中断不代表功能 Operation 已执行，原 task/local Operation 回到 pending。其他没有 pending action 的
 active task/local Operation 同样回到 pending。历史终态和真实边不重开。
 resume 一律应用上述中断归一化，不绑定旧 Page/State，也不读取或比较旧 State 截图；主循环下一轮

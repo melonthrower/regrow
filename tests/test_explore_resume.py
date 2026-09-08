@@ -85,6 +85,36 @@ def test_prepare_resume_reopens_interrupted_auxiliary_task():
     assert ledger.current_task_id == ""
 
 
+@pytest.mark.parametrize("actual_status,with_task", [("pending", True), ("recorded", False), ("verified", True)])
+def test_resume_attributes_interruption_to_the_actual_nonfocus_operation(actual_status, with_task):
+    ledger = _seed_ledger()
+    focus = TaskScheduler().choose(ledger)
+    ledger.operations[focus.operation_id].status = "active"
+    actual = Operation("o-actual", "r1", "click", "Necessary preparation", actual_status,
+                       source_occurrence_ids=["ro1"], result="Prior evidence" if actual_status == "verified" else "")
+    ledger.operations[actual.operation_id] = actual
+    if with_task:
+        ledger.tasks["t-actual"] = Task("t-actual", "explore_operation",
+            "done" if actual_status == "verified" else "pending", "s1", actual.operation_id)
+    ledger.attempts["a1"] = ActionAttempt("a1", focus.task_id, "s1", "execute",
+        {"kind": "click", "operation_ref": actual.operation_id}, "before.png")
+
+    prepare_resume_region_rediscovery(ledger)
+
+    assert focus.status == "pending"
+    assert ledger.operations[focus.operation_id].status == "pending"
+    assert ledger.attempts["a1"].outcome == "uncertain"
+    actual_task = ledger.operation_task(actual.operation_id)
+    if actual_status == "verified":
+        assert actual.status == "verified"
+        assert actual.result == "Prior evidence"
+        assert actual_task.status == "done"
+    else:
+        assert actual.status == "failed"
+        assert actual_task.status == "failed"
+        assert any("o-actual" in gap and "failed" in gap for gap in TaskScheduler.gaps(ledger))
+
+
 def test_prepare_resume_leaves_position_unbound_for_region_discovery():
     ledger = _seed_ledger()
     task = TaskScheduler().choose(ledger)

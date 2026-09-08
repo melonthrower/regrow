@@ -651,10 +651,10 @@ def build_task_view(
             result["instruction"] = (
                 binding_instruction +
                 "其他可用任务已完成，现在重新检查这个曾被推后的操作。"
-                "若已可执行就直接执行；若仍缺前置，可先用 purpose=route "
-                "完成必要的局部准备，再执行原操作。若复查后确认没有可行"
-                "路线或前置，使用 current_task_result=failed 记录原因并释放"
-                "任务，不能再次 deferred。"
+                "若已可执行就直接执行；若缺少可安全完成的前置，先用当前可见的"
+                "已登记owner执行必要准备，再执行原操作。前置操作已record也可"
+                "用于准备，不必用next_operation_ref请求派发或声明代表探针。"
+                "若仍受阻，在reason说明实际前置和证据，不输出Task结果。"
             )
         elif (operation is not None
                 and operation.parameter_status == "unknown"):

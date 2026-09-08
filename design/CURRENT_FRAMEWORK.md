@@ -4,6 +4,10 @@
 
 ## 2026-09-09 恢复功能遍历目标
 
+resume中断现在归给ActionAttempt实际绑定的Operation，而非当时关注但未执行的Task；实际操作无任务时
+用既有Task记录failed gap，已有verified历史保留。未执行focus继续pending，原中断Attempt仍uncertain。
+159项相关检查及原a43 checkpoint零调用回放通过；早期错归因图仍保留为开发证据，未自动修写。
+
 当前任务卡保留目标在已知来源State的少量历史owner绑定，供到达后按fresh截图核对；
 不放全图控件或历史坐标，不改变当前位置/操作状态及source Variant门禁。派发不再被描述为必须重复执行。
 

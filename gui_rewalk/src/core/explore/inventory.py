@@ -7,6 +7,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from .contracts import ElementReport, OperationReport, PageReport, RegionReport
 from .ledger import ExplorationLedger
+from .settlement import SettlementContractError
 from .models import (
     CanonicalOperation,
     Element,
@@ -55,6 +56,24 @@ def _validate_unique_element_refs(report: PageReport) -> None:
                     "同一控件只报告一个Element，把其操作合在operations中；"
                     "不同控件应使用不同ref，未确认的新控件留空供审核。")
             seen[ref] = path
+
+
+def _validate_report_region_refs(
+    ledger: ExplorationLedger, state_id: str, report: PageReport,
+) -> None:
+    available = {item.region_id: item.name for item in ledger.state_occurrences(state_id)}
+    for index, region in enumerate(report.regions):
+        if region.region_ref and region.region_ref not in available:
+            choices = "、".join(f"{ref}（{name}）" for ref, name in available.items()) or "无"
+            raise SettlementContractError(
+                code="PAGE_REPORT_INVALID",
+                field_path=f"page_report.regions[{index}].region_ref",
+                expected=f"Region in State {state_id}: {choices}",
+                received=region.region_ref,
+                message=(f"region_ref {region.region_ref} 不属于当前 State {state_id}；"
+                         f"该 State 的已登记 Region：{choices}。根据最新图选择实际对应项；"
+                         "没有精确当前 Element ref 时留空供审核，不复制前态控件。"
+                         "真正的新区块将 region_ref 留空，不要用旧编号替代。"))
 
 
 def _validate_report_operations(ledger: ExplorationLedger, report: PageReport) -> None:
@@ -369,6 +388,7 @@ def apply_page_report(
         return InventoryResult(False, ledger, issue=f"未知页面状态 {state_id}；清单未写入，请先用 screen 确认已有 State 或报告真实的新 State。")
     try:
         _validate_unique_element_refs(report)
+        _validate_report_region_refs(ledger, state_id, report)
         _validate_report_operations(ledger, report)
     except ValueError as exc:
         return InventoryResult(False, ledger, issue=str(exc))

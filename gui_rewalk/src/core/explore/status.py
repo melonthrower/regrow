@@ -340,6 +340,7 @@ def pending_action_record(
         "kind": str(action.get("kind") or ""),
         "owner_ref": str(action.get("owner_ref") or ""),
         "target": str(action.get("target") or ""),
+        "point_1000": list(action["point_1000"]) if action.get("point_1000") else None,
         "direction": str(action.get("direction") or ""),
         "parameter_confirmation_required": bool(
             operation is not None
@@ -348,7 +349,7 @@ def pending_action_record(
             operation.parameter_status if operation is not None else ""),
         "parameter_summary": (
             operation.parameter_summary if operation is not None else ""),
-        "allowed_function_region_refs": [
+        "before_region_refs": [
             occurrence.region_id
             for occurrence in ledger.state_occurrences(
                 attempt.source_state_id)
@@ -356,6 +357,8 @@ def pending_action_record(
     }
     if representative_same_kind_required:
         result["representative_same_kind_required"] = True
+    if action.get("kind") == "scroll":
+        result["amount"] = action.get("amount")
     if action.get("kind") == "input_text":
         result["text"] = str(action.get("text") or "")
     return result
@@ -372,6 +375,10 @@ def known_graph(ledger: ExplorationLedger) -> Dict[str, Any]:
             "state_ref": state.state_id,
             "state_name": state.name,
             "state_summary": state.summary,
+            "known_regions": [
+                {"region_ref": item.region_id, "name": item.name}
+                for item in ledger.state_occurrences(state.state_id)
+            ],
             "distance": distances.get(state.state_id),
         })
     connections = [{
@@ -408,6 +415,9 @@ def recent_actions(
             ledger, actual_local_ref)
         result.append({
             "attempt_ref": item.attempt_id,
+            "kind": str(item.action.get("kind") or ""),
+            "point_1000": (list(item.action["point_1000"])
+                           if item.action.get("point_1000") else None),
             "focus_operation_ref": focus_operation_ref,
             "actual_operation_ref": actual_operation_ref,
             "actual_region_ref": (
@@ -703,35 +713,6 @@ def build_agent_context(
 ) -> Dict[str, Any]:
     graph = known_graph(ledger)
     pending = ledger.attempts.get(pending_attempt_id)
-    region_states = set()
-    if pending is not None:
-        region_states.add(pending.source_state_id)
-        incoming = next((
-            edge for edge in reversed(ledger.transitions)
-            if edge.target_state_id == pending.source_state_id
-        ), None)
-        if incoming is not None:
-            region_states.add(incoming.source_state_id)
-        operation_ref = pending.action.get("operation_ref")
-        if operation_ref:
-            region_states.update(
-                edge.target_state_id for edge in ledger.transitions
-                if edge.source_state_id == pending.source_state_id
-                and edge.action.get("operation_ref") == operation_ref
-            )
-    if rediscovering:
-        for event in reversed(ledger.events):
-            state_id = event["payload"].get("state_id")
-            if (event["kind"] in {"page_inventory_recorded", "region_review_observed"}
-                    and state_id in ledger.states):
-                region_states.add(state_id)
-                break
-    for state in graph["states"]:
-        if state["state_ref"] in region_states:
-            state["known_regions"] = [
-                {"region_ref": item.region_id, "name": item.name}
-                for item in ledger.state_occurrences(state["state_ref"])
-            ]
     needs_route = bool(
         task is not None
         and not (task.kind == "explore_operation"

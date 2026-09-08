@@ -12,7 +12,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from .artifacts import ArtifactStore
 from .contracts import PageReport, ReportCorrections, ReportCorrectionExhausted
-from .inventory import _find_element, _validate_report_operations, _validate_unique_element_refs
+from .inventory import _find_element, _validate_report_operations, _validate_report_region_refs, _validate_unique_element_refs
 from .ledger import ExplorationLedger
 from .models import Operation
 from .settlement import SettlementContractError
@@ -335,6 +335,7 @@ def review_page_report_element_candidates(
     corrections: Optional[ReportCorrections] = None,
 ) -> PageReport:
     _validate_unique_element_refs(report)
+    _validate_report_region_refs(ledger, state_id, report)
     _validate_report_operations(ledger, report)
     reviewer = getattr(agent, "review_element_identities", None)
     if not callable(reviewer):

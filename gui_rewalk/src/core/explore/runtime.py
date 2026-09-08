@@ -2232,7 +2232,7 @@ class ExplorationRuntime:
                 except (TypeError, ValueError) as exc:
                     self._reject_observation_report(
                         report_baseline, turn, task,
-                        SettlementContractError(
+                        exc if isinstance(exc, SettlementContractError) else SettlementContractError(
                             code="PAGE_REPORT_INVALID",
                             field_path="page_report.regions[].elements",
                             expected="resolved Element refs in the current Variant",
@@ -2241,7 +2241,8 @@ class ExplorationRuntime:
                         screenshot=screenshot, frame_ref=frame_ref,
                     )
                     self.ledger.event(
-                        "element_identity_batch_unresolved",
+                        ("page_report_precheck_rejected" if isinstance(exc, SettlementContractError)
+                         else "element_identity_batch_unresolved"),
                         state_id=location.state_id,
                         reason=self.correction,
                     )

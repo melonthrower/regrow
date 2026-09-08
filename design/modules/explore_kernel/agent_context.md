@@ -103,12 +103,15 @@ API `cached_tokens`，不能从消息形状推断。
 Element/Operation 在当前最新截图真实可见，其他 Page/State/Variant 或共享 Region 的旧按钮不能作为当前
 可见证据。动态状态栏在每个 pending 轮重复这一条，避免页面切换时把来源页清单复制到目标页。
 
-pending 或重启定位时，在已知页面图的相关 State 行增加 `known_regions` 历史目录，每项只有 Region ref 和名称。
-pending 范围来自账本中动作来源 State、最近真实进入该 State 的来源，以及同一来源 Operation 的已知落点；
-重启定位额外从已有 `page_inventory_recorded / region_review_observed` 事件取最近一次有效 State，
-即使当前位置已清空，也能提供该 State 仍待审核的实际 Region ref。不遍历全图发送详细清单。
+每个已知 State 行均提供 `known_regions` 历史目录，每项只有 Region ref 和名称，不附旧 Element 或坐标。
+2026-09-09 删除仅选动作来源/最近入边/既有落点的过滤：真实返回可到其他已知 State，不能让模型认对 State却拿不到区块编号。
+即使当前位置已清空，已知 State 的目录仍可用于定位。不遍历全图发送详细控件清单。
 主 Agent 先从当前最新截图确认已知 State 与当前可见组件，再复制目录中的 ref。
 目录不表示当前可见，不新增模型输出字段、持久字段或召回模型调用；空 Element ref 仍走既有批量审核。
+
+待结算详情和最近回执保留真实 `point_1000`，最近回执也明确实际动作kind；pending scroll附原请求amount。
+这些数值只用于核对历史投递和有依据地纠正点位，不可直接作为当前坐标。原先仅含动作前区块的
+`allowed_function_region_refs` 更名为 `before_region_refs`，不再暗示它是整个前后观察允许引用的全集。
 
 `Semantic Exploration Focus` 是全局图的 scheduler/context projection，不是第二张图，也不
 持久化新的任务类型。它可表达 `Clock -> Alarm -> Alarm Editor -> Repeat selector` 这样的

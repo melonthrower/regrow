@@ -336,6 +336,8 @@ def test_context_exposes_exact_focus_refs_and_actual_action_receipt():
     assert "at_source_state" not in card
     assert receipt == {
         "attempt_ref": "a-nonfocus",
+        "kind": "click",
+        "point_1000": [100.0, 100.0],
         "focus_operation_ref": "co1",
         "actual_operation_ref": "o2",
         "actual_region_ref": "r2",
@@ -399,7 +401,7 @@ def test_pending_context_exposes_history_refs_for_the_actual_return_path():
     states = {s["state_ref"]: s for s in context["已知页面图"]["states"]}
     assert states["s1"]["known_regions"][0]["region_ref"] == "r1"
     assert states["s1"]["known_regions"][0]["name"] == ledger.regions["r1"].name
-    assert "known_regions" not in states["s3"]
+    assert states["s3"]["known_regions"] == []
     assert context["当前页面已登记内容"] == {}
 
 
@@ -431,8 +433,8 @@ def test_resume_context_recalls_last_observed_state_refs_without_live_position()
         {"region_ref": "r100", "name": "Toolbar"},
         {"region_ref": "r102", "name": "Navigation"},
     ]
-    assert "known_regions" not in states["s1"]
-    assert "known_regions" not in states["s31"]
+    assert states["s1"]["known_regions"][0]["region_ref"] == "r1"
+    assert states["s31"]["known_regions"] == []
     assert context["当前页面已登记内容"] == {}
     assert ledger.current_state_id == ""
     assert "历史引用目录，不证明当前可见" in context["状态栏"]

@@ -1,8 +1,8 @@
 """Context reductions must preserve binding and pending evidence."""
 from copy import deepcopy
 
-from gui_rewalk.src.core.explore.status import build_agent_context, current_page_record
-from gui_rewalk.src.core.explore.models import PageState
+from gui_rewalk.src.core.explore.status import build_agent_context, current_page_record, recent_actions
+from gui_rewalk.src.core.explore.models import ActionAttempt, PageState, Region, RegionOccurrence
 from .explore_fixtures import _ledger_with_current_canonical_binding, _seed_ledger
 
 
@@ -60,3 +60,36 @@ def test_state_candidates_keep_content_identity_without_old_click_targets():
     assert "elements" not in states["s2"]
     assert "operations" not in states["s2"]
     assert ledger.states == before.states
+
+
+def test_pending_and_recent_receipts_preserve_the_executed_point_for_correction():
+    ledger = _seed_ledger()
+    task = ledger.operation_task("o1")
+    action = {"kind": "click", "owner_ref": "el1", "operation_ref": "o1",
+              "target": "Visible control", "point_1000": [275.0, 625.0]}
+    ledger.attempts["a1"] = ActionAttempt(
+        "a1", task.task_id, "s1", "execute", action, "before.png",
+        after_ref="after.png", outcome="no_effect", target_state_id="s1")
+    before = deepcopy(action)
+    pending = _context(ledger, pending="a1")["待结算动作详情"]
+    recent = recent_actions(ledger, task_id=task.task_id)[0]
+    assert pending["point_1000"] == before["point_1000"]
+    assert recent["point_1000"] == before["point_1000"]
+    assert recent["kind"] == "click"
+    pending["point_1000"][0] = 999
+    assert action == before
+
+
+def test_pending_can_identify_any_known_return_surface_without_old_controls():
+    ledger = _seed_ledger()
+    ledger.states["s-other"] = PageState(
+        "s-other", "p1", "Other result", "Different content", "old.png", ["ro-other"])
+    ledger.regions["r-other"] = Region("r-other", "Result list", "Independent content")
+    ledger.occurrences["ro-other"] = RegionOccurrence(
+        "ro-other", "r-other", "s-other", "Result list", "Independent content")
+    ledger.attempts["a1"] = ActionAttempt(
+        "a1", "", "s1", "route", {"kind": "back"}, "before.png")
+    states = {s["state_ref"]: s for s in _context(ledger, pending="a1")["已知页面图"]["states"]}
+    assert states["s-other"]["known_regions"] == [
+        {"region_ref": "r-other", "name": "Result list"}]
+    assert "elements" not in states["s-other"]

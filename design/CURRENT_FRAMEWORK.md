@@ -4,6 +4,10 @@
 
 ## 2026-09-09 恢复功能遍历目标
 
+当前上下文保留每个 State 的简短 Region ref/name 目录以及已投递动作的实际坐标，删去过窄的目录筛选；
+历史点位只供复盘，不授权复用。跨 State Region ref 在付费 Element 审核前即被拒绝，纠正精确指向
+region_ref 字段并列所选 State 的合法引用。已知 State 的实际 owner/Variant 校验保持；211项相邻检查通过。
+
 Region Reviewer 的组件比较与来源因果现分别校验：与候选不同的独立组件仍可由另一来源操作显露，
 不再强制改成无因果。实际 Attempt/State/Operation/来源 Region/落点存在性约束保留；107项相关检查与
 Android原回复离线回放通过，后续实机续跑另记。
@@ -221,8 +225,8 @@ State 归属，不再调用纯文字 Page Resolver，也不因 Page 文字分歧
 主 Agent在新 State 清单中明确引用的旧 region_ref，连同真实来源
 Region，均不受普通候选文字筛选或数量上限过滤；引用本身不证明相同，仍由完整截图 Reviewer确认。
 已知 State 的增量新区块审核还必带该 State 原有且不在本批待审侧的 Region，避免跨 State shortlist 排除正确旧候选。
-pending 输入只为动作来源、最近真实进入边的来源及同一 Operation 已知落点附上历史 Region ref/名称目录；
-恢复输入另从最近有效的既有清点/观察事件取一个 State，复用相同目录，不遍历全图发送详细控件。
+已知页面图中的每个 State均附上历史 Region ref/名称目录；不再限制为动作来源、最近入边或既有落点，
+也不遍历全图发送详细控件。待结算与最近回执保留实际点位，只供历史投递复盘。
 目录不证明当前可见，也不携带历史控件清单。主 Agent看当前图确认返回已知 State 后可直接复制旧 ref。
 Reviewer 明确完整组件复用后，只在本次所审 Variant 的 State 中收束重复 occurrence；不按名称或截图相似度自动合并。
 普通长页仍由主 Agent每滚动一次观察一次；新 Region 在调查期间逐帧登记并累计，survey_complete=true 后

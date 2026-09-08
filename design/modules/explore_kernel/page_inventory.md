@@ -13,6 +13,10 @@
 
 ## 合同
 
+2026-09-09：`_validate_report_region_refs()` 在 Element付费审核和清单写账前检查当前 State归属；
+跨State引用会得到精确 `page_report.regions[i].region_ref` 错误、该State可用ref/名称及空Element候选用法。
+不让结构上已非法的整份清单先做部分语义审核。新State的旧Region提示仍由既有准备步骤先转换为候选，规则未改。
+
 同一清单的不同Element条目不得共用非空element_ref；同一控件的操作合在一个Element内，多个新候选仍可留空。
 该检查与Element审核共用inventory.py::_validate_unique_element_refs，失败时保留原账本。
 

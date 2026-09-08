@@ -88,7 +88,7 @@ def test_pending_report_commits_location_inventory_and_result_together(tmp_path,
     assert sum(e["kind"] == "state_registered" for e in runtime.ledger.events) == 2
     assert sum(e["kind"] == "action_settled" for e in runtime.ledger.events) == 1
     field = agent.contexts[3]["合同纠正卡"]["field_path"]
-    assert field == ("previous_action.element_actions[0].element_ref" if invalid_part == "previous_action" else "page_report")
+    assert field == ("previous_action.element_actions[0].element_ref" if invalid_part == "previous_action" else "page_report.regions[0].region_ref")
 
 
 @pytest.mark.parametrize("complete", [False, True])
@@ -357,7 +357,7 @@ def test_pending_correction_accepts_incomplete_existing_state_without_action(tmp
     assert runtime.ledger.attempts["a1"].outcome == "success"
     assert runtime.ledger.states["s1"].survey_complete is False
     assert len(env.actions) == 1
-    assert agent.contexts[3]["合同纠正卡"]["field_path"] == "page_report"
+    assert agent.contexts[3]["合同纠正卡"]["field_path"] == "page_report.regions[0].region_ref"
     assert not any(e["kind"] == "incomplete_survey_without_observation_rejected"
                    for e in runtime.ledger.events)
 

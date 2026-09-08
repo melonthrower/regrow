@@ -1,5 +1,9 @@
 # 运行与产物
 
+2026-09-09：清单预检抛出的既有结构化合同错误保留其field_path/expected/received，不再统一错标为Element错误。
+对应事件为 `page_report_precheck_rejected`；普通Element审核错误仍记录 `element_identity_batch_unresolved`。
+两者仍交主Agent纠正，使用原三轮预算，不新建重试机制，不放行跨State引用。
+
 2026-09-08续测：恢复定位完成的判据是当前最新截图非空Region报告通过，而非survey_complete或已验证目标路线。此前中间返回控件虽登记仍无法执行，与工作卡及拒绝反馈冲突。现在只解除旧位置恢复标志，保留原Task、未完成清点和正常owner/action校验；没有新字段或计数器。
 
 2026-09-07：同一当前任务的 next_operation_ref 在选择后归为空，继续经过正常无进展/动作绑定检查；非 pending 清单拒绝复用 last_context_task_id 的现有保留方式，将页面纠正传入下一轮。普通任务切换清理旧动作纠正；当前报告纠正跨任务保留，现行上限见报告纠正流程。

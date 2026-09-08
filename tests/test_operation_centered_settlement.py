@@ -1455,7 +1455,7 @@ def test_survey_return_can_use_and_complete_a_registered_navigation_owner():
     assert runtime._validate_action(survey, bound) == ""
 
 
-def test_pending_context_echoes_exact_dispatched_owner_and_allowed_regions():
+def test_pending_context_echoes_exact_dispatched_owner_and_before_regions():
     ledger = _ledger()
 
     record = pending_action_record(ledger, "a1")
@@ -1465,11 +1465,12 @@ def test_pending_context_echoes_exact_dispatched_owner_and_allowed_regions():
         "kind": "click",
         "owner_ref": "el1",
         "target": "Alarms tab",
+        "point_1000": None,
         "direction": "",
         "parameter_confirmation_required": False,
         "parameter_status": "none",
         "parameter_summary": "无参数",
-        "allowed_function_region_refs": ["r1"],
+        "before_region_refs": ["r1"],
     }
     assert "operation_ref" not in record
 

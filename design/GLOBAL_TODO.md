@@ -1,66 +1,84 @@
-# 全局待办
+# 全局实验待办
 
-本文只记录已经确认需要保留、但明确延期实现的跨阶段工作，避免待办只存在于对话或历史
-实验中。当前模块行为仍以 `CURRENT_FRAMEWORK.md` 和对应 `design/modules/*.md` 为准。
+更新：2026-09-08。本文汇总已确认要做的论文实验和直接阻塞，避免任务只存在于对话。
+实验口径采用 `../图结构自动合成轨迹投稿/paper_v2.tex`，执行方式见
+[实验方案](ICLR2027_EXPERIMENT_PLAN.md)，框架语义以 [设计对齐](REGION_TRAVERSAL_ALIGNMENT.md) 和
+[当前框架](CURRENT_FRAMEWORK.md) 为准。各阶段不设最迟日期，取得必要证据后尽快继续。
 
-## 遍历后的 Region 原地功能观察
+勾选必须附实际证据；旧图数量、脚本存在、离线检查、开发监督运行不等于实验完成。
+当前下列实验均未完成；有旧入口的地方注明实际缺口，不要求新建一套系统。
 
-状态：**已确认方向，延期到遍历相关 Prompt 全部定稿后处理**
+## P0：真实采集链与下游接线
 
-- [ ] 设计并验证“Region 原地功能观察”Prompt。
-- [ ] 使用遍历阶段已经保存的完整截图、Region crop、所属 Page/State 和到达路线，离线发现
-  不会打开新内容、但能够完成用户目标的原地功能。
-- [ ] 以一项可完成的操作目的组织共同使用的控件，避免逐个枚举 Calculator 数字键、运算键等
-  重复控件。
-- [ ] 观察结果只登记为待验证的功能候选；不能直接写成 Capability 或真实完成证据。
-- [ ] 后续指令采集沿遍历图返回对应 State，实际执行并验证候选功能。
+- [ ] 从可信真实图或新建小图导出功能，自动生成安全任务，实机执行并验证结果，保存完整轨迹。
+- [ ] 用现有采集产物实际检查 SFT 导出和图片/动作格式，不能只检查入口可导入。
+- [ ] 核对训练入口能否使用 Qwen3-VL，记录模型规模、配置和实际源码版本，完成小批数据接线。
+- [ ] 实际检查 AndroidWorld/OSWorld 任务初始化、动作适配和结果评测入口，保留逐任务记录。
+- [ ] 核对 State/Region 对照的真实可运行性，不把删除字段冒充已复现文献方法。
+- [ ] 只修当前链路阻塞或影响安全、引用、pending 和真实记录的问题，其他问题不自动成为前置条件。
 
-边界：
+下一步：已有保存案例用于定位当前阻塞，同时尽早跑通一条图到轨迹的链；不等待 Settings 全部问题解决。
 
-- 实时界面遍历继续只探索会进入、切换、展开新内容，或解除当前内容限制的入口。
-- 不把原地功能重新塞入 Region 功能入口 Prompt，避免扩大实时遍历动作空间。
-- Calculator 计算、表单填写与提交、原地开关或数值修改等属于本待办。
-- 会显露新可探索内容的展开、菜单、弹窗和 Unlock 仍属于实时遍历。
+## E1：Qwen3-VL 微调与 benchmark 主实验
 
-相关设计背景：
+- [ ] 冻结合格数据和训练/验证/测试划分，记录应用、任务复杂度及数据量/token 预算。
+- [ ] 准备 Base、−Region/State 数据微调、Full/Region 数据微调三组；后两组使用可比数据量及训练配置。
+- [ ] 明确 −Region 数据构造方式；不能只删训练文本里的 Region 字段当数据构造消融。
+- [ ] 完成 Qwen3-VL 微调，保存数据版本、训练配置、日志及 checkpoint。
+- [ ] 在 AndroidWorld 和 OSWorld 上按相同协议评测各组，保存逐任务成功/失败和汇总。
+- [ ] 各模型测试时信息一致，不把额外测试时图指导的收益归因于训练数据。
 
-- `design/specs/visual_traversal_prompt_rewrite.md` 的“功能组合观察”未决章节。
-- `design/modules/visual_traversal.md` 的 Region-lazy 感知与后续 capability/collection 合同。
+入口与缺口：`tools/export_sft_dataset.py`、`tools/train_qwenvl_lora.sh`、`tools/train_qwenvl_lora_single.sh`
+是已有入口，仍含旧采集格式/Qwen2.5-VL 设定；本次只核对文件，不代表 Qwen3-VL 训练已接通。
+导出器对 off_graph、恢复等步骤的旧过滤需核对，不能误删完成任务必需的动作。
+benchmark 入口、资产及算力按实际环境核对，启动 OSWorld 虚拟机不等于正式评测。
+产物：SFT 数据与统计、训练日志/checkpoint、AndroidWorld/OSWorld 结果、主结果表。
+下一步：P0 同步做小批导出与训练/评测接线，不等大规模采完再检查。
 
-## State 有向执行图与 Operation 可达成本
+## E2：Region 表示与探索效率
 
-状态：**v1 离线规划合同已实现；任意实机 State 起步和根 State 恢复仍未接线或实机验证**
+- [ ] 预先固定应用、初始条件、可评价功能真值、模型、动作能力和资源上限。
+- [ ] 完成扁平 State-transition/State-element 与 Region 表示的受控探索对照。
+- [ ] 汇总覆盖、重复探索、身份错误、Region 错误合并/拆分、错误操作复用及全部调用成本。
+- [ ] 核对功能转移；没有独立转移真值时只报核验数量，不自造覆盖率分母。
 
-已确认决策：
+入口与缺口：`gui_rewalk/src/core/explore/` 和 ledger/Attempt 是事实源；当前 partial 只用于诊断，尚无冻结集合的公平对照。
+产物：功能核对表、图质量和成本对照、代表截图。下一步：先完成独立新图的连续探索。
 
-- v1 采集任务统一从可复现的应用初始 State 出发，所有 `access_distance` 与任务最短路径默认以该根 State 为起点。
-- 后续可升级为任意实机 State 出发；升级前必须先以实时截图 fail-closed 地定位当前具体 State，不能用最近 State、
-  Page 名称或无向距离猜测。
+## E3：目标先行任务生成与复杂度
 
-- [x] 以具体 `State` 作为执行图节点，以真实成功且落地已验证的 GUI 动作为有向边；
-  `Page` 只聚合具有相同主要功能目的地的 State，不作为最短路径节点。
-- [x] 把原 route-facing 无向 `state_distances` 收窄为只沿 verified 有向边的
-  `directed_route_distance` 服务 Router、Scheduler 和采集；忽略方向的邻近性只服务
-  Page/State/Region Identity 候选召回，不得作为可达跳数。
-- [x] 为 canonical Operation 从其所有当前可执行的 State-local Operation binding 派生
-  `access_distance`：到来源 State 的最短有向成本，加上让所属 RegionOccurrence 和本地
-  Operation 真正可见、可 grounding 的 `reveal_cost`。v1 功能表的 `locations` 只表示已可执行、
-  可 grounding 的本地 binding，故 `reveal_cost=0`；当前 State 已直接提供该操作时距离为 0。
-- [x] 另行派生 `completion_cost`：`access_distance` 加上执行目标操作、必要参数步骤和完成目标
-  所需的后续真实 GUI action steps；不能把“入口距离为 0”写成“任务无需动作”。
-- [x] RegionOccurrence 与本地 Operation 可以在规划视图中作为 State 的零成本包含/可用关系；
-  canonical Region/Operation 只负责跨 State 语义聚合，不能成为连接多个 State 的零成本路由节点。
-- [ ] 采集时从明确的可复现起始 State 或当前已验证 State 出发，对候选 Operation 的全部合法来源
-  求最小成本；离线 planner 已严格使用有向路线并默认唯一根 State，但逐跳 fresh grounding、落地 State
-  验证和任意 verified live start 尚未接入真实采集。
-- [x] 为任意实机起步实现独立、只读的 `KnownPageStateLocator`：先由调用方确认目标 App 与 Page，再按该 Page 的
-  State 摘要、持久 Region/Operation 结构和候选截图匹配当前帧；只返回精确 `known state_ref` 或 `unresolved`，
-  不在采集阶段临时新建 State 或污染遍历图。该 helper 已接入模块化 traversal resume 的 Page→State 启动定位；
-  尚未自动替换 M13 采集的根计划，`unresolved` 后恢复根 State 仍属下项。
-- [ ] 明确根 State 的恢复合同：冷启动、数据保留重启或恢复快照后必须真实到达同一持久 State；若应用记住上次页面，
-  需要 verified route 返回根 State，不能把“重新启动应用”本身当作已经回到根节点。
+- [ ] 固定发现证据及生成预算，按 v2 比较 Screen/trajectory-first、单项功能有依据、完整目标先行组合三组。
+- [ ] 保留全部候选、拒绝原因、实际采集尝试和最终结果。
+- [ ] 检查共同目标、冲突/撤销、前置条件、参数及对象绑定错误。
+- [ ] 按功能子操作、Region、必要跳转、分支结构统计多样性和不同复杂度成功率。
+- [ ] 实测不同初始条件下的分支，不向执行 Agent 直接提供 branch_taken。
 
-v1 已确认边界：
+入口与缺口：`function_collection_research.py::design_region_instruction`、`region_function_research.py::region_function_inventory`
+及生成 CLI 已有入口，但相关文件有用户未提交修改，不能覆盖；尚缺三组正式比较。
+产物：任务和拒绝目录、质量/复杂度表、成功失败轨迹。下一步：先由真实小图生成并采集一个任务。
 
-- 每个真实 GUI primitive 统一计 1；`execution_steps` 必须是正整数，默认 1。
-- `completion_cost` 只计算到目标结果出现，不包含验证、清理或恢复到可复用基线。
+## E4：图指导的实时采集
+
+- [ ] 冻结同批复杂任务及初始条件，比较无图、State 图、Region 图及相关经验指导三组。
+- [ ] 执行模型、任务、动作能力、安全范围及预算一致，记录各组实际收到的图信息。
+- [ ] 报告业务成功率、成功/失败成本、导航和业务动作、调用/token/时间、错误对象及偏航。
+- [ ] 分开报告建图和单任务成本，再计算多任务复用的摊销成本。
+
+入口与缺口：`function_collection_research.py::RegionGuidedCollector`、`run_visual_collection.py`，入口存在不代表三组接通。
+图指导到功能 Region，缺少中间 State 不能直接判失败。
+产物：匹配任务三组逐任务记录、效果与成本表。下一步：P0 同步实测 State 路径可用性。
+
+## 共同的数据与论文交付
+
+- [ ] 汇总真实应用/平台、有效轨迹量、复杂度、功能组合、失败率和单位有效轨迹成本。
+- [ ] 为共享 Region、局部变化、上下文相关返回和经验使用提供可追溯案例。
+- [ ] 同时记录源码提交及影响实验的未提交差异/校验信息，不能只报不含实际改动的 hash。
+- [ ] 隔离正式测试任务资产与训练数据；开发监督、保存帧、自建任务和官方成绩分别标注。
+- [ ] 只对最终主张做必要消融，不恢复全部历史基线或全排列测试。
+- [ ] 根据实际结果回填 v2；数据规模和提升未验证前不使用完成时态或虚构数值。
+
+## 原工程待办的当前边界
+
+- 原地功能可从已有截图发现并用于任务设计，不再等待全部遍历 Prompt 定稿，也不要求先执行才能登记为发现。
+- 旧 v1 精确根 State 恢复及全程已知 State 路线不再是 Region 采集的全局前置；保留可用有向路线和真实绑定检查，未知中间界面由实时观察处理。旧路径仅在当前实验实际依赖且受阻时修复。
+- 不添加额外反思角色、长期临时字段或应用按钮特例。旧待办原文由 Git 历史保存。

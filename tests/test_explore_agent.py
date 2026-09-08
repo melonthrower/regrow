@@ -556,7 +556,7 @@ def test_contract_allows_empty_input_text():
     assert "首个 page_report 覆盖首帧中当前 active surface 的全部稳定结构" \
         in MAIN_SYSTEM_PROMPT
     assert "之后的 survey 帧只补报新发现或变化" in MAIN_SYSTEM_PROMPT
-    assert "会解锁后续核心操作的前置输入仅标为 record" in MAIN_SYSTEM_PROMPT
+    assert "会解锁后续核心操作的安全前置输入仅标为 record" in MAIN_SYSTEM_PROMPT
     assert "当前截图中不存在、只在旧截图出现过的目标" in MAIN_SYSTEM_PROMPT
     assert "仅翻页、切换显示方式、选择同质值" in MAIN_SYSTEM_PROMPT
     assert "只有最新截图出现内容截断、滚动条" in MAIN_SYSTEM_PROMPT

@@ -44,7 +44,7 @@ from .region_review import (
     review_region_identity,
 )
 from .regions import merge_operation_identity
-from .resume import prepare_resume_region_rediscovery
+from .resume import prepare_resume_region_rediscovery, validate_resume_state_composition
 from .scope import ScopeGuard
 from .settlement import (
     SettlementContractError,
@@ -2050,6 +2050,16 @@ class ExplorationRuntime:
                 observation = self.env._get_obs() or observation
                 continue
 
+            if self.resume_region_rediscovery_required and turn.page_report is not None:
+                try:
+                    validate_resume_state_composition(self.ledger, turn.screen, turn.page_report)
+                except SettlementContractError as exc:
+                    self.ledger.event("resume_state_composition_rejected", error_code=exc.code,
+                        state_ref=turn.screen.state_ref, screenshot_ref=frame_ref)
+                    self._reject_observation_report(self.ledger, turn, task, exc,
+                        screenshot=screenshot, frame_ref=frame_ref)
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
             location = bind_screen(
                 self.ledger,
                 turn.screen,
@@ -2168,6 +2178,17 @@ class ExplorationRuntime:
             page_report = turn.page_report
             rediscovering = getattr(
                 self, "resume_region_rediscovery_required", False)
+            if (rediscovering and page_report is not None and not location.created_state
+                    and self.ledger.states[location.state_id].survey_complete
+                    and any(r.elements or r.region_operations for r in page_report.regions)):
+                self.ledger.event("resume_known_state_inventory_ignored", state_id=location.state_id,
+                    screenshot_ref=frame_ref,
+                    unrequested_regions=[asdict(r) for r in page_report.regions
+                                         if r.elements or r.region_operations],
+                    reason="Known complete State reuses its existing controls; this phase only confirms Regions.")
+                page_report = replace(page_report, regions=tuple(
+                    replace(r, elements=(), region_operations=()) for r in page_report.regions))
+                turn = replace(turn, page_report=page_report)
             inventory_before = (
                 self._inventory_facts() if page_report is not None else {})
             if (page_report is not None

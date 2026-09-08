@@ -1,5 +1,11 @@
 # 运行与产物
 
+2026-09-09：恢复提交Region清单前，复用已完成State需满足`validate_resume_state_composition`的完整Region引用集合检查。
+局部目标Region仍可通过new_state记录；未完成State的补充和无清单的非图恢复不受此完整集合门限制。
+这是声明一致性检查，主Agent仍必须按最新图核对实际组合。已完成State恢复的Element/Operation附带报告
+写入resume_known_state_inventory_ignored审计并排除出本轮清单，沿用其已有目录，不污染旧Variant；
+新State/普通非恢复清单仍严格审核。原始回复和拒收内容均保留，不把忽略的候选记为已发现新功能。
+
 2026-09-09：`prepare_resume_region_rediscovery`按中断Attempt的action.operation_ref归因，
 不再把非焦点动作的不确定性记给attempt.task_id所指的未执行操作。实际绑定没有旧Task时用同一Task模型
 登记failed gap；已有verified/failed/cancelled终态保留。原焦点active恢复pending，当前位置仍清空重识别。

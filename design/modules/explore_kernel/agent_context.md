@@ -1,5 +1,9 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+2026-09-09：恢复指引明确区分局部Region定位与旧State身份。若复用已完成State，按最新图报告完整Region引用组合，
+elements/region_operations留空；需要新局部上下文可用new_state、空state_ref并复用已知Region。
+本恢复轮多报控件仅审计，不覆盖已完成State的已有绑定；之后普通清单路径保持。
+
 2026-09-09：survey按功能结构收束，截断只允许调查、不强制遍历全部数据/参数；同质结构已明确则完成并注明范围。
 pending上下文中的“已知页面无增量可省略清单”只适用于已完成清点的State；未完成survey仍须提交完成标志。
 原滚动证据、Region owner、坐标与前后效果检查保留；新指引不把图中未见值当作已观察。

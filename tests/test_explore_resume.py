@@ -6,7 +6,7 @@ import pytest
 from gui_rewalk.src.core.explore.contracts import parse_turn
 from gui_rewalk.src.core.explore.inventory import apply_page_report
 from gui_rewalk.src.core.explore.ledger import ExplorationLedger
-from gui_rewalk.src.core.explore.models import CanonicalOperation, Region
+from gui_rewalk.src.core.explore.models import CanonicalOperation, Region, RegionOccurrence
 from gui_rewalk.src.core.explore.region_review import pending_region_reviews
 from gui_rewalk.src.core.explore.status import build_task_view
 from gui_rewalk import run_visual_traversal
@@ -155,6 +155,30 @@ def test_resume_survey_exits_rediscovery_without_claiming_inventory_complete(tmp
     assert runtime.ledger.survey_task("s1").status == "active"
     assert env.actions == []
     assert build_task_view(runtime.ledger, runtime.ledger.current_task())["kind"] == "survey_page"
+
+
+def test_resume_cannot_reuse_a_complete_state_from_only_one_of_its_regions(tmp_path):
+    ledger = _seed_ledger()
+    ledger.regions["r-other"] = Region("r-other", "Other content", "Independent content")
+    ledger.occurrences["ro-other"] = RegionOccurrence("ro-other", "r-other", "s1", "Other content", "Independent content")
+    ledger.states["s1"].region_occurrence_ids.append("ro-other")
+    prepare_resume_region_rediscovery(ledger)
+    report = {**_report(), "survey_complete": False}
+    report["regions"][0]["region_ref"] = "r1"
+    agent = _Agent([(_turn(screen=_known_screen(), page_report=report), False)])
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(env=env, app_name="fixture", platform="desktop",
+                                 output_root=str(tmp_path), agent=agent, max_actions=1)
+    runtime.ledger = ledger
+    runtime.resume_region_rediscovery_required = True
+    runtime.max_turns = 1
+
+    runtime.run(env._get_obs())
+
+    assert runtime.ledger.current_state_id == ""
+    assert runtime.resume_region_rediscovery_required is True
+    assert env.actions == []
+    assert any("RESUME_STATE_COMPOSITION_UNCONFIRMED" in str(e["payload"]) for e in runtime.ledger.events)
 
 
 def test_resume_can_use_observed_intermediate_control_without_verified_route(tmp_path):
@@ -471,6 +495,32 @@ def test_resume_partial_region_can_execute_before_full_inventory(tmp_path):
     assert runtime.resume_region_rediscovery_required is False
     assert agent.contexts[1]["当前任务精确卡"]["kind"] == "explore_operation"
     assert result.status == "partial"
+
+
+def test_known_state_resume_ignores_unrequested_control_inventory(tmp_path):
+    ledger = _seed_ledger()
+    old_target = ledger.operations["o1"].target
+    prepare_resume_region_rediscovery(ledger)
+    report = _turn(screen=_known_screen(), page_report=_report())["page_report"]
+    report["regions"][0]["region_ref"] = "r1"
+    report["regions"][0]["elements"][0]["element_ref"] = "el-foreign"
+    report["regions"][0]["elements"][0]["operations"][0]["operation_ref"] = "co-foreign"
+    env = _Env(_png("white"), _png("white"))
+    runtime = ExplorationRuntime(env=env, app_name="fixture", platform="desktop", output_root=str(tmp_path),
+        agent=_Agent([(_turn(screen=_known_screen(), page_report=report), False)]), max_actions=1)
+    runtime.ledger = ledger
+    runtime.resume_region_rediscovery_required = True
+    runtime.max_turns = 1
+
+    runtime.run(env._get_obs())
+
+    assert runtime.resume_region_rediscovery_required is False
+    assert runtime.ledger.current_state_id == "s1"
+    assert runtime.ledger.operations["o1"].target == old_target
+    assert "el-foreign" not in runtime.ledger.elements
+    assert len(runtime.ledger.operations) == 1
+    assert any(e["kind"] == "resume_known_state_inventory_ignored" for e in runtime.ledger.events)
+    assert env.actions == []
 
 
 def test_resume_can_recover_before_finding_a_route_region(tmp_path):

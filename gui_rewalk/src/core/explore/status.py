@@ -452,8 +452,11 @@ def build_task_view(
             "instruction": (
                 "这是重启后的最新截图，不沿用旧位置。只需在 page_report "
                 "确认目标或路线起点的当前可交互 Region 和操作；若认为是"
-                "已知区块，引用其 region_ref 供审核。Page/State 只作组织，"
-                "不必重新完整清点。其余内容未清点时保持 survey_complete=false，"
+                "已知区块，引用其 region_ref 供审核。局部观察不能证明整个旧State相同："
+                "复用已完成State时按新图确认全部Region引用，elements/region_operations留空，"
+                "沿用该State已有控件；此恢复轮多报的控件只留审计，不修改目录。"
+                "只确认局部或组合不同时用new_state且state_ref为空，仍可复用Region。"
+                "其余内容未清点时保持 survey_complete=false，"
                 "提交清单时 action=null，取得当前 binding 后即可继续原任务。"
                 "找不到目标或路线起点时，可先用空 owner 的非滚动恢复动作；"
                 "恢复结果正常结算，之后再根据新截图确认区块。"

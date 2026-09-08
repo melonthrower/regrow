@@ -13,7 +13,7 @@
 本轮已对齐的 Region 遍历、共享组件、动作因果、经验复用及分支采集设计，连同当前代码位置和实现差距，
 见 [REGION_TRAVERSAL_ALIGNMENT.md](REGION_TRAVERSAL_ALIGNMENT.md)。其中目标描述不代表已实现行为。
 
-截止前的已批准实验顺序与硬里程碑见 [ICLR 2027 实验执行方案](ICLR2027_EXPERIMENT_PLAN.md)。
+已批准的实验优先级与产物要求见 [ICLR 2027 实验执行方案](ICLR2027_EXPERIMENT_PLAN.md)，各阶段不设最迟日期，要求尽快连续推进。
 该文档是执行计划，不是新的运行合同或完成证据；新对话从其中尚未完成的最早里程碑开始。
 
 ## 2026-09-08 逐项反馈检查

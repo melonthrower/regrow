@@ -569,6 +569,24 @@ def build_task_view(
                 and operation.parameter_status == "unknown"),
         })
         result["source_state_refs"] = source_states
+        source_bindings = []
+        for state_id in source_states:
+            if state_id == ledger.current_state_id:
+                continue
+            binding = current_operation_binding(
+                ledger, task.operation_id, state_id=state_id)
+            if binding is not None:
+                source_bindings.append({
+                    "state_ref": state_id, "region_ref": binding.region_id,
+                    "owner_ref": (binding.element_id if binding.scope == "element"
+                                  else binding.region_id),
+                })
+        if source_bindings:
+            result["known_source_bindings"] = source_bindings
+            result["source_binding_note"] = (
+                "仅列本任务在已知来源State的历史owner，不证明当前可见。"
+                "最新截图确认到达对应State且该控件可交互后才复制其owner；"
+                "尚未到达不能使用，不借用另一State的同名按钮。")
         result["required_region_ref"] = (
             source_operation.region_id if source_operation else "")
         region_route = plan_region_route(
@@ -650,8 +668,8 @@ def build_task_view(
         else:
             result["instruction"] = (
                 binding_instruction +
-                "该操作已经由框架派发，本轮就是页面清单后的执行轮，"
-                "不要再等待下一轮派发。先在最新截图中确认精确目标可见且能直接"
+                "本任务用于发现未知功能及必要连接；派发不要求重复点击已选中入口"
+                "或验证已知结果。先在最新截图中确认精确目标可见且能直接"
                 "接收交互。若打开的菜单或模态弹层仍在前景，不执行其后的背景控件，"
                 "即使控件未被几何遮挡；先用 route/recover 关闭临时层。否则满足时"
                 "用 purpose=execute，不可见时先准备，不能沿用旧 State 的坐标。"

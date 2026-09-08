@@ -129,6 +129,21 @@ def test_pending_context_marks_source_inventory_as_before_only():
     assert context["当前页面已登记内容"] == {}
 
 
+def test_task_keeps_the_known_destination_owner_without_claiming_arrival():
+    ledger, task = _ledger_with_current_canonical_binding()
+    before_state = ledger.current_state_id
+    before_operation = ledger.operations[task.operation_id].status
+    card = build_task_view(ledger, task)
+
+    assert card["known_source_bindings"] == [
+        {"state_ref": "s1", "region_ref": "r1", "owner_ref": "el1"}]
+    assert card["current_state_ref"] == before_state == "s2"
+    assert card["element_ref"] == "el2"
+    assert "不证明当前可见" in card["source_binding_note"]
+    assert ledger.current_state_id == before_state
+    assert ledger.operations[task.operation_id].status == before_operation
+
+
 def test_shared_region_is_not_arrived_without_target_operation_context():
     ledger = _contextual_region_route_ledger()
 

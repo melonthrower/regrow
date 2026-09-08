@@ -132,6 +132,34 @@ def test_region_identity_accepts_trigger_result_as_separate_surface(tmp_path):
     assert restored.transitions[0].hidden_region_ids == []
 
 
+@pytest.mark.parametrize("source_valid", [True, False])
+def test_different_candidate_does_not_cancel_a_separately_grounded_reveal(source_valid):
+    runtime, payload = _region_reveal_runtime()
+    runtime.ledger.regions["r3"] = Region("r3", "Other toolbar", "Unrelated candidate")
+    payload["known_region_candidates"].append({
+        "known_region_ref": "r3", "name": "Other toolbar", "operations": [],
+    })
+    if not source_valid:
+        payload["source_transition"]["operation_ref"] = "missing-operation"
+    result = {"decisions": [{
+        "current_region_ref": "r2", "decision": "separate",
+        "component_relation": "different_component",
+        "causal_relation": "known_operation_reveals_current",
+        "known_region_ref": "", "shared_operations": [],
+        "reason": "Different from the candidate toolbar; the actual source action revealed this surface.",
+    }]}
+    if not source_valid:
+        with pytest.raises(ValueError, match="exact incoming Transition"):
+            apply_region_identity_result(runtime.ledger, result=result, payload=payload,
+                                         allowed_known={"r1", "r3"}, current_region_ids=["r2"])
+        assert runtime.ledger.transitions[0].revealed_region_ids == []
+    else:
+        applied = apply_region_identity_result(runtime.ledger, result=result, payload=payload,
+                                              allowed_known={"r1", "r3"}, current_region_ids=["r2"])
+        assert applied.transitions[0].revealed_region_ids == ["r2"]
+        assert set(applied.regions) == {"r1", "r2", "r3"}
+
+
 def test_region_review_collapses_duplicate_levels_for_same_operation_pair():
     ledger = ExplorationLedger()
     ledger.pages["p1"] = Page("p1", "Clock", "测试页面", ["s1", "s2"])

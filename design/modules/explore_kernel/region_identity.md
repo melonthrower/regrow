@@ -8,6 +8,12 @@
 
 ## 当前方法
 
+2026-09-09：比较候选与真实动作来源可能是不同 Region。`separate + different_component/member_or_subregion`
+不再强制 causal_relation=none；与比较候选不同，不排除 source_transition 中另一操作显露当前组件。
+显露仍逐项验证真实 Attempt、来源/目标 State、Operation/来源 Region和目标区块存在性；来源无效不能补边。
+reuse仍不得同时声明跨组件显露，trigger_or_result仍要求明确方向；没有共享依据仍不合并 Operation。
+Android Timer原0033/0034两份回复已在新校验下原样离线通过，无新模型/GUI；这不替代视觉准确性评估。
+
 实现分为两处：`region_review.py` 从 ledger 和保存截图准备候选，调用现有 Agent 的身份审核接口，
 校验结果并返回处理后的 ledger；`regions.py` 负责引用与已批准身份的确定性合并。
 `runtime.py` 只决定何时调用和接受返回账本，不把整个运行对象传入审核模块。

@@ -346,10 +346,12 @@ def test_main_prompt_distinguishes_functions_data_and_parameters():
     assert "ElementOperation 保留在 Element 上" in MAIN_SYSTEM_PROMPT
     assert "不要为了概括 Region 功能而复制" in MAIN_SYSTEM_PROMPT
     assert "region_operations 只登记直接作用于整个 Region" in MAIN_SYSTEM_PROMPT
-    assert "普通纵向列表的 up/down scroll 登记为 record" in MAIN_SYSTEM_PROMPT
-    assert "横向翻卡或分页若会改变功能结构" in MAIN_SYSTEM_PROMPT
-    assert "完整、静态且没有这些滚动证据的视图" in MAIN_SYSTEM_PROMPT
-    assert "不得为了测试可能存在的隐藏交互而虚构 scroll" in MAIN_SYSTEM_PROMPT
+    assert "普通纵向up/down scroll登记为record" in MAIN_SYSTEM_PROMPT
+    assert "横向翻卡或分页改变功能结构才可explore" in MAIN_SYSTEM_PROMPT
+    assert "无滚动证据的完整静态视图直接true，不虚构scroll" in MAIN_SYSTEM_PROMPT
+    assert "不要求滚到底" in MAIN_SYSTEM_PROMPT
+    assert "同质列表的结构、代表控件和操作已明确即可true" in MAIN_SYSTEM_PROMPT
+    assert "仍有异质功能或未知结构才继续有依据的滚动" in MAIN_SYSTEM_PROMPT
     assert "page_report.survey_complete=true 时 action 必须为 null" in MAIN_SYSTEM_PROMPT
     assert "toast、tooltip、装饰" in MAIN_SYSTEM_PROMPT
     assert "触发按钮仍是来源 Region 的 Element" in MAIN_SYSTEM_PROMPT
@@ -548,9 +550,9 @@ def test_contract_allows_empty_input_text():
     assert "之后的 survey 帧只补报新发现或变化" in MAIN_SYSTEM_PROMPT
     assert "会解锁后续核心操作的安全前置输入仅标为 record" in MAIN_SYSTEM_PROMPT
     assert "当前截图中不存在、只在旧截图出现过的目标" in MAIN_SYSTEM_PROMPT
-    assert "只有最新截图出现内容截断、滚动条" in MAIN_SYSTEM_PROMPT
+    assert "截断、滚动条或连续延伸只说明可调查" in MAIN_SYSTEM_PROMPT
     assert "普通选项本身仍应 record" in MAIN_SYSTEM_PROMPT
-    assert "任何 scroll 都必须填可见且已登记的 region_ref" \
+    assert "任何scroll都须填已登记且可见的region_ref" \
         in MAIN_SYSTEM_PROMPT
     assert "action 不输出 Operation/Task 编号或动作 purpose" in MAIN_SYSTEM_PROMPT
     assert "即使控件未被几何遮挡" in MAIN_SYSTEM_PROMPT

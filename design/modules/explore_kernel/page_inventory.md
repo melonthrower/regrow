@@ -46,9 +46,10 @@ Region。toast、tooltip、一次性提示和装饰不登记。Region 名称描�
 共同出现/消失、服务于该对象并可独立完成用户任务的完整编辑或详情上下文，即使它内联显示在列表成员内部，也必须
 登记为独立结果 Region。触发展开的 Element 继续属于来源列表 Region，两者通过真实 ActionAttempt/Transition 和
 Region Reviewer 的 `trigger_or_result` 因果关系连接，不能把新结果 Region 的内部 Operation 挂回来源列表。
-若屏幕底边仍截断应用内容，保持 `survey_complete=false`。首份不完整清单允许 `action=null`，先由框架分配 Region/Operation ref；
-之后用当前可见 Region 的 `region_ref` 作为 owner 调查滚动。只有重复数据实例的后续结构和操作同质时，才可代表停止；
-不同功能入口必须继续逐项登记，不能因列表样式相同而省略。
+内容截断或滚动条只说明允许有依据的调查，不要求穷举到底。`survey_complete`表示功能结构已清点；
+同质数据/参数列表的结构、代表控件和操作已明确时即可完成，并在coverage_note说明未穷举全部值。
+仍有异质功能或未知结构时继续调查。首份不完整清单允许action=null取得引用，随后用已登记且可见的Region滚动；
+不同功能入口必须逐项登记，不能因列表样式相同而省略。无新增控件不阻止提交survey_complete来收束已完成的调查。
 已有清单后，重复提交相同不完整清单且没有调查或恢复动作会被拒绝。确认覆盖充分时提交 `survey_complete=true` 和
 `action=null`，不等待框架替 Luna判断。
 每次清单接受后，框架记录本帧实际报告的 Region/Operation 与截图引用。普通调查的新 Region 累计到清点完成后

@@ -322,7 +322,7 @@ def test_page_inventory_creates_tasks_and_preserves_offscreen_facts():
     assert revisited.status == "active"
     task_view_runtime = object.__new__(ExplorationRuntime)
     task_view_runtime.ledger = deferred
-    assert "不能再次 deferred" in build_task_view(task_view_runtime.ledger,
+    assert "前置操作已record也可用于准备" in build_task_view(task_view_runtime.ledger,
         revisited, rediscovering=getattr(task_view_runtime, "resume_region_rediscovery_required", False))["instruction"]
 
     routed = ledger.clone()
@@ -624,11 +624,11 @@ def test_vertical_region_scroll_is_recorded_without_duplicate_operation_task():
     runtime = object.__new__(ExplorationRuntime)
     runtime.ledger = applied.ledger
     task = applied.ledger.survey_task("s1")
-    assert "普通纵向 Region scroll 用 handling=record" in build_task_view(runtime.ledger,
+    assert "普通纵向scroll记record" in build_task_view(runtime.ledger,
         task, rediscovering=getattr(runtime, "resume_region_rediscovery_required", False))["instruction"]
-    assert "完整静态视图直接 survey_complete=true" in build_task_view(runtime.ledger,
+    assert "结构与操作已明确即可survey_complete=true" in build_task_view(runtime.ledger,
         task, rediscovering=getattr(runtime, "resume_region_rediscovery_required", False))["instruction"]
-    assert "survey_complete=true 时 action 必须为 null" in build_task_view(runtime.ledger,
+    assert "survey_complete=true时action=null" in build_task_view(runtime.ledger,
         task, rediscovering=getattr(runtime, "resume_region_rediscovery_required", False))["instruction"]
 
 

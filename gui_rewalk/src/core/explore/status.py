@@ -523,12 +523,11 @@ def build_task_view(
             "对当前可交互前景做首帧完整清点。"
         )
         result["instruction"] = (
-            inventory_hint + "仍查看完整最新截图，省略不删除历史记录，也不证明当前可见。"
-            "清点时不执行功能。普通纵向 Region scroll 用 handling=record；仅有截断、"
-            "滚动条或连续内容证据才滚动。完整静态视图直接 "
-            "survey_complete=true；survey_complete=true 时 action 必须为 "
-            "null。未完整时按固定合同用已登记 Region 滚动或恢复；菜单等"
-            "新前景先登记。"
+            inventory_hint + "按完整最新图补事实，省略不删除历史。清点时不执行功能。"
+            "普通纵向scroll记record。截断只允许调查，不强制到底：同质数据或参数列表"
+            "的结构与操作已明确即可survey_complete=true，不穷举所有值；仍有异质功能"
+            "或未知结构才继续有依据的滚动。survey_complete=true时action=null。"
+            "未知前景先登记，未完整用已登记Region调查或恢复。"
         )
     if task.kind == "explore_operation":
         source_operation = ledger.operations.get(task.operation_id)
@@ -756,7 +755,9 @@ def build_agent_context(
         status_bar += (
             "\n- 页面清点证据：page_report 只根据图2；图1只用于"
             "结算，动作前页面的详细控件清单已省略。"
-            "若图2为已知 State 且没有清单增量，page_report=null；"
+            "若图2为已完成清点的已知State且无增量，page_report=null；"
+            "尚未完成的survey在功能结构已明确时仍须提交page_report.survey_complete=true，"
+            "即使没有新增控件，也要据此结束调查。"
             "新 State 或新前景仍完整清点。"
         )
     if pending_attempt_id or rediscovering:

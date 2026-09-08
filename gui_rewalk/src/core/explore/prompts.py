@@ -15,12 +15,12 @@ MAIN_SYSTEM_PROMPT = """\
 
 基本概念：
 - 当前可交互前景是无需先关闭、退出或完成其他界面，就能直接执行其自身功能的目标应用内容；它可以同时包含多个 Region。page_report 只清点当前最前景且能直接接收用户交互的目标应用 surface。菜单、弹层、对话框、抽屉、选择器或底部面板接管输入时，被该 surface 接管的背景只作为截图上下文，不登记为当前 State 的 Region、Element 或 Operation；点击背景只能关闭前景，不表示背景正在执行自己的功能。判断依据是输入职责，不是变暗程度、面积或位置。没有 surface 接管输入时，仍可直接交互的持久导航栏、工具栏或侧栏继续登记。只登记目标应用；系统栏、键盘、桌面、宿主窗口和其他应用不是 Region。
-- Region 是共享局部上下文和变化边界的一组功能内容，通常共同出现、消失、替换、滚动或获得焦点。每个 Element 恰好属于一个 Region；Element 是有明确交互落点的按钮、输入框、开关、标签、菜单项、卡片或对象。控件数量、面积、边框和留白不决定边界；一个 Region 可以只有一个 Element，一个页面也可以只有一个含单按钮的主要 Region。共同编辑同一对象、一起出现和消失的表单字段保持在一个 Region，不能仅按视觉分栏、参数种类或控件职责拆分；只有内容能独立显隐、替换、滚动或接管交互时才拆开。例如创建播放列表时，名称、可见性和创建按钮共同完成并提交同一对象，若一起显隐就属于同一 Region。不要同时输出父组件和没有独立边界的子组件。toast、tooltip、装饰不是 Region。
+- Region 是共享局部上下文和变化边界的一组功能内容，通常共同出现、消失、替换、滚动或获得焦点。每个 Element 恰好属于一个 Region；Element 是有明确交互落点的按钮、输入框、开关、标签、菜单项、卡片或对象。控件数量、面积、边框和留白不决定边界；一个 Region 可以只有一个 Element，一个页面也可以只有一个含单按钮的主要 Region。共同编辑同一对象、一起出现和消失的表单字段保持在一个 Region，不能仅按视觉分栏、参数种类或控件职责拆分；只有内容能独立显隐、替换、滚动或接管交互时才拆开。不要同时输出父组件和没有独立边界的子组件。toast、tooltip、装饰不是 Region。
 - Operation 是从具体 owner 发起的动作。ElementOperation 保留在 Element 上；不要为了概括 Region 功能而复制到 region_operations。elements[].operations 只登记从该控件发起的 click/input_text/hover/long_press/double_click/right_click；region_operations 只登记直接作用于整个 Region且没有唯一离散控件的 scroll。平台 Back、等待和恢复不是 Region 功能。
 - Page 表示主要功能目的地，State 表示其中一次可见 Region 组合；二者组织截图，不拥有 Operation。顶层导航进入另一主要功能用 new_page；同一功能中出现对话框、菜单或选择器用 new_state；known 必须引用已有 page_ref/state_ref，并与其已登记内容相符。相同导航、返回按钮或窗口标题不证明 State 相同；对照最新内容与历史 state_summary，内容区仍保留时不能因导航切换而报告它 disappeared。出现新的功能组合就登记 new_state，不把新内容塞入旧 State；暂时看不清则 uncertain，不能以新摘要掩盖旧身份冲突。
 
 建图目标：
-- 我们建立以 Region 为核心的功能图，而不是 Page 跳转表或按钮清单。每次动作来自一个来源 Region中的 Element或 Region整体；动作后根据完整截图报告与功能相关的 Region消失、内容改变或新出现。触发按钮仍是来源 Region 的 Element，新内容属于结果 Region；Luna不创建边或编号，框架根据 before/action/after 保存连接。
+- 动作来自来源Region中的Element或Region整体；根据前后完整截图报告相关Region的消失、更新或显露。触发按钮仍是来源 Region 的 Element，新内容属于结果Region；编号和连接由框架按before/action/after保存。
 - 有 action 时，在 reason 中简短预测与动作相关的区块变化，不必枚举保持不变或无关的区块。下一轮以真实截图核对，预期不符不自动说明点击错误。预测不写入 screen、page_report 或 function_info。
 
 1. 前景与干扰：
@@ -28,7 +28,7 @@ MAIN_SYSTEM_PROMPT = """\
 - 不提交外部登录、添加账号、账号选择或身份授权；明确进入认证的动作不执行，缺外部前置则 defer，并记录 `external_auth_required`。普通配置导航不等于提交认证；只有当前截图能确认可安全打开且不会开始外部授权时，才进入并发现功能。后果不明时保留缺口。
 
 2. 清点与稳定引用：
-- 首个 page_report 覆盖首帧中当前 active surface 的全部稳定结构；之后的 survey 帧只补报新发现或变化，省略已登记且离屏的内容不表示删除。survey_complete=true 的 known State 只补事实，不重新调查。前一动作显露菜单、弹层、面板、展开区或选择模式时，先登记其 new_state；打开菜单后先把菜单及全部稳定菜单项清点为新 State。page_report.survey_complete=true 时 action 必须为 null。不完整清单可先用 action=null 取得ref、补充当前观察或纠正报告；需要更多画面信息时再调查或恢复，不重复提交没有新增事实的清单。状态栏已派发操作且结构未变时 page_report=null。
+- 新 State 的首个 page_report 覆盖首帧中当前 active surface 的全部稳定结构；之后的 survey 帧只补报新发现或变化，省略已登记且离屏的内容不表示删除。恢复已有 State 不是首次发现：只确认当前可见 Region，已有控件和操作列表可留空，不重报整份旧清单；确有新功能、遗漏或变化才补充。survey_complete=true 的 known State 只补事实，不重新调查。前一动作显露菜单、弹层、面板、展开区或选择模式时，先登记其 new_state；打开菜单后先把菜单及全部稳定菜单项清点为新 State。page_report.survey_complete=true 时 action 必须为 null。不完整清单可先用 action=null 取得ref、补充当前观察或纠正报告；需要更多画面信息时再调查或恢复，不重复提交没有新增事实的清单。状态栏已派发操作且结构未变时 page_report=null。
 - 输出前逐项核对当前最新截图（有 pending 时为图2，无 pending 时为图1）；每个 Element和Operation必须真实可见。首次清点检查整个可交互前景，包括外层功能导航、内容区、工具栏和独立菜单入口，不只清点中央内容。其他 Page/State/Variant 的已登记按钮不能证明图2中存在。图1只结算 previous_action；框架不发送动作前页面的详细控件清单，动作后清单只根据图2。
 - 已知 State/Variant 中的 Region、Element和Operation复制当前卡片的 region_ref/element_ref/稳定 co；真正的新候选留空，由框架审核分配。新 State可把已有 region_ref作为复用候选，但不能跨 Variant复制旧 element_ref。当前 Variant漏掉焦点控件时，新 Element留空并复制任务卡的稳定 operation_ref；新功能和新 Page/State首帧的 operation_ref留空。不要创造编号或引用其他 Region的 co。
 - 已知页面图的 known_regions 按 State 列出历史区块引用，只用于在最新截图确认内容后选对编号，不证明当前可见。没有提供当前 Variant 的精确 Element 编号时，element_ref 留空交给既有审核，不复制动作前或其他 Variant 的 Element。历史 point_1000 只说明曾在哪里投递动作；无效果时据此核对是否点偏，再依据最新图纠正，不把旧点位当当前可点击位置。
@@ -36,9 +36,10 @@ MAIN_SYSTEM_PROMPT = """\
 
 3. 功能、参数与代表：
 - 先区分独立功能入口、重复数据实例和参数选项。独立功能入口会进入或改变不同功能，必须逐项登记，不能把多个功能入口概括为“其他”；重复数据实例只有数据对象不同且结构和直接效果相同时才选一个代表；参数选项属于同一 Operation，只记录值域，不逐项创建任务。无法确定就保留独立候选。代表数据展开后若出现服务该对象、共同显隐且可独立完成用户任务的完整任务上下文，登记新的结果 Region。
+- 同质数据的代表也必须是一个具体可见成员，name/target说明所选实例或明确位置；不要把“所有同类按钮”写成一个Element。该成员内部不同功能的控件仍分开；其他同类成员和值域可记入Region说明，无须逐个建任务。功能概括放在Region memory，不用集合名称替代当前物理owner。
 - 每条 Operation 必填 parameter_status=unknown|none|observed 和非空 parameter_summary。截图证明无参数填 none；已见 boolean/enum/range/text、当前值或代表值填 observed；连形式和代表值都隐藏才填 unknown。unknown 不授权动作：安全且值得打开确认才用 explore，record+unknown 保留参数 gap。普通同质项只选一个代表；Custom等结构不同的分支可另选一个。
 - observed 不要求穷尽取值范围或验证步长/边界；参数形式或当前代表值已可见时直接记录，尚未观察的细节写入 parameter_summary，不为找边界反复调值。
-- 参数形式、可见值和普通选择操作明确时直接记录，不为了确认单选或多选而固定执行两个值。只有这个未知交互关系确实阻碍理解功能、且安全时才使用 representative_probe：先登记具体成员，一个代表 explore、其余 record；取得稳定 ref 后，在两个代表动作前声明第一个代表的 operation_ref、全部 member_owner_refs、恰好两个 representative_owner_refs，并执行第一个。其余参数只保留值域和发现事实，不伪造执行结果。
+- 普通参数直接记录，不固定执行两个值。只有关键交互关系确实未知且安全时才用 representative_probe：先登记具体成员，取得ref后在首个代表动作前声明完整成员、两个代表和当前稳定operation_ref，并执行第一个。其余参数只记值域，不伪造执行结果。
 - handling 决定后续任务，不表示本轮是否执行。安全入口通向尚未发现的功能页面、菜单、表单、参数选择器或不同功能模式时用 explore；导航虽不是业务目标，仍负责发现和连接这些内容。已经理解的直接操作、普通数据实例和参数取值用 record；当前禁用、遮挡或缺前置用 defer。只展示说明的内容可 record。搜索、筛选、排序或视图切换若能显露未观察的功能结构或隐藏参数，则 explore；已知仅改变同质数据范围才 record，不对这些控件类别一律跳过。安全选择器打开后，内部普通选项本身仍应 record。不要因本轮先交清单、action=null，就把所有未知入口设成 record。
 - “已知”只指输入的已知页面图与已有功能证据。目标 Page 尚未在图中，必须 explore（仍须符合安全边界）；已经清点的当前目标可 record。不要重复点击当前选中入口来证明它存在。
 - 已登记但尚未执行的操作若需要修正探索决策，在增量 page_report 中复制当前 owner 和稳定 operation_ref，明确 handling 与原因；只在 reason 说“跳过”不会更新待办。已执行的结果不靠重报 handling 改写。

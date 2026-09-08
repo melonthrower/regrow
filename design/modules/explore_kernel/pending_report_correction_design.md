@@ -4,6 +4,12 @@
 
 ## 当前提交边界（2026-09-09）
 
+`settle_completed_actions`将可选观察与必需动作事实区分：function_info中的不存在/前后不可见Region
+不写memory，仅留下function_note_rejected事件；已知参数Operation的多余parameter_info留下
+parameter_info_ignored_not_requested事件，不覆盖来源参数。合法owner动作可继续结算。
+错误owner/primitive、unknown操作必需参数和代表项必需的有效Region说明继续拒绝；拒收可选笔记不能绕过这些检查。
+这些事件随通过校验的临时账本提交，无效候选内容不进入功能图。新State身份、清单及Region效果校验保持。
+
 下文早期的动作/清单一体提交对未知落点仍有效。已知 State 新增严格例外：
 runtime._settle_with_deferred_inventory 在 page_report 错误时独立重做本地结算校验；
 仅允许已有 State/Region、已绑定 Operation、合法 owner/primitive/参数/代表回执及有图证支持的 success。

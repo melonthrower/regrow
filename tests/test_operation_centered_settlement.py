@@ -679,6 +679,50 @@ def test_function_info_can_update_a_known_region_visible_after_the_action():
     assert ledger.regions["r2"].memory == "动作后重新可见的闹钟内容区。"
 
 
+def test_invalid_optional_notes_do_not_block_valid_owner_settlement():
+    ledger = _ledger()
+    ledger.regions["r-other"] = Region("r-other", "Other page", "Not visible", memory="Keep this.")
+    report = PreviousActionReport(
+        attempt_ref="a1", element_actions=(CompletedElementAction("el1", "click", True),),
+        function_info=(FunctionInfoUpdate("r1", "Useful source observation."),
+                       FunctionInfoUpdate("r-other", "Wrong target."),
+                       FunctionInfoUpdate("r-missing", "Invented reference.")),
+        reason="The destination is visible.")
+    result = settle_completed_actions(ledger, ledger.attempts["a1"], report)
+    assert result.operation_refs == ("o1",)
+    assert ledger.operations["o1"].status == "verified"
+    assert ledger.regions["r1"].memory == "Useful source observation."
+    assert ledger.regions["r-other"].memory == "Keep this."
+    assert "r-missing" not in ledger.regions
+    rejected = [e for e in ledger.events if e["kind"] == "function_note_rejected"]
+    assert [e["payload"]["region_ref"] for e in rejected] == ["r-other", "r-missing"]
+
+
+def test_optional_note_rejection_does_not_bypass_owner_validation():
+    ledger = _ledger()
+    report = PreviousActionReport(
+        attempt_ref="a1", element_actions=(CompletedElementAction("el-bad", "click", True),),
+        function_info=(FunctionInfoUpdate("r-missing", "Wrong note."),), reason="Claim.")
+    with pytest.raises(SettlementContractError):
+        settle_completed_actions(ledger, ledger.attempts["a1"], report)
+    assert ledger.operations["o1"].status == "active"
+    assert not any(e["kind"] == "function_note_rejected" for e in ledger.events)
+
+
+@pytest.mark.parametrize("old_status,new_status", [("none", "observed"), ("observed", "none")])
+def test_unrequested_parameter_info_does_not_block_or_relabel_an_owner(old_status, new_status):
+    ledger = _ledger()
+    ledger.operations["o1"].parameter_status = old_status
+    report = PreviousActionReport(
+        attempt_ref="a1", element_actions=(CompletedElementAction("el1", "click", True),),
+        parameter_info=ParameterInfoUpdate(new_status, "Latest observed parameter description."),
+        reason="The actual owner effect is visible.")
+    settle_completed_actions(ledger, ledger.attempts["a1"], report)
+    assert ledger.operations["o1"].parameter_status == old_status
+    assert ledger.operations["o1"].status == "verified"
+    assert any(e["kind"] == "parameter_info_ignored_not_requested" for e in ledger.events)
+
+
 def test_settlement_error_identifies_invalid_owner_field():
     ledger = _ledger()
     report = PreviousActionReport(

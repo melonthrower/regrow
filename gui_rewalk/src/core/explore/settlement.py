@@ -277,6 +277,7 @@ def settle_completed_actions(
                 owner_path=f"previous_action.region_actions[{item_index}].region_ref",
             ))
     memory_updates = []
+    rejected_notes = []
     source_region_refs = {
         occurrence.region_id
         for occurrence in ledger.state_occurrences(attempt.source_state_id)
@@ -288,15 +289,8 @@ def settle_completed_actions(
     for item in report.function_info:
         region = ledger.regions.get(item.region_ref)
         if region is None or item.region_ref not in visible_region_refs:
-            raise SettlementContractError(
-                code="FUNCTION_REGION_NOT_VISIBLE",
-                field_path="previous_action.function_info[].region_ref",
-                expected="Region visible before or after the Attempt",
-                received=item.region_ref,
-                message=(
-                    f"function_info Region {item.region_ref} is not visible "
-                    "before or after the Attempt"),
-            )
+            rejected_notes.append(item)
+            continue
         memory_updates.append((region, item.memory))
     unique_refs = tuple(dict.fromkeys(operation_refs))
     representative_same_kind = report.representative_same_kind
@@ -394,20 +388,26 @@ def settle_completed_actions(
                     "this Operation"),
             )
         if info is not None:
-            if (operation.parameter_status not in {"unknown", info.status}):
-                raise SettlementContractError(
-                    code="PARAMETER_INFO_CONFLICT",
-                    field_path="previous_action.parameter_info.status",
-                    expected=operation.parameter_status,
-                    received=info.status,
-                    message=(
-                        "parameter confirmation conflicts with saved evidence"),
+            if operation.parameter_status != "unknown":
+                ledger.event(
+                    "parameter_info_ignored_not_requested", attempt_id=attempt.attempt_id,
+                    operation_id=operation.operation_id,
+                    parameter_status=info.status, parameter_summary=info.summary,
+                    screenshot_ref=attempt.after_ref,
                 )
-            operation.parameter_status = info.status
-            operation.parameter_summary = info.summary
-            if (attempt.after_ref
-                    and attempt.after_ref not in operation.parameter_evidence_refs):
-                operation.parameter_evidence_refs.append(attempt.after_ref)
+            else:
+                operation.parameter_status = info.status
+                operation.parameter_summary = info.summary
+                if (attempt.after_ref
+                        and attempt.after_ref not in operation.parameter_evidence_refs):
+                    operation.parameter_evidence_refs.append(attempt.after_ref)
+    for item in rejected_notes:
+        ledger.event(
+            "function_note_rejected", attempt_id=attempt.attempt_id,
+            region_ref=item.region_ref, memory=item.memory,
+            visible_region_refs=sorted(visible_region_refs), screenshot_ref=attempt.after_ref,
+            reason="Optional note is not bound to a Region visible before or after; no Region memory was changed.",
+        )
     for region, memory in memory_updates:
         region.memory = memory
     if representative_identity is not None:

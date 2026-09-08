@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import re
 from typing import Any, Dict, List, Mapping, Optional
 
 from .ledger import ExplorationLedger
 from .models import OPEN_OPERATION_STATES, Operation, Task
 from .region_routes import plan_region_route
-from .tasks import directed_state_distances, task_source_states
+from .tasks import deferred_inventory_reports, directed_state_distances, task_source_states
 
 
 def operation_identity_ref(
@@ -296,10 +298,11 @@ def semantic_exploration_focus(
     result = {
         "path": path,
         "goal": (
-            f"探索 {operation.action} {operation.target} 及其显露的功能表面"
+            f"了解“{operation.target}”支持的功能，必要时进入其页面/区块，"
+            "定位 Region 并收集必要参数和真实连接；不以重复验证按钮或穷举参数为目标。"
             if operation is not None else
-            f"清点 {page.name} 的功能表面" if page is not None else
-            "识别并清点当前应用"
+            f"定位 {page.name} 的 Region，记录可用于后续指令组合的功能与必要信息。" if page is not None else
+            "识别当前功能页面并定位 Region，逐步扩展应用功能覆盖。"
         ),
         "region_memories": region_memories,
         "representative_probe": representative_probe,
@@ -503,10 +506,14 @@ def build_task_view(
             "返回 source_state_ref，operation_ref 留空；真实到达后再完成清点。"
         )
     elif task.kind == "survey_page":
+        inventory_hint = (
+            "本 State 已有清单；只补新增、变化或先前遗漏，不要重列未变化的控件。"
+            if source_state is not None and source_state.inventory_passes else
+            "对当前可交互前景做首帧完整清点。"
+        )
         result["instruction"] = (
-            "清点最新截图的可交互前景 Region、ElementOperation 和 "
-            "RegionOperation，不执行功能。首帧列全，后续只补新内容或"
-            "变化。普通纵向 Region scroll 用 handling=record；仅有截断、"
+            inventory_hint + "仍查看完整最新截图，省略不删除历史记录，也不证明当前可见。"
+            "清点时不执行功能。普通纵向 Region scroll 用 handling=record；仅有截断、"
             "滚动条或连续内容证据才滚动。完整静态视图直接 "
             "survey_complete=true；survey_complete=true 时 action 必须为 "
             "null。未完整时按固定合同用已登记 Region 滚动或恢复；菜单等"
@@ -653,6 +660,32 @@ def _agent_region_route_step(
     return projected
 
 
+def _correction_reference_rows(
+    ledger: ExplorationLedger, card: Mapping[str, Any],
+) -> List[Dict[str, Any]]:
+    """Supply exact historical bindings for elements named by the correction."""
+    text = json.dumps(card, ensure_ascii=False)
+    rows = []
+    for ref, element in ledger.elements.items():
+        if not re.search(r"(?<![A-Za-z0-9_-])" + re.escape(ref) + r"(?![A-Za-z0-9_-])", text):
+            continue
+        rows.append({
+            "element_ref": ref, "name": element.name,
+            "region_ref": element.region_id, "variant_ref": element.variant_id,
+            "source_state_refs": list(dict.fromkeys(
+                ledger.occurrences[item].state_id
+                for item in element.source_occurrence_ids if item in ledger.occurrences)),
+            "operations": [{
+                "operation_ref": operation_identity_ref(ledger, operation.operation_id),
+                "action": operation.action, "target": operation.target,
+                "direction": operation.direction,
+                "parameter_status": operation.parameter_status,
+                "parameter_summary": operation.parameter_summary,
+            } for operation in ledger.element_operations(ref)],
+        })
+    return rows
+
+
 def build_agent_context(
     ledger: ExplorationLedger,
     task: Optional[Task],
@@ -723,6 +756,8 @@ def build_agent_context(
         status_bar += (
             "\n- 页面清点证据：page_report 只根据图2；图1只用于"
             "结算，动作前页面的详细控件清单已省略。"
+            "若图2为已知 State 且没有清单增量，page_report=null；"
+            "新 State 或新前景仍完整清点。"
         )
     if pending_attempt_id or rediscovering:
         status_bar += (
@@ -746,11 +781,33 @@ def build_agent_context(
         "当前焦点动作回执": recent_actions(
             ledger, task_id=task.task_id if task else ""),
     }
+    deferred = deferred_inventory_reports(ledger).get(ledger.current_state_id)
+    if deferred is not None:
+        context["待补清单"] = {
+            "state_ref": ledger.current_state_id, "reason": deferred["reason"],
+            "instruction": "这份清单未入库，原动作已经结算，不要重做。可据最新图补报，"
+                           "也可先沿已确认绑定探索其他页面；不得使用被拒绝候选作为执行依据。",
+            "已登记引用": _correction_reference_rows(ledger, {"reason": deferred["reason"]}),
+        }
+    # Remove only exact text duplicates; every binding and parameter stays intact.
+    focus_memories = {item["region_ref"]: item["memory"]
+                      for item in context["探索焦点"]["region_memories"]}
+    for region in context["当前页面已登记内容"].get("regions", []):
+        shared_memory = focus_memories.get(region["region_ref"])
+        for field in ("memory", "summary"):
+            if shared_memory and region.get(field) == shared_memory:
+                region.pop(field)
     correction_card = dict(
         pending_report_correction or {})
     if (correction_card
             and correction_card.get("pending_attempt_ref")
             == pending_attempt_id):
+        references = _correction_reference_rows(ledger, correction_card)
+        if references:
+            correction_card["已登记引用"] = references
+            correction_card["引用说明"] = (
+                "仅供核对纠正中明确提到的 Element 及其历史绑定，不证明当前可见或可点击。"
+                "先依据最新截图确认同一控件，再复制对应 el/co；不是该控件则修正描述，新候选留空。")
         context["合同纠正卡"] = correction_card
     if pending_attempt_id:
         context["待结算动作详情"] = pending_action_record(

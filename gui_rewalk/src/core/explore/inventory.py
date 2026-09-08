@@ -57,6 +57,43 @@ def _validate_unique_element_refs(report: PageReport) -> None:
             seen[ref] = path
 
 
+def _validate_report_operations(ledger: ExplorationLedger, report: PageReport) -> None:
+    """Check existing structural contracts before semantic identity review."""
+    for region in report.regions:
+        for element in region.elements:
+            counts: Dict[Tuple[str, str], int] = {}
+            for operation in element.operations:
+                key = _key(operation.action), _key(operation.direction)
+                counts[key] = counts.get(key, 0) + 1
+            duplicates = [f"{item.action} {item.target}" for item in element.operations
+                          if counts[(_key(item.action), _key(item.direction))] > 1]
+            if duplicates:
+                raise ValueError(
+                    f"区块 {region.name} 的 Element {element.name} 为同一 owner/action "
+                    f"登记了多个 Operation：{duplicates}。"
+                    "若是同一控件的参数值，只保留一个代表动作，参数写入 Region memory；"
+                    "若对应不同交互落点，请拆成独立 Element 并使用各自引用，不能合并独立控件的功能。")
+        groups = [(element.element_ref, element.name, element.operations)
+                  for element in region.elements]
+        groups.append(("", "Region", region.region_operations))
+        for element_ref, name, operations in groups:
+            for operation in operations:
+                if not operation.operation_ref or operation.operation_ref in ledger.canonical_operations:
+                    continue
+                owner = ledger.elements.get(element_ref)
+                owner_operations = ledger.element_operations(element_ref) if owner is not None else []
+                bindings = sorted({item.canonical_operation_id
+                    for item in owner_operations
+                    if owner is not None and owner.region_id == region.region_ref
+                    and _key(item.action) == _key(operation.action)
+                    and _key(item.direction) == _key(operation.direction)})
+                hint = f"该 owner 已登记绑定：{', '.join(bindings)}。" if bindings else ""
+                raise ValueError(
+                    f"operation_ref {operation.operation_ref} 不存在（Region {region.region_ref or region.name}，"
+                    f"Element {element_ref or name}，action={operation.action}）。{hint}"
+                    "已知操作复制当前控件的稳定 co；新操作将 operation_ref 留空供框架登记，不要编造编号。")
+
+
 def _find_occurrence(
     ledger: ExplorationLedger,
     state_id: str,
@@ -323,6 +360,7 @@ def apply_page_report(
         return InventoryResult(False, ledger, issue=f"未知页面状态 {state_id}；清单未写入，请先用 screen 确认已有 State 或报告真实的新 State。")
     try:
         _validate_unique_element_refs(report)
+        _validate_report_operations(ledger, report)
     except ValueError as exc:
         return InventoryResult(False, ledger, issue=str(exc))
     staged = ledger.clone()
@@ -399,12 +437,6 @@ def apply_page_report(
             for item in element_report.operations:
                 key = _key(item.action), _key(item.direction)
                 action_counts[key] = action_counts.get(key, 0) + 1
-            if any(count > 1 for count in action_counts.values()):
-                return InventoryResult(False, ledger, issue=(
-                    f"区块 {region_report.name} 的 Element "
-                    f"{element_report.name} 为同一 owner/action 登记了多个 "
-                    "Operation。参数值应写入 Region memory，并只保留一个代表动作。"
-                ))
             for operation_report in element_report.operations:
                 signature = (
                     _key(region_report.name), _key(element_report.name),

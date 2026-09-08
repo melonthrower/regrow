@@ -58,6 +58,7 @@ from .status import (
 )
 from .tasks import (
     apply_representative_probe,
+    deferred_inventory_reports,
     TaskScheduler,
     logical_task_count,
     task_source_states,
@@ -263,6 +264,16 @@ class ExplorationRuntime:
     def _accept_report_corrections(self, *, interface_changed: bool = False) -> None:
         budget = self._report_budget()
         self._flush_report_corrections()
+        deferred = deferred_inventory_reports(self.ledger)
+        if self.blocked_report_state in deferred:
+            if not interface_changed:
+                return
+            self.ledger.event("report_correction_context_changed",
+                              deferred_state_id=self.blocked_report_state,
+                              current_state_id=self.ledger.current_state_id)
+            budget.reset()
+            self.blocked_report_state = ""
+            return
         if budget.count and (budget.count < budget.limit or interface_changed):
             self.ledger.event("report_correction_resolved", rejected_rounds=budget.count,
                               resolved=True)
@@ -383,6 +394,9 @@ class ExplorationRuntime:
     ) -> None:
         """Discard staged graph facts while retaining the real action evidence."""
         self.ledger = baseline
+        if self._settle_with_deferred_inventory(
+                baseline, turn, error, screenshot=screenshot, frame_ref=frame_ref):
+            return
         budget = self._report_budget()
         budget.required_report = budget.required_report or bool(
             self._report_error_fields(error)["field_path"].startswith("page_report"))
@@ -406,6 +420,75 @@ class ExplorationRuntime:
             )
             if not retry:
                 self._end_report_corrections(turn, task, error, frame_ref=frame_ref)
+
+    def _settle_with_deferred_inventory(
+        self, baseline: ExplorationLedger, turn: AgentTurn, error: Exception,
+        *, screenshot: bytes, frame_ref: str,
+    ) -> bool:
+        """Commit a valid known-state action without publishing a rejected inventory."""
+        if (not self.pending_attempt_id or turn.previous_action is None
+                or turn.page_report is None or turn.screen is None
+                or turn.app_scope != "target_app" or turn.screen.identity != "known"
+                or not self._report_error_fields(error)["field_path"].startswith("page_report")
+                or self.pending_action_error or self.resume_region_rediscovery_required):
+            return False
+        target = baseline.states.get(turn.screen.state_ref)
+        attempt = baseline.attempts.get(self.pending_attempt_id)
+        if (target is None or not target.region_occurrence_ids or attempt is None
+                or attempt.action.get("operation_ref") not in baseline.operations
+                or turn.previous_action.attempt_ref != attempt.attempt_id):
+            return False
+        known_regions = {item.region_id for item in baseline.state_occurrences(target.state_id)}
+        if any(item.region_ref not in known_regions for item in turn.page_report.regions):
+            return False
+        known_effects = []
+        for item in turn.previous_action.region_effects or ():
+            effect = dict(item)
+            index = effect.get("report_index")
+            if index is not None:
+                ref = effect.get("region_ref")
+                if (ref not in baseline.regions or not 0 <= index < len(turn.page_report.regions)
+                        or turn.page_report.regions[index].region_ref != ref):
+                    return False
+                effect["report_index"] = None
+            known_effects.append(effect)
+        location = bind_screen(baseline, turn.screen, screenshot_ref=frame_ref)
+        if not location.ok or location.created_state:
+            return False
+        self.ledger = location.ledger
+        attempt_id = self.pending_attempt_id
+        try:
+            self._settle_pending(replace(turn, page_report=None, action=None),
+                                 screenshot=screenshot, frame_ref=frame_ref, finalize=False)
+            if self.ledger.attempts[attempt_id].outcome != "success":
+                self.ledger = baseline
+                return False
+            if turn.previous_action.region_effects is not None:
+                record_region_effects(self.ledger, attempt_id, known_effects, ())
+        except (TypeError, ValueError):
+            self.ledger = baseline
+            return False
+        self._finish_pending_settlement()
+        self.ledger.event("inventory_report_deferred", state_id=location.state_id,
+                          attempt_id=attempt_id, reason=str(error),
+                          screenshot_ref=frame_ref, candidate_report=asdict(turn.page_report))
+        survey = self.ledger.survey_task(location.state_id)
+        if survey is not None and survey.status in {"pending", "active"}:
+            survey.status = "deferred"
+            survey.reason = "动作已独立结算；未接受清单保留待补，先探索其他可用内容。"
+            if self.ledger.current_task_id == survey.task_id:
+                self.ledger.current_task_id = ""
+        budget = self._report_budget()
+        budget.reject(error, "main_agent")
+        budget.required_report = False
+        self._flush_report_corrections()
+        self.blocked_report_state = location.state_id
+        self.correction = ""
+        self.last_context_task_id = None
+        self.confirmed_state_id = location.state_id
+        self.confirmed_screenshot = screenshot
+        self.artifacts.checkpoint(self.ledger)
+        return True
 
     def _handle_pending_report_rejection(
         self,
@@ -1199,6 +1282,8 @@ class ExplorationRuntime:
     def _inventory_facts(self) -> Dict[str, Any]:
         """Progress comes from bindings and statuses, not rewritten prose."""
         facts = current_page_record(self.ledger)
+        facts["inventory_report_pending"] = (
+            self.ledger.current_state_id in deferred_inventory_reports(self.ledger))
         for key in ("page_name", "page_summary", "state_name", "state_summary"):
             facts.pop(key, None)
         for region in facts.get("regions", []):
@@ -2281,6 +2366,10 @@ class ExplorationRuntime:
                         state_id=self.ledger.current_state_id,
                         region_ids=list(pending_reviews),
                     )
+                if (page_report.survey_complete
+                        and self.ledger.current_state_id in deferred_inventory_reports(self.ledger)):
+                    self.ledger.event("inventory_report_resolved", state_id=self.ledger.current_state_id,
+                                      screenshot_ref=frame_ref, reason="完整清点报告及身份审核已通过。")
                 resumed_task = self.ledger.current_task()
                 if rediscovering and page_report.regions:
                     self.resume_region_rediscovery_required = False

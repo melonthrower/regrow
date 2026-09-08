@@ -1,5 +1,9 @@
 # 内部 Operation Task 与探索焦点
 
+2026-09-09：独立动作结算后的坏清单可使未完成 survey 暂为 deferred，其他已有任务继续。
+deferred_inventory_reports 从既有事件账本派生待补状态，TaskScheduler.gaps 保留 inventory 缺口；
+只有后续完整清点与身份审核成功的 inventory_report_resolved 才消除，不新增任务种类或第二张账本。
+
 2026-09-07：重复选择当前 active 操作不改变任务，运行时按普通继续轮校验动作。选择其他任务失败时区分未知 co、无开放任务、非当前 State 和多个匹配，并明确继续当前任务应留空 next_operation_ref；清点期间允许已有调查动作，不要求用任务切换表达滚动。不新增任务类型或拒绝计数器。
 
 ## 2026-09-07 当前共享入口可继续旧待办

@@ -11,6 +11,17 @@ from .models import Task
 from .settlement import resolve_action_operation
 
 
+def deferred_inventory_reports(ledger: ExplorationLedger) -> Dict[str, dict]:
+    """Unaccepted knowledge stays in the event ledger until a full repair passes."""
+    reports = {}
+    for event in ledger.events:
+        if event["kind"] == "inventory_report_deferred":
+            reports[event["payload"]["state_id"]] = event["payload"]
+        elif event["kind"] == "inventory_report_resolved":
+            reports.pop(event["payload"]["state_id"], None)
+    return reports
+
+
 def register_representative_probe(
     ledger: ExplorationLedger,
     task: Optional[Task],
@@ -490,7 +501,8 @@ class TaskScheduler:
 
     @staticmethod
     def gaps(ledger: ExplorationLedger) -> list[str]:
-        gaps = []
+        gaps = [f"{state_id} inventory: unaccepted report remains for repair"
+                for state_id in deferred_inventory_reports(ledger)]
         for task in ledger.tasks.values():
             if (task.kind != "explore_operation"
                     and task.status in {

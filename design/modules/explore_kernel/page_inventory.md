@@ -1,5 +1,9 @@
 # 页面清点
 
+2026-09-09：同 owner/action 重复与不存在的 operation_ref 在 Element Reviewer 前按原结构规则预检。
+反馈列明冲突目标，区分参数值与独立落点；显式 owner 的错误 co 给出其合法绑定。坏清单仍不入库。
+若页面、Region 与动作回执都可独立确认，runtime 可只结算动作、保留待补 gap；未知落点保持原保护。
+
 2026-09-07：operation_ref 拒绝反馈列出实际所属 Region、scope/action/direction 的期望与收到值，或本地绑定的稳定 co；明确新操作留空、不同控件先纠正 Element，禁止为迁就旧编号改变界面事实。校验条件未放宽。
 
 ## 问题

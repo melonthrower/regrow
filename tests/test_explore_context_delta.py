@@ -1,0 +1,47 @@
+"""Context reductions must preserve binding and pending evidence."""
+from copy import deepcopy
+
+from gui_rewalk.src.core.explore.status import build_agent_context, current_page_record
+from .explore_fixtures import _ledger_with_current_canonical_binding, _seed_ledger
+
+
+def _context(ledger, *, pending="", correction=None):
+    return build_agent_context(ledger, None, "target", app_name="example", platform="desktop",
+        pending_attempt_id=pending, correction="", rejection_count=0, rejection_limit=4,
+        pending_report_correction=correction)
+
+
+def test_correction_includes_only_explicitly_mentioned_element_bindings():
+    ledger, _ = _ledger_with_current_canonical_binding()
+    card = {"pending_attempt_ref": "a-missing", "received": "Cannot bind candidate to el2; do not invent refs."}
+    before = deepcopy(card)
+    context = _context(ledger, pending="a-missing", correction=card)
+    refs = context["合同纠正卡"]["已登记引用"]
+    assert [item["element_ref"] for item in refs] == ["el2"]
+    assert refs[0]["variant_ref"] == ledger.elements["el2"].variant_id
+    assert refs[0]["source_state_refs"] == ["s2"]
+    assert refs[0]["operations"][0]["operation_ref"] == "co1"
+    assert "不证明当前可见" in context["合同纠正卡"]["引用说明"]
+    assert context["当前页面已登记内容"] == {}
+    assert card == before
+
+
+def test_correction_does_not_match_an_element_id_prefix():
+    ledger, _ = _ledger_with_current_canonical_binding()
+    card = {"pending_attempt_ref": "a-missing", "received": "Invalid el20 and co2"}
+    context = _context(ledger, pending="a-missing", correction=card)
+    assert "已登记引用" not in context["合同纠正卡"]
+
+
+def test_compact_context_keeps_operations_and_unique_text():
+    ledger = _seed_ledger()
+    ledger.regions["r1"].memory = "Previously observed behavior and its limitation."
+    full = current_page_record(ledger)
+    context = _context(ledger)
+    region = context["当前页面已登记内容"]["regions"][0]
+    assert "memory" not in region
+    assert context["探索焦点"]["region_memories"][0]["memory"] == ledger.regions["r1"].memory
+    assert region["summary"] == full["regions"][0]["summary"]
+    assert region["elements"] == full["regions"][0]["elements"]
+    assert region["region_operations"] == full["regions"][0]["region_operations"]
+    assert current_page_record(ledger) == full

@@ -1,6 +1,21 @@
 # Pending 报告纠正与死锁收束
 
-最后更新：2026-09-05
+最后更新：2026-09-09
+
+## 当前提交边界（2026-09-09）
+
+下文早期的动作/清单一体提交对未知落点仍有效。已知 State 新增严格例外：
+runtime._settle_with_deferred_inventory 在 page_report 错误时独立重做本地结算校验；
+仅允许已有 State/Region、已绑定 Operation、合法 owner/primitive/参数/代表回执及有图证支持的 success。
+未知 Region 或依赖未确认报告项的效果不放行；重复 report_index 只有明确指向同一已有 region_ref 时可消解。
+
+动作和已知 Region 效果写入账本，坏清单只保留为 inventory_report_deferred 事件，pending 释放，
+同轮 action 丢弃。未完成 survey 可 deferred，让其他已有任务继续；未接纳内容始终形成 inventory gap。
+后续完整清点及身份审核通过才写 inventory_report_resolved；换页只重置纠正上下文，不消除旧缺口。
+未知页面、错误 owner、无效果或不确定动作仍走原三次共享纠正/保守停止路径。
+
+tests/test_explore_observation_boundary.py 覆盖继续合法动作、修复 gap 及不能放行的边界。
+原 a4/a6/a7 保存帧在新流程回放后动作结算、清单仍待补；零新 GUI/模型调用，原记录未改写。
 
 状态：2026-09-01 已实现结构化 settlement错误、合同纠正卡、两轮上限和保守释放。新鲜 supervised Clock partial run 中2个 settlement错误都在第一轮纠正后正常结算，0次预算耗尽、0次重复GUI动作；运行因另一 ambiguous Timer重复问题被Codex停止，不能替代完整或无监督验收。
 

@@ -670,6 +670,8 @@ class RegionGuidedCollector:
                 frame = observation["screenshot"]
                 context = {"instruction": task["instruction"], "current_goal": goal,
                            "condition_check": kind == "condition", "branch_taken": branch,
+                           "completed_goals": [{"region_ref": x["region_ref"], "goal": x["goal"]}
+                                               for x in completed],
                            "regions": [{"region_ref": r.region_id, "name": r.name}
                                        for r in self.ledger.regions.values()],
                            "region_memory": self.ledger.regions[goal["region_ref"]].memory,
@@ -690,6 +692,7 @@ class RegionGuidedCollector:
                                    "外部事件不当成动作效果。condition_check时只在看清条件后填true/false，"
                                    "不确定填null并继续观察，不通过切换被检查控件来判断条件。"
                                    "本轮只执行current_goal，instruction仅说明整体目的，不能自行提前或重复执行其他阶段。"
+                                   "completed_goals是已确认完成的阶段目标，应保持其结果，不能因最近动作没有它们就重做或撤销。"
                                    "若current_goal是定位、展开或观察准备，达到其要求的可见状态即可complete；"
                                    "若是业务目标，须实现所写结果。当前目标完成立即complete=true、action=null，将控制交回框架。"
                                    "完成后来源区块可消失或变为结果区块，按真实结果确认complete，不为保持旧区块可见而回退。"
@@ -721,6 +724,10 @@ class RegionGuidedCollector:
                 if kind == "goal" and decision.get("complete") is True:
                     completed.append({**goal, "complete": True, "reason": decision.get("reason", ""),
                                       "observation": observation})
+                    if trajectory and trajectory[-1].get("committed"):
+                        before_confirmation = trajectory[-1]["observation_before"].get("screenshot")
+                        if before_confirmation and before_confirmation not in goal_frames:
+                            goal_frames.append(before_confirmation)
                     goal_frames.append(frame)
                     queue.pop(0)
                     continue
@@ -754,7 +761,7 @@ class RegionGuidedCollector:
                     response_schema={"type": "object", "properties": {
                         "complete": {"type": "boolean"}, "reason": {"type": "string"}},
                         "required": ["complete", "reason"], "additionalProperties": False},
-                    system_prompt="检查所选分支和共同目标是否有实际截图证据。图按条件和目标完成顺序排列，最后一图是最新画面。历史完成不保证仍成立，核对后续是否撤销了目标；预期不是事实。",
+                    system_prompt="检查所选分支和共同目标是否有实际截图证据。图按条件和目标完成顺序排列，含最近成功动作的提交前帧和完成帧，最后一图是最新画面。提交前参数需结合动作后结果判断，历史完成不保证仍成立，核对后续是否撤销了目标；预期不是事实。",
                     user_prompt=json.dumps({"instruction": task["instruction"], "branch_taken": branch, "condition": task["condition"],
                                             "observed_goals": [{key: value for key, value in item.items() if key != "observation"}
                                                                for item in completed]}, ensure_ascii=False))

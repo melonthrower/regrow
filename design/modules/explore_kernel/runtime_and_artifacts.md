@@ -1,6 +1,7 @@
 # 运行与产物
 
-2026-09-09：恢复提交Region清单前，复用已完成State需满足`validate_resume_state_composition`的完整Region引用集合检查。
+2026-09-09：恢复提交Region清单前，复用已完成State需满足`location.validate_state_composition`的完整Region引用集合检查。
+没有pending动作却要求换到另一已完成State时也运行同一检查；在确认前不把错误位置提交到ledger。
 局部目标Region仍可通过new_state记录；未完成State的补充和无清单的非图恢复不受此完整集合门限制。
 这是声明一致性检查，主Agent仍必须按最新图核对实际组合。已完成State恢复的Element/Operation附带报告
 写入resume_known_state_inventory_ignored审计并排除出本轮清单，沿用其已有目录，不污染旧Variant；

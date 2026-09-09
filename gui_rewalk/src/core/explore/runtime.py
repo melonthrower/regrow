@@ -27,7 +27,7 @@ from .contracts import (ActionRequest, AgentTurn, PageReport, PreviousActionRepo
                         ReportCorrections, ReportCorrectionExhausted)
 from .inventory import apply_page_report
 from .ledger import ExplorationLedger
-from .location import bind_screen
+from .location import bind_screen, validate_state_composition
 from .models import (
     ActionAttempt,
     CanonicalOperation,
@@ -44,7 +44,7 @@ from .region_review import (
     review_region_identity,
 )
 from .regions import merge_operation_identity
-from .resume import prepare_resume_region_rediscovery, validate_resume_state_composition
+from .resume import prepare_resume_region_rediscovery
 from .scope import ScopeGuard
 from .settlement import (
     SettlementContractError,
@@ -2050,11 +2050,17 @@ class ExplorationRuntime:
                 observation = self.env._get_obs() or observation
                 continue
 
-            if self.resume_region_rediscovery_required and turn.page_report is not None:
+            unobserved_state_switch = bool(
+                not self.pending_attempt_id and self.ledger.current_state_id
+                and turn.screen.state_ref in self.ledger.states
+                and turn.screen.state_ref != self.ledger.current_state_id)
+            if ((self.resume_region_rediscovery_required and turn.page_report is not None)
+                    or unobserved_state_switch):
                 try:
-                    validate_resume_state_composition(self.ledger, turn.screen, turn.page_report)
+                    validate_state_composition(self.ledger, turn.screen, turn.page_report)
                 except SettlementContractError as exc:
-                    self.ledger.event("resume_state_composition_rejected", error_code=exc.code,
+                    self.ledger.event("state_composition_rejected", error_code=exc.code,
+                        previous_state_ref=self.ledger.current_state_id,
                         state_ref=turn.screen.state_ref, screenshot_ref=frame_ref)
                     self._reject_observation_report(self.ledger, turn, task, exc,
                         screenshot=screenshot, frame_ref=frame_ref)

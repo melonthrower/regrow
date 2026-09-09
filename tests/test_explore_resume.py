@@ -23,6 +23,7 @@ from .explore_fixtures import (
     _Agent,
     _Env,
     _contextual_region_route_ledger,
+    _ledger_with_current_canonical_binding,
     _known_screen,
     _png,
     _report,
@@ -178,7 +179,7 @@ def test_resume_cannot_reuse_a_complete_state_from_only_one_of_its_regions(tmp_p
     assert runtime.ledger.current_state_id == ""
     assert runtime.resume_region_rediscovery_required is True
     assert env.actions == []
-    assert any("RESUME_STATE_COMPOSITION_UNCONFIRMED" in str(e["payload"]) for e in runtime.ledger.events)
+    assert any("STATE_COMPOSITION_UNCONFIRMED" in str(e["payload"]) for e in runtime.ledger.events)
 
 
 def test_resume_can_use_observed_intermediate_control_without_verified_route(tmp_path):
@@ -521,6 +522,27 @@ def test_known_state_resume_ignores_unrequested_control_inventory(tmp_path):
     assert len(runtime.ledger.operations) == 1
     assert any(e["kind"] == "resume_known_state_inventory_ignored" for e in runtime.ledger.events)
     assert env.actions == []
+
+
+@pytest.mark.parametrize("with_confirmation", [False, True])
+def test_known_state_change_without_an_action_requires_composition(tmp_path, with_confirmation):
+    ledger, held = _ledger_with_current_canonical_binding()
+    ledger.current_state_id = "s1"
+    report = _turn(screen=_known_screen(), page_report=_report(include_start=False))["page_report"]
+    report["regions"][0]["region_ref"] = "r1"
+    screen = {**_known_screen(), "state_ref": "s2"}
+    env = _Env(_png("white"), _png("gray"))
+    runtime = ExplorationRuntime(env=env, app_name="fixture", platform="desktop", output_root=str(tmp_path),
+        agent=_Agent([(_turn(screen=screen, page_report=report if with_confirmation else None), False)]), max_actions=1)
+    runtime.ledger = ledger
+    runtime.max_turns = 1
+
+    runtime.run(env._get_obs())
+
+    assert runtime.ledger.current_state_id == ("s2" if with_confirmation else "s1")
+    assert env.actions == []
+    assert not runtime.ledger.transitions
+    assert runtime.ledger.operations[held.operation_id].status != "verified"
 
 
 def test_resume_can_recover_before_finding_a_route_region(tmp_path):

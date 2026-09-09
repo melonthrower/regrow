@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .contracts import ScreenReport
+from .contracts import PageReport, ScreenReport
 from .ledger import ExplorationLedger
 from .models import Page, PageState, Task
+from .settlement import SettlementContractError
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,31 @@ class LocationResult:
 
 def _name_key(value: str) -> str:
     return " ".join(str(value or "").casefold().split())
+
+
+def validate_state_composition(
+    ledger: ExplorationLedger, screen: ScreenReport, report: PageReport | None,
+) -> None:
+    """A partial Region observation does not establish a complete State identity."""
+    state = ledger.states.get(screen.state_ref)
+    if (state is None or not state.survey_complete
+            or state.page_id != screen.page_ref or screen.identity == "uncertain"):
+        return
+    expected = {item.region_id for item in ledger.state_occurrences(state.state_id)}
+    reported = {item.region_ref for item in report.regions} if report else set()
+    if expected and reported == expected:
+        return
+    raise SettlementContractError(
+        code="STATE_COMPOSITION_UNCONFIRMED", field_path="screen",
+        expected=f"fresh确认完整Region组合 {sorted(expected)}，或用new_state记录局部观察",
+        received=f"State {state.state_id}，本轮Region refs {sorted(reported)}",
+        message=((f"当前位置已确认为{ledger.current_state_id}；若无新结构请保持该State，"
+                  "任务的历史来源编号不是当前位置。" if ledger.current_state_id else "") +
+                 "局部Region或仅改编号不能证明整个已完成State相同。若最新图确为该State，"
+                 "在page_report列出其全部可见Region引用，已知控件/操作列表可空；"
+                 "组合不同或只确认局部时用new_state并将state_ref留空，不改变旧State，"
+                 "不要为凑旧State而复制实际不可见的Region。"),
+    )
 
 
 def bind_screen(
@@ -131,4 +157,4 @@ def bind_screen(
     )
 
 
-__all__ = ["LocationResult", "bind_screen"]
+__all__ = ["LocationResult", "bind_screen", "validate_state_composition"]

@@ -18,9 +18,10 @@ Gmail 场景是简化示例，不假定产品固定布局，也不是应用专�
 减少导航按钮的重复验证，不等于减少页面探索；参数确认也不能扩展成阻止继续发现其他页面的穷举任务。
 共享身份、增量报告、缓存与纠正机制均应服务于这条主线，不取代它成为框架的主要工作。
 
-2026-09-09：局部Region恢复不自动证明整个已完成State身份。`validate_resume_state_composition`检查声明的完整Region组合；
+2026-09-09：局部Region恢复不自动证明整个已完成State身份。`location.validate_state_composition`检查声明的完整Region组合；
 不完整的本次观察可以用新State组织并复用Region，不改变旧State。复用完整State时不重建控件目录，多报候选仅留审计。
 这保留Region优先恢复，同时防止把有/无独立卡片的场景仅凭相同底栏合并。新State和普通清单的owner校验保持。
+同一检查现覆盖无pending动作的已知State改写；历史任务的source_state不能替代最新位置，完整确认可支持自然界面变化。
 
 2026-09-09：`TaskScheduler.choose()`在当前目标无绑定/已验证路线、无pending回执、当前State已清点时，
 可先处理其他具有当前合法binding的pending功能。旧目标保留待办及证据，不以反复进入已验证替代入口强行完成它。

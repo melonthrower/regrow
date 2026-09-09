@@ -2,34 +2,9 @@
 
 from __future__ import annotations
 
-from .contracts import PageReport, ScreenReport
 from .ledger import ExplorationLedger
 from .models import Task
-from .settlement import SettlementContractError
 from .tasks import TaskScheduler
-
-
-def validate_resume_state_composition(
-    ledger: ExplorationLedger, screen: ScreenReport, report: PageReport | None,
-) -> None:
-    """A partial Region observation does not establish a complete State identity."""
-    state = ledger.states.get(screen.state_ref)
-    if (state is None or not state.survey_complete
-            or state.page_id != screen.page_ref or screen.identity == "uncertain"):
-        return
-    expected = {item.region_id for item in ledger.state_occurrences(state.state_id)}
-    reported = {item.region_ref for item in report.regions} if report else set()
-    if expected and reported == expected:
-        return
-    raise SettlementContractError(
-        code="RESUME_STATE_COMPOSITION_UNCONFIRMED", field_path="screen",
-        expected=f"fresh确认完整Region组合 {sorted(expected)}，或用new_state记录局部观察",
-        received=f"State {state.state_id}，本轮Region refs {sorted(reported)}",
-        message=("局部Region恢复不能证明整个已完成State相同。若最新图确为该State，"
-                 "在page_report列出其全部可见Region引用，已知控件/操作列表可空；"
-                 "组合不同或只确认局部时用new_state并将state_ref留空，保留局部恢复，"
-                 "不要为凑旧State而复制实际不可见的Region。"),
-    )
 
 
 def prepare_resume_region_rediscovery(ledger: ExplorationLedger) -> None:
@@ -91,4 +66,4 @@ def prepare_resume_region_rediscovery(ledger: ExplorationLedger) -> None:
     )
 
 
-__all__ = ["prepare_resume_region_rediscovery", "validate_resume_state_composition"]
+__all__ = ["prepare_resume_region_rediscovery"]

@@ -105,7 +105,7 @@ def test_system_target_scope_rejects_model_external_label_without_recovery(
     assert result.status == "complete"
     assert scope.recoveries == 0
     assert env.actions == []
-    assert "系统前景已确认属于目标应用" in agent.contexts[1]["状态栏"]
+    assert "系统确认目标应用在前台" in agent.contexts[1]["状态栏"]
     assert any(
         item["kind"] == "model_external_scope_conflict_rejected"
         for item in runtime.ledger.events

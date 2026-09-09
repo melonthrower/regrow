@@ -15,8 +15,11 @@ def report(owner=''):
 
 
 def test_new_owner_without_actions_is_rejected_by_parser():
-    with pytest.raises(ValueError, match=r'elements\[0\].operations'):
+    with pytest.raises(ValueError, match=r'elements\[0\].operations') as error:
         parse_turn(_turn(screen=_known_screen(), page_report=report()), has_pending_action=False)
+    from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
+    correction = ExplorationRuntime._report_error_fields(error.value)
+    assert correction['field_path'] == 'page_report.regions[0].elements[0].operations'
 
 
 def test_direct_inventory_cannot_register_actionless_owner():

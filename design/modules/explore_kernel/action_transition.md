@@ -1,5 +1,7 @@
 # 动作、自动结算与连接
 
+2026-09-09：显式exploration_goal下不再自动派发旧Operation待办或替换焦点；保留已选活动任务和必要survey，其余由主Agent按范围用next_operation_ref或实际owner动作选择。无Task时可用当前唯一recorded/verified绑定恢复，仍保留绑定与近重复检查。无动作、无新事实的范围决策以scope_idle/partial结束，不冒充全应用完成。无exploration_goal时沿用原自动调度。
+
 最后更新：2026-09-09
 
 已成功的准备操作可以再次以当前合法owner实际执行；不再以“同Focus曾成功”禁止必要导航、连续滚动或参数准备，

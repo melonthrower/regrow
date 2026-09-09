@@ -343,10 +343,20 @@ class TaskScheduler:
                      previous_task_ref=old.task_id if old else "", task_ref=selected.task_id, reason=reason)
         return selected
 
-    def choose(self, ledger: ExplorationLedger) -> Optional[Task]:
+    def choose(self, ledger: ExplorationLedger, *, automatic_operation_selection: bool = True) -> Optional[Task]:
         _reconcile_terminal_operation_tasks(ledger)
         _suppress_verified_canonical_siblings(ledger)
         held = ledger.current_task()
+        if not automatic_operation_selection:
+            if held is not None and held.status == "active":
+                return held
+            survey = ledger.survey_task(ledger.current_state_id)
+            if survey is not None and survey.status in {"pending", "active"}:
+                survey.status = "active"
+                ledger.current_task_id = survey.task_id
+                return survey
+            ledger.current_task_id = ""
+            return None
         if (held is not None and held.status == "active"
                 and held.kind == "explore_operation"
                 and held.operation_id

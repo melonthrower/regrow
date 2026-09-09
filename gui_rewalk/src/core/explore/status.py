@@ -61,7 +61,7 @@ def _task_text(ledger: ExplorationLedger, task: Optional[Task]) -> str:
     if task is None:
         if not ledger.current_state_id:
             return "首次识别并完整清点当前页面"
-        return "暂无可运行任务"
+        return "当前未选择操作"
     if task.kind == "survey_page":
         state = ledger.states.get(task.state_id)
         page = ledger.pages.get(state.page_id) if state else None
@@ -228,6 +228,19 @@ def current_page_record(
             } for operation in ledger.variant_operations(variant.variant_id)
               if operation.scope == "region"],
         })
+        bound = {operation_identity_ref(ledger, operation.operation_id)
+                 for operation in ledger.variant_operations(variant.variant_id)}
+        missing = [{"operation_ref": operation.canonical_operation_id,
+                    "action": operation.action, "target": operation.target,
+                    "scope": operation.scope, "direction": operation.direction}
+                   for operation in ledger.canonical_operations.values()
+                   if operation.region_id == region.region_id
+                   and operation.canonical_operation_id not in bound]
+        if missing:
+            regions[-1]["unbound_known_operations"] = missing
+            regions[-1]["unbound_operations_note"] = (
+                "仅为此Region的历史功能身份，不证明当前可见。若新图确认存在，"
+                "用这些co补登记当前独立控件与动作；不能把co当owner或复制旧控件坐标。")
     return {
         "page_ref": page.page_id,
         "page_name": page.name,
@@ -795,6 +808,13 @@ def build_agent_context(
             ledger, task_id=task.task_id if task else ""),
     }
     if exploration_goal:
+        if task is None:
+            context["探索焦点"]["goal"] = exploration_goal
+            if ledger.current_state_id and not rediscovering:
+                context["当前任务精确卡"] = {"kind": "no_task", "instruction":
+                    "当前未自动派发功能；按探索范围和最新截图选择需要的owner动作。"
+                    "若选择开放操作，框架会将真实动作绑定到该待办；record控件也可用于必要恢复。"
+                    "缺当前绑定先补清单，有pending先回填，不必为执行恢复控件创建新任务。"}
         context["探索范围"] = {"goal": exploration_goal,
             "instruction": "按给定范围选择调查。已登记入口不等于本次都要执行；范围外可保留记录并说明。"
                            "当前焦点不合范围时先恢复或改选。恢复可直接使用当前record控件的owner_ref，不必先派新Task；缺当前绑定先补清单。next_operation_ref只用于改选已有开放待办。"

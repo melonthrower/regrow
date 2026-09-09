@@ -1195,6 +1195,9 @@ class ExplorationRuntime:
             operations = list(region["region_operations"])
             for element in region["elements"]:
                 element.pop("name", None)
+                observation = element.get("last_observation")
+                if isinstance(observation, dict):
+                    element["last_observation"] = observation.get("description", "")
                 operations.extend(element["operations"])
             for operation in operations:
                 if operation.get("parameter_status") in {"none", "observed"}:
@@ -1497,6 +1500,24 @@ class ExplorationRuntime:
             if (action.purpose == "recover"
                     and not action.owner_ref and not action.operation_ref):
                 return ""
+            operation = self.ledger.operations.get(action.operation_ref)
+            if (getattr(self, "exploration_goal", "") and action.owner_ref
+                    and operation is not None and operation.status in {"recorded", "verified"}):
+                try:
+                    expected = resolve_action_operation(
+                        self.ledger, state_id=self.ledger.current_state_id,
+                        owner_ref=action.owner_ref, action=action.kind, direction=action.direction)
+                except ValueError as exc:
+                    return str(exc)
+                if expected == action.operation_ref:
+                    previous = next(reversed(self.ledger.attempts.values()), None)
+                    if (previous is not None and not previous.task_id
+                            and previous.source_state_id == self.ledger.current_state_id
+                            and previous.outcome in {"no_effect", "uncertain"}
+                            and self._near_repeated_detour(previous, action)):
+                        return "上一恢复控件动作无效果或不确定；先核对最新图并纠正落点或恢复条件，不能原样重复。"
+                    return ""
+                return f"action.owner_ref={action.owner_ref} 当前绑定为 {expected}，收到 {action.operation_ref}。"
             return "当前没有可运行任务，只能执行不绑定功能操作的恢复动作"
         if task.kind == "explore_operation":
             requested = action_dict(action)
@@ -1786,10 +1807,12 @@ class ExplorationRuntime:
                 self.artifacts.checkpoint(self.ledger)
                 continue
 
-            task = self.scheduler.choose(self.ledger)
+            task = (self.scheduler.choose(self.ledger, automatic_operation_selection=False)
+                    if self.exploration_goal else self.scheduler.choose(self.ledger))
             if (task is None and not self.pending_attempt_id
                     and self.ledger.current_state_id
-                    and not self.resume_region_rediscovery_required):
+                    and not self.resume_region_rediscovery_required
+                    and not self.exploration_goal):
                 stop_reason = "terminal_gaps" if self.scheduler.gaps(self.ledger) else "complete"
                 break
             if (task is not None and not self.pending_attempt_id
@@ -2498,6 +2521,18 @@ class ExplorationRuntime:
                     self._record_action_rejection(active_task, str(exc))
                     self.artifacts.checkpoint(self.ledger)
                     continue
+                if (self.exploration_goal and active_task is None
+                        and bound_action.operation_ref):
+                    selected = self.ledger.operation_task(bound_action.operation_ref)
+                    if selected is not None and selected.status in OPEN_TASK_STATES:
+                        operation = self.ledger.operations[bound_action.operation_ref]
+                        try:
+                            active_task = self.scheduler.select_visible_operation(
+                                self.ledger, operation.canonical_operation_id, turn.strategy)
+                        except ValueError as exc:
+                            self._record_action_rejection(None, str(exc))
+                            self.artifacts.checkpoint(self.ledger)
+                            continue
                 if (active_task is None
                         and current_survey is not None
                         and current_survey.status in {"pending", "active"}
@@ -2525,8 +2560,14 @@ class ExplorationRuntime:
 
             self.artifacts.checkpoint(self.ledger)
             gaps = self.scheduler.gaps(self.ledger)
+            if (self.exploration_goal and self.ledger.current_task() is None
+                    and not self.pending_attempt_id and not self.resume_region_rediscovery_required
+                    and turn.previous_action is None and not inventory_progress):
+                stop_reason = "scope_idle"
+                break
             if (not self.pending_attempt_id
                     and not self.resume_region_rediscovery_required
+                    and not self.exploration_goal
                     and not any(task.status in OPEN_TASK_STATES
                                 for task in self.ledger.tasks.values())):
                 stop_reason = "terminal_gaps" if gaps else "complete"
@@ -2554,6 +2595,7 @@ class ExplorationRuntime:
             "schema": "modular_completion.v3",
             "status": status,
             "stop_reason": stop_reason,
+            **({"exploration_goal": self.exploration_goal} if self.exploration_goal else {}),
             "actions_used": self.actions_used,
             "model_turns": self.model_turns,
             "pages": len(self.ledger.pages),

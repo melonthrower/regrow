@@ -1,5 +1,7 @@
 # 内部 Operation Task 与探索焦点
 
+2026-09-09：显式exploration_goal下不再自动派发旧Operation待办或替换焦点；保留已选活动任务和必要survey，其余由主Agent按范围用next_operation_ref或实际owner动作选择。无Task时可用当前唯一recorded/verified绑定恢复，仍保留绑定与近重复检查。无动作、无新事实的范围决策以scope_idle/partial结束，不冒充全应用完成。无exploration_goal时沿用原自动调度。
+
 2026-09-09：完成当前State清点且没有未结算Attempt时，若active操作无当前binding、无ready的Region路线，
 而另一个pending操作有合法当前binding，则先探索该可见功能。旧Task和active Operation回pending，已有结果不改，
 写unreachable_focus_parked事件。新目标独立选择，不认作旧目标身份复用或完成；没有替代项、仍有绑定或路线时保持原焦点。

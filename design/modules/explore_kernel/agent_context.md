@@ -1,5 +1,10 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+2026-09-09：`agent.decide()`在动态输入中附最新原图width/height与现有point_1000换算规则。
+有两张pending前后图时，按动作前图尺寸提供上一动作的实际像素落点，不用后图尺寸换算历史动作。
+原上下文不修改，系统Prompt/输出Schema/坐标执行协议不变，不新增角色或目标坐标。
+两组原始失败请求的保存帧对照均取得目标内落点；这只是离线定位证据，实机效果另验。
+
 2026-09-09：同帧Region效果纠正的“保留的已校验清单”只提供位置和Region索引/引用/名称，控件列表不重发。
 主Agent只修region_effects，page_report可空；框架沿用已通过结构/Element检查的部分。若需重判可明确uncertain。
 主Prompt补充已有合同：Element内同一种action不得重复，不同点击落点分开；保持原8500字符上限。

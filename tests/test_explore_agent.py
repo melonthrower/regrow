@@ -32,6 +32,33 @@ def test_parser_retry_hides_old_plan_without_mutating_history_context():
     assert "当前位置" in prompt
     assert "错误的旧计划" in context["状态栏"]
 
+
+def test_main_agent_receives_current_size_and_pending_actual_pixel(tmp_path):
+    from io import BytesIO
+    from PIL import Image
+
+    frames = []
+    for size in ((1280, 800), (720, 1280)):
+        buffer = BytesIO()
+        Image.new("RGB", size).save(buffer, format="PNG")
+        frames.append(buffer.getvalue())
+    context = {"待结算动作详情": {"point_1000": [797, 500]}}
+    captured = {}
+    agent = QwenExplorerAgent.__new__(QwenExplorerAgent)
+    def call(**kwargs):
+        captured.update(kwargs)
+        return _turn(screen=_new_screen(), page_report=_report())
+    agent._call = call
+    agent.decide(context=context, screenshots=frames, has_pending_action=False)
+    prompt = captured["user_prompt"]
+    payload = json.loads(prompt[prompt.index("{"):])
+    geometry = payload["截图坐标"]
+    assert geometry["width"] == 720
+    assert geometry["height"] == 1280
+    assert geometry["pending_action_pixel"] == [1019, 400]
+    assert geometry["pending_image_size"] == [1280, 800]
+    assert "截图坐标" not in context
+
 from gui_rewalk.src.core.explore.status import build_task_view, render_status_bar
 from gui_rewalk.src.core.explore.agent import (
     CodexExplorerAgent,

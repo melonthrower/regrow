@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from io import BytesIO
 from typing import Any, Dict, Mapping, Optional, Sequence
 import base64
 import json
 
 import requests
+from PIL import Image
 
+from .actions import _pixel_point
 from .contracts import AgentTurn, ReportCorrections, parse_turn
 from .prompts import (
     MAIN_SYSTEM_PROMPT,
@@ -224,6 +227,23 @@ class QwenExplorerAgent:
         pending_attempt_id: str = "",
         corrections: Optional[ReportCorrections] = None,
     ) -> AgentTurn:
+        if screenshots:
+            with Image.open(BytesIO(screenshots[-1])) as image:
+                width, height = image.size
+            geometry = {
+                "width": width, "height": height,
+                "point_1000": (
+                    "最新整屏各轴独立归一化到0..1000：左上[0,0]、右下[1000,1000]。"
+                    "不是像素或Region局部坐标。像素点(px,py)应转换为"
+                    "[1000*px/(width-1),1000*py/(height-1)]。"),
+            }
+            pending = context.get("待结算动作详情") or {}
+            if len(screenshots) == 2 and pending.get("point_1000") is not None:
+                with Image.open(BytesIO(screenshots[0])) as image:
+                    geometry["pending_image_size"] = list(image.size)
+                geometry["pending_action_pixel"] = list(
+                    _pixel_point(screenshots[0], pending["point_1000"]))
+            context = {**context, "截图坐标": geometry}
         correction = ""
         error = ""
         for _attempt in range(1 if corrections is not None else 2):

@@ -6,6 +6,8 @@ from types import SimpleNamespace
 import pytest
 import requests
 
+from .explore_fixtures import _png
+
 from gui_rewalk import run_visual_traversal as traversal_entry
 from gui_rewalk.run_visual_traversal import parse_args
 from gui_rewalk.src.core.explore.api_config import (
@@ -220,7 +222,7 @@ def test_openai_api_agent_sends_image_strict_schema_and_records_usage(
 
     monkeypatch.setattr(
         "gui_rewalk.src.core.explore.agent.requests.post", _post)
-    screenshot = b"\x89PNG\r\n\x1a\nfixture"
+    screenshot = _png("navy")
     agent = OpenAIAPIExplorerAgent(
         base_url="https://example.test/v1",
         api_key="plain-local-key",
@@ -340,7 +342,7 @@ def test_openai_api_agent_retries_one_connection_error(tmp_path, monkeypatch):
 
     turn = agent.decide(
         context={"target_app": "clock"},
-        screenshots=[b"screenshot"],
+        screenshots=[_png("navy")],
         has_pending_action=False,
     )
 

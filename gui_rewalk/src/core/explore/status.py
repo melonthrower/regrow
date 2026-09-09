@@ -533,11 +533,10 @@ def build_task_view(
             "对当前可交互前景做首帧完整清点。"
         )
         result["instruction"] = (
-            inventory_hint + "按完整最新图补事实，省略不删除历史。清点时不执行功能。"
-            "普通纵向scroll记record。截断只允许调查，不强制到底：同质数据或参数列表"
-            "的结构与操作已明确即可survey_complete=true，不穷举所有值；仍有异质功能"
-            "或未知结构才继续有依据的滚动。survey_complete=true时action=null。"
-            "未知前景先登记，未完整用已登记Region调查或恢复。"
+            inventory_hint + "按完整最新图补事实，省略不删除历史。"
+            "已登记控件可调查缺失信息，不必先把清点标完整；同轮新清单的点击留到下一轮。"
+            "普通纵向scroll记record。同质数据结构明确即可收束；有限参数列表仍有未见选项时继续查看，"
+            "不要逐一应用选项或穷举组合。survey_complete记录实际覆盖，true时action=null。"
         )
     if task.kind == "explore_operation":
         source_operation = ledger.operations.get(task.operation_id)

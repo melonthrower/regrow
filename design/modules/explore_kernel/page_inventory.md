@@ -1,5 +1,7 @@
 # 页面清点
 
+2026-09-09：删除survey必须完成后才能调查已登记控件的旧门禁。清单首次取得ref后，可用当前合法owner继续点击等调查；动作仍逐次结算，不提前完成survey。同轮清单的候选点击仍留到下一轮。有限参数列表继续观察未见选项，同质数据可以按功能结构收束。
+
 2026-09-09：报告支持Region.parent_ref：整数引用本报告0起始父行，字符串引用当前State的父Region，
 null保留旧归属/新建根节点，空字符串明确设为根。持久化为RegionOccurrence.parent_occurrence_id，
 不把全局共享Region锁定到单一父节点。未知/越界父引用、自环、循环及跨State父引用均拒绝，原账本不变。
@@ -72,12 +74,8 @@ Region Reviewer 的 `trigger_or_result` 因果关系连接，不能把新结果 
 必须为 `no_effect`，不能因为仍有截断而记 success；截断或延伸证据仍可支持换可靠落点或幅度做 bounded retry。
 提交完整清单的同一轮不执行功能操作；框架写账并在下一轮派发精确 Operation。
 若主 Agent 仍夹带非空 `owner_ref` 的功能动作，清单保留，动作被拒绝并收到具体纠正。
-纠正会按已保存清单的真实状态区分：已清点完整时等待下一轮精确 Operation；仍为
-`survey_complete=false` 时普通首次调查仍先继续；重启定位已确认目标或已验证路线起点时，可以继续原操作任务。
-其他情况使用已登记 Region owner 的调查滚动或非滚动恢复，或在确认完整后提交
-`survey_complete=true` 且 `action=null`。这样不会把“先完成清单”误解成下一轮已经可以执行功能。
-清点完成只指当前可见区块和操作已经列全，不要求先点击清单中的 `explore` 操作；若模型已经列全清单却把
-“下一步想点击某项”当成缺失证据，动态纠正会明确要求先关闭清点，再由下一轮 Operation 任务执行。
+新控件先取得owner绑定，下一轮即可调查未知项；尚未覆盖的内容继续保留survey缺口。
+清点完成只表示目录覆盖充分，不要求先执行全部explore；调查动作成功也不自动完成清点。
 状态栏已经派发具体 Operation 且当前结构未变时不重复提交 `page_report`；真实动作落地新 State 后再提交新清单。
 已知 State 的增量清单不再因为当前派发 Operation 而提前丢弃；有效的新区块、控件、操作和参数事实正常进入
 既有审核与登记。没有动作或结算的重复清单，按已有 Page/State、Region/Variant、Element/Operation 引用、

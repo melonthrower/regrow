@@ -1,5 +1,7 @@
 # 运行与产物
 
+2026-09-09：删除survey必须完成后才能调查已登记控件的旧门禁。清单首次取得ref后，可用当前合法owner继续点击等调查；动作仍逐次结算，不提前完成survey。同轮清单的候选点击仍留到下一轮。有限参数列表继续观察未见选项，同质数据可以按功能结构收束。
+
 2026-09-09：新的清点写入v7账本，旧v3-v6仍可只读加载，接受新清单后升级输出版本；未知参数缺口在v7继续保留。
 新增modular_region_hierarchy.json按State列出父子归属；它表示登记结构，不证明全部成员当前同时可见。
 编译function_inventory.json补充containment、control_observations、parameter_observations和result_observations。

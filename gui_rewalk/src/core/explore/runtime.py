@@ -1541,9 +1541,16 @@ class ExplorationRuntime:
                         "足够时提交 survey_complete=true。"
                     )
             away_from_source = self.ledger.current_state_id != task.state_id
-            if (away_from_source
-                    and action.owner_ref
-                    and action.operation_ref):
+            if action.owner_ref and action.operation_ref:
+                try:
+                    expected = resolve_action_operation(
+                        self.ledger, state_id=self.ledger.current_state_id,
+                        owner_ref=action.owner_ref, action=action.kind,
+                        direction=action.direction)
+                except ValueError as exc:
+                    return str(exc)
+                if action.operation_ref != expected:
+                    return f"action.owner_ref={action.owner_ref} 当前绑定为 {expected}，收到 {action.operation_ref}。"
                 return ""
             allowed = {"route", "recover"} if away_from_source else {
                 "survey", "recover"}
@@ -1555,17 +1562,14 @@ class ExplorationRuntime:
                         "owner 逐步返回来源状态，再提交完整 page_report。"
                     )
                 return (
-                    "页面清点任务不能执行功能或导航操作。若当前页面已经清点完整，"
-                    "请提交 page_report.survey_complete=true 且 action=null；框架保存"
-                    "清单后会在下一轮派发已登记操作。若仍未完整，只能执行 "
-                    "已登记 Region owner 的调查滚动或非滚动恢复。"
+                    "调查动作需要当前已登记的 owner_ref；未知控件先补清单，"
+                    "取得绑定后可继续调查，不要求清点提前完成。"
                 )
             if (action.operation_ref
                     and not (action.kind == "scroll"
                              and action.owner_ref in self.ledger.regions)):
                 return (
-                    f"页面清点任务 {task.task_id} 只能绑定调查滚动的 "
-                    f"RegionOperation，不能使用 {action.operation_ref} 执行功能。"
+                    f"页面清点任务 {task.task_id} 的操作 {action.operation_ref} 缺少当前 owner_ref。"
                 )
         if task.kind == "explore_operation":
             if action.owner_ref and action.purpose == "execute":
@@ -2342,12 +2346,9 @@ class ExplorationRuntime:
                         )
                     else:
                         self.correction = (
-                            "本轮 page_report 仍标记 survey_complete=false，"
-                            "页面调查尚未完成，框架不会派发功能操作。请继续使用 "
-                            "已登记 Region owner 滚动或非滚动恢复取得缺失证据；确认清单"
-                            "完整时提交 "
-                            "survey_complete=true 且 action=null。清点不要求先点击已列操作；"
-                            "不能仅为了放行点击把未完成的调查标为完整。"
+                            "清单已保存，survey_complete=false 保持未完整。"
+                            "本轮候选点击未执行；下一轮使用当前卡片的 owner_ref "
+                            "调查缺失信息。无需为了放行点击把未完成的调查标为完整。"
                         )
                     self.last_context_task_id = None
                     self.ledger.event(
@@ -2373,12 +2374,11 @@ class ExplorationRuntime:
             current_survey = self.ledger.survey_task(self.ledger.current_state_id)
             survey_observation = bool(
                 turn.action is not None
-                and (not turn.action.purpose
-                     or turn.action.purpose in {"survey", "recover"})
                 and (
-                    (turn.action.kind == "scroll"
-                     and bool(turn.action.owner_ref))
-                    or (turn.action.kind != "scroll"
+                    bool(turn.action.owner_ref)
+                    or ((not turn.action.purpose
+                         or turn.action.purpose in {"survey", "recover"})
+                        and turn.action.kind != "scroll"
                         and not turn.action.owner_ref)
                 )
             )
@@ -2390,7 +2390,7 @@ class ExplorationRuntime:
                         self.ledger.current_task())):
                 self.correction = (
                     "page_report 缺少本轮所需清点信息；请补充当前截图中的新事实，"
-                    "或用已登记 Region 的 action.owner_ref 滚动观察。不要为了继续而虚报 survey_complete=true。"
+                    "或用已登记的 action.owner_ref 调查缺失信息。不要为了继续而虚报 survey_complete=true。"
                 )
                 self.artifacts.checkpoint(self.ledger)
                 continue

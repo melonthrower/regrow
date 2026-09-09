@@ -1,5 +1,7 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+2026-09-09：删除survey必须完成后才能调查已登记控件的旧门禁。清单首次取得ref后，可用当前合法owner继续点击等调查；动作仍逐次结算，不提前完成survey。同轮清单的候选点击仍留到下一轮。有限参数列表继续观察未见选项，同质数据可以按功能结构收束。
+
 2026-09-09：现有主Agent增加Region.parent_ref和Element.observation输出字段，功能与条件仍以自然语言说明。
 current_page_record与known_graph投影父区引用，控件最近观察带State/截图来源，不把它声明为执行时实时状态。
 parameter_summary只描述形式、选项和未知范围；参数形式已见不再成为跳过有限下拉范围调查的理由。

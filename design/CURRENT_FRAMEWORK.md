@@ -2,6 +2,10 @@
 
 最后更新：2026-09-09
 
+2026-09-09：删除survey必须完成后才能调查已登记控件的旧门禁。清单首次取得ref后，可用当前合法owner继续点击等调查；动作仍逐次结算，不提前完成survey。同轮清单的候选点击仍留到下一轮。有限参数列表继续观察未见选项，同质数据可以按功能结构收束。
+本批VLC实跑22HTTP/5GUI后因跨轮状态变化归因不清暂停，0 pending；开发恢复已还原Fullscreen。
+暂停批次原始数据保留，不修写为可信图；修正后的续测另记。
+
 模块化账本新写入格式为v7：RegionOccurrence保存本State的父区实例引用，Element保存带State/截图来源的观察。
 主Agent报告支持parent_ref和observation；身份合并校验父子不塌缩，跨State引用重新绑定时保留本报告层级。
 编译增加modular_region_hierarchy.json；function_inventory.json标明参数历史观察、控件观察和实际结果证据。

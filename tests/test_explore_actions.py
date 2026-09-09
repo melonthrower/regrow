@@ -521,7 +521,7 @@ def test_page_survey_attempt_budget_records_failure_and_releases_task():
     assert bound.ledger.events[-1]["kind"] == "survey_attempt_budget_exhausted"
 
 
-def test_page_survey_rejects_navigation_with_completion_instruction():
+def test_page_survey_rejects_navigation_without_current_owner():
     ledger = ExplorationLedger()
     screen = parse_turn(
         _turn(screen=_new_screen()), has_pending_action=False).screen
@@ -542,8 +542,8 @@ def test_page_survey_rejects_navigation_with_completion_instruction():
 
     issue = runtime._validate_action(task, action)
 
-    assert "page_report.survey_complete=true" in issue
-    assert "action=null" in issue
+    assert "当前已登记的 owner_ref" in issue
+    assert "不要求清点提前完成" in issue
 
     stale_operation = parse_turn(_turn(
         screen=_known_screen(),

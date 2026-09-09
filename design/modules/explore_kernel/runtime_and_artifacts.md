@@ -1,5 +1,12 @@
 # 运行与产物
 
+2026-09-09：新的清点写入v7账本，旧v3-v6仍可只读加载，接受新清单后升级输出版本；未知参数缺口在v7继续保留。
+新增modular_region_hierarchy.json按State列出父子归属；它表示登记结构，不证明全部成员当前同时可见。
+编译function_inventory.json补充containment、control_observations、parameter_observations和result_observations。
+旧参数信息明确标为历史观察，保留来源截图；不把旧取值与新结果作为同一时刻事实。该投影位于bundle.py，
+未修改用户正在编辑的region_function_research.py；直接调用其基础函数的下游入口尚未统一采用此增强投影。
+ExplorationRuntime可传exploration_goal作为自然语言范围，原始模型请求可追溯其实际输入。没有额外模型角色或预算。
+
 2026-09-09：恢复提交Region清单前，复用已完成State需满足`location.validate_state_composition`的完整Region引用集合检查。
 没有pending动作却要求换到另一已完成State时也运行同一检查；在确认前不把错误位置提交到ledger。
 局部目标Region仍可通过new_state记录；未完成State的补充和无清单的非图恢复不受此完整集合门限制。

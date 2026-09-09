@@ -1,5 +1,12 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+2026-09-09：现有主Agent增加Region.parent_ref和Element.observation输出字段，功能与条件仍以自然语言说明。
+current_page_record与known_graph投影父区引用，控件最近观察带State/截图来源，不把它声明为执行时实时状态。
+parameter_summary只描述形式、选项和未知范围；参数形式已见不再成为跳过有限下拉范围调查的理由。
+新选项证据可在已observed操作的parameter_info回填；none参数按钮仍不能被其打开表单的字段覆盖。
+Runtime的可选exploration_goal进入探索范围卡，供Luna选择合适任务；没有引入程序按应用文字判断范围的规则。
+旧satisfied_operation_refs不再解析或执行；同名字段出现即明确拒绝，实际owner回执机制保留。
+
 2026-09-09：`agent.decide()`在动态输入中附最新原图width/height与现有point_1000换算规则。
 有两张pending前后图时，按动作前图尺寸提供上一动作的实际像素落点，不用后图尺寸换算历史动作。
 原上下文不修改，系统Prompt/输出Schema/坐标执行协议不变，不新增角色或目标坐标。

@@ -162,6 +162,10 @@ def build_region_identity_payload(
             payload["source_transition"] = source
         payload["current_regions"].append({
             "current_region_ref": region.region_id,
+            "parent_region_ref": (ledger.occurrences[occurrence.parent_occurrence_id].region_id
+                                  if occurrence.parent_occurrence_id else ""),
+            "child_region_refs": [child.region_id for child in ledger.state_occurrences(state_id)
+                                  if child.parent_occurrence_id == occurrence.occurrence_id],
             "current_variant_ref": occurrence.variant_id,
             "images": images,
             "source_transition": source,

@@ -72,12 +72,6 @@ def test_unknown_parameter_task_view_requires_one_confirmation_action():
 def test_context_uses_focus_instead_of_model_facing_opportunistic_tasks():
     runtime = _opportunistic_world_route_runtime()
 
-    candidates = [{
-        "canonical_operation_ref": "co2",
-        "action": "click",
-        "target": "World 页签",
-    }]
-    assert runtime._opportunistic_operation_candidates() == candidates
     context = runtime._context(runtime.ledger.tasks["t35"], "target")
     assert "可能顺路完成的任务" not in context
     assert context["探索焦点"]["goal"]
@@ -445,8 +439,8 @@ def test_resume_context_recalls_last_observed_state_refs_without_live_position()
 
     states = {s["state_ref"]: s for s in context["已知页面图"]["states"]}
     assert states["s30"]["known_regions"] == [
-        {"region_ref": "r100", "name": "Toolbar"},
-        {"region_ref": "r102", "name": "Navigation"},
+        {"region_ref": "r100", "name": "Toolbar", "parent_region_ref": ""},
+        {"region_ref": "r102", "name": "Navigation", "parent_region_ref": ""},
     ]
     assert states["s1"]["known_regions"][0]["region_ref"] == "r1"
     assert states["s31"]["known_regions"] == []

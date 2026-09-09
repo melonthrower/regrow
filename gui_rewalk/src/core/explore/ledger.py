@@ -35,10 +35,10 @@ class ExplorationLedger:
     stores accepted records, and exposes deterministic queries.
     """
 
-    schema = "modular_exploration.v6"
+    schema = "modular_exploration.v7"
     legacy_schemas = frozenset({
         "modular_exploration.v3", "modular_exploration.v4",
-        "modular_exploration.v5",
+        "modular_exploration.v5", "modular_exploration.v6",
     })
 
     def __init__(self) -> None:
@@ -322,6 +322,21 @@ class ExplorationLedger:
             "events": copy.deepcopy(self.events),
         }
 
+    def validate_region_parentage(self) -> None:
+        for occurrence in self.occurrences.values():
+            seen = {occurrence.occurrence_id}
+            parent_id = occurrence.parent_occurrence_id
+            while parent_id:
+                parent = self.occurrences.get(parent_id)
+                if parent is None or parent.state_id != occurrence.state_id:
+                    raise ValueError(f"Region parent_ref for {occurrence.occurrence_id} is not in its State")
+                if parent_id in seen:
+                    raise ValueError(f"Region parent_ref forms a cycle at {occurrence.occurrence_id}")
+                if parent.region_id == occurrence.region_id:
+                    raise ValueError(f"Region parent_ref collapses parent and child identity at {occurrence.occurrence_id}")
+                seen.add(parent_id)
+                parent_id = parent.parent_occurrence_id
+
     def save(self, path: str | Path) -> None:
         output = Path(path)
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -423,6 +438,7 @@ class ExplorationLedger:
             if key in ledger._counters and isinstance(value, int) and value > 0:
                 ledger._counters[key] = value
         ledger._rebuild_derived_indexes()
+        ledger.validate_region_parentage()
         return ledger
 
 

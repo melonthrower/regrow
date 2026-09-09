@@ -341,6 +341,12 @@ def _merge_variant_operation(
         item for item in variant.operation_ids if item != duplicate_id]
     if duplicate.element_id in ledger.elements:
         element = ledger.elements[duplicate.element_id]
+        kept_element = ledger.elements.get(representative.element_id)
+        if kept_element is not None and kept_element is not element:
+            for observation in element.observations:
+                if observation not in kept_element.observations:
+                    kept_element.observations.append(dict(observation))
+            kept_element.observations.sort(key=lambda item: item.get("recorded_seq", 0))
         element.operation_ids = [
             item for item in element.operation_ids if item != duplicate_id]
         if not element.operation_ids:
@@ -453,6 +459,9 @@ def coalesce_complete_region_occurrences(
         return
     owner = occurrences[0]
     duplicates = {item.occurrence_id for item in occurrences[1:]}
+    for child in ledger.occurrences.values():
+        if child.parent_occurrence_id in duplicates:
+            child.parent_occurrence_id = owner.occurrence_id
     for record in [*ledger.elements.values(), *ledger.operations.values()]:
         if not duplicates.intersection(record.source_occurrence_ids):
             continue
@@ -658,6 +667,7 @@ def merge_region_identity(
         },
         reason=reason,
     )
+    staged.validate_region_parentage()
     return staged
 
 

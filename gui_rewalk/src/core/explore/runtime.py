@@ -109,11 +109,13 @@ class ExplorationRuntime:
         seed_plan_digest: str = "",
         save_environment: Any = None,
         delete_environment: Any = None,
+        exploration_goal: str = "",
     ) -> None:
         self.env = env
         self.app_name = app_name
         self.platform = platform
         self.output_root = output_root
+        self.exploration_goal = str(exploration_goal or "")
         self.agent = agent
         self.max_actions = int(max_actions)
         self.max_turns = max(12, self.max_actions * 4)
@@ -234,6 +236,7 @@ class ExplorationRuntime:
             rejection_limit=MAX_CONSECUTIVE_ACTION_REJECTIONS,
             pending_report_correction=getattr(self, "pending_report_correction", {}),
             rediscovering=getattr(self, "resume_region_rediscovery_required", False),
+            exploration_goal=getattr(self, "exploration_goal", ""),
         )
 
     @staticmethod
@@ -604,120 +607,6 @@ class ExplorationRuntime:
         )
         return True
 
-    @staticmethod
-    def _operation_match_key(value: Any) -> str:
-        return " ".join(str(value or "").casefold().split())
-
-    def _opportunistic_operation_candidates(self) -> List[Dict[str, str]]:
-        attempt = self.ledger.attempts.get(self.pending_attempt_id)
-        if attempt is None:
-            return []
-        action = str(attempt.action.get("kind") or "")
-        target = str(attempt.action.get("target") or "")
-        action_key = self._operation_match_key(action)
-        target_key = self._operation_match_key(target)
-        if not action_key or not target_key:
-            return []
-        primary_task = self.ledger.tasks.get(attempt.task_id)
-        primary_operation = self.ledger.operations.get(
-            primary_task.operation_id if primary_task else "")
-        primary_canonical = (
-            primary_operation.canonical_operation_id
-            if primary_operation else "")
-        candidates: List[Dict[str, str]] = []
-        for identity in self.ledger.canonical_operations.values():
-            if (identity.canonical_operation_id == primary_canonical
-                    or self._operation_match_key(identity.action) != action_key
-                    or self._operation_match_key(identity.target) != target_key):
-                continue
-            operation_ids = set(identity.operation_ids)
-            tasks = [
-                task for task in self.ledger.tasks.values()
-                if task.kind == "explore_operation"
-                and task.operation_id in operation_ids
-                and task.status in {"pending", "active", "deferred", "failed"}
-            ]
-            if not tasks or any(
-                    self.ledger.operations[operation_id].status == "verified"
-                    for operation_id in operation_ids
-                    if operation_id in self.ledger.operations):
-                continue
-            candidates.append({
-                "canonical_operation_ref": identity.canonical_operation_id,
-                "action": identity.action,
-                "target": identity.target,
-            })
-            if len(candidates) == 3:
-                break
-        return candidates
-
-    def _validate_opportunistic_satisfaction(
-        self,
-        report: Optional[Any],
-    ) -> str:
-        refs = tuple(
-            report.satisfied_operation_refs if report is not None else ())
-        if not refs:
-            return ""
-        if report.outcome != "success":
-            return "顺路完成任务只接受 outcome=success 的真实动作证据。"
-        if report.corrected_target:
-            return "本轮更正了实际 target，不能再用旧 target 顺路完成其他任务。"
-        offered = {
-            item["canonical_operation_ref"]
-            for item in self._opportunistic_operation_candidates()
-        }
-        unknown = [item for item in refs if item not in offered]
-        if unknown:
-            return (
-                "satisfied_operation_refs 只能引用本轮提供的顺路候选；"
-                "候选外编号：" + "、".join(unknown)
-            )
-        return ""
-
-    def _settle_opportunistic_operations(
-        self,
-        report: Any,
-        *,
-        attempt: ActionAttempt,
-    ) -> None:
-        for canonical_ref in report.satisfied_operation_refs:
-            identity = self.ledger.canonical_operations.get(canonical_ref)
-            if identity is None:
-                continue
-            operation_ids = set(identity.operation_ids)
-            satisfied_tasks = [
-                task for task in self.ledger.tasks.values()
-                if task.kind == "explore_operation"
-                and task.operation_id in operation_ids
-                and task.task_id != attempt.task_id
-                and task.status in {"pending", "active", "deferred", "failed"}
-            ]
-            if not satisfied_tasks:
-                continue
-            reason = (
-                f"真实动作 {attempt.attempt_id} 在其他任务途中顺路满足同一 "
-                "CanonicalOperation；保留各 Stage 本地证据但不重复执行。"
-            )
-            for task in satisfied_tasks:
-                task.status = "done"
-                task.reason = reason
-                operation = self.ledger.operations.get(task.operation_id)
-                if (operation is not None
-                        and operation.status in {
-                            "pending", "active", "deferred"
-                        }):
-                    operation.status = "recorded"
-            self.ledger.event(
-                "canonical_operation_task_satisfied",
-                canonical_operation_ref=canonical_ref,
-                attempt_ref=attempt.attempt_id,
-                primary_task_ref=attempt.task_id,
-                task_refs=[task.task_id for task in satisfied_tasks],
-                operation_refs=[task.operation_id for task in satisfied_tasks],
-                reason=report.reason,
-            )
-
     def _settle_pending(
         self,
         turn: AgentTurn,
@@ -1012,7 +901,6 @@ class ExplorationRuntime:
         for operation_ref in settled_operation_refs:
             if task is None or operation_ref != task.operation_id:
                 self._reconcile_verified_operation_reuse(operation_ref)
-        self._settle_opportunistic_operations(report, attempt=attempt)
         self.ledger.add_history(
             task_id=attempt.task_id,
             purpose=attempt.purpose,
@@ -1510,6 +1398,13 @@ class ExplorationRuntime:
                     replace(operation, operation_ref="")
                     for operation in region.region_operations),
             ))
+        for index, region in enumerate(regions):
+            if (isinstance(region.parent_ref, str) and region.parent_ref
+                    and region.parent_ref not in visible_region_ids):
+                matches = [i for i, original in enumerate(report.regions)
+                           if original.region_ref == region.parent_ref]
+                if len(matches) == 1:
+                    regions[index] = replace(region, parent_ref=matches[0])
         return replace(report, regions=tuple(regions))
 
     def _bind_action(
@@ -2167,15 +2062,6 @@ class ExplorationRuntime:
                     source_state_id=previous_state.state_id,
                     target_state_id=location.state_id,
                 )
-            opportunistic_issue = self._validate_opportunistic_satisfaction(
-                turn.previous_action)
-            if opportunistic_issue:
-                self._reject_observation_report(
-                    report_baseline, turn, task, ValueError(opportunistic_issue),
-                    screenshot=screenshot, frame_ref=frame_ref,
-                )
-                self.artifacts.checkpoint(self.ledger)
-                continue
             try:
                 self._settle_pending(
                     turn, screenshot=screenshot, frame_ref=frame_ref, finalize=False)

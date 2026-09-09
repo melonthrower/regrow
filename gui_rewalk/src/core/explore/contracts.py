@@ -88,6 +88,7 @@ class ElementReport:
     name: str
     operations: Sequence[OperationReport]
     element_ref: str = ""
+    observation: str = ""
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,7 @@ class RegionReport:
     region_operations: Sequence[OperationReport]
     memory: str = ""
     region_ref: str = ""
+    parent_ref: str | int | None = None
 
 
 @dataclass(frozen=True)
@@ -154,7 +156,6 @@ class PreviousActionReport:
     task_result: str = ""
     visible_result: str = ""
     corrected_target: str = ""
-    satisfied_operation_refs: Sequence[str] = ()
     representative_same_kind: Optional[bool] = None
     region_effects: Optional[Sequence[Mapping[str, Any]]] = None
 
@@ -222,6 +223,11 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
             raise ValueError(f"{region_path}: each Region must be an object")
         if "region_ref" not in region_raw:
             raise ValueError(f"{region_path}.region_ref is required；已知区块复制已有 r，新候选填空字符串。")
+        parent_ref = region_raw.get("parent_ref")
+        if (parent_ref is not None and (isinstance(parent_ref, bool)
+                or not isinstance(parent_ref, (str, int))
+                or isinstance(parent_ref, int) and parent_ref < 0)):
+            raise ValueError(f"{region_path}.parent_ref must be a Region ref, report index, or null")
         def parse_operation(
             operation_raw: Any,
             *,
@@ -306,6 +312,7 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
                     element_raw.get("name"), required=True, limit=200, name=f"{element_path}.name"),
                 operations=element_operations,
                 element_ref=_text(element_raw.get("element_ref"), limit=40),
+                observation=_text(element_raw.get("observation")),
             ))
         region_operations = [
             parse_operation(item, owner="region", path=f"{region_path}.region_operations[{index}]")
@@ -322,6 +329,7 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
             region_operations=region_operations,
             memory=_text(region_raw.get("memory")),
             region_ref=_text(region_raw.get("region_ref"), limit=40),
+            parent_ref=parent_ref,
         ))
     survey_complete = raw.get("survey_complete")
     if not isinstance(survey_complete, bool):
@@ -338,6 +346,8 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
         return None
     if not isinstance(raw, Mapping):
         raise ValueError("previous_action must be an object or null")
+    if "satisfied_operation_refs" in raw:
+        raise ValueError("previous_action.satisfied_operation_refs is retired；仅回填实际执行的element_actions/region_actions，不能批量给其他任务记功。")
     if any(key in raw for key in (
             "element_actions", "region_actions", "function_info")):
         element_actions: List[CompletedElementAction] = []
@@ -449,19 +459,6 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
             "previous_action.task_result=completed requires outcome=success "
             "or conclusive no_effect evidence"
         )
-    satisfied_operation_refs = [
-        _text(item, required=True, limit=40, name="previous_action.satisfied_operation_refs[]")
-        for item in _array(
-            raw.get("satisfied_operation_refs", []),
-            "previous_action.satisfied_operation_refs",
-        )
-    ]
-    if len(satisfied_operation_refs) > 3:
-        raise ValueError(
-            "previous_action.satisfied_operation_refs accepts at most 3 refs")
-    if len(set(satisfied_operation_refs)) != len(satisfied_operation_refs):
-        raise ValueError(
-            "previous_action.satisfied_operation_refs contains duplicates")
     return PreviousActionReport(
         attempt_ref=_text(raw.get("attempt_ref"), required=True, limit=40, name="previous_action.attempt_ref"),
         outcome=outcome,
@@ -469,7 +466,6 @@ def _parse_previous(raw: Any) -> Optional[PreviousActionReport]:
         visible_result=_text(raw.get("visible_result"), required=True, name="previous_action.visible_result"),
         corrected_target=_text(raw.get("corrected_target"), limit=200),
         reason=_text(raw.get("reason"), required=True, name="previous_action.reason"),
-        satisfied_operation_refs=tuple(satisfied_operation_refs),
     )
 
 

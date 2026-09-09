@@ -37,7 +37,6 @@ from .explore_fixtures import (
     _known_screen,
     _ledger_with_current_canonical_binding,
     _new_screen,
-    _opportunistic_world_route_runtime,
     _owner_previous,
     _parameter_ledger,
     _pending_parameter_attempt,
@@ -197,6 +196,18 @@ def test_settlement_binds_observed_parameters_to_completed_owner():
         "action_attempts/a1/after.png"]
 
 
+def test_settlement_enriches_observed_parameter_range_with_after_evidence():
+    ledger = _parameter_ledger("observed", handling="explore")
+    operation, attempt = _pending_parameter_attempt(ledger)
+    operation.parameter_summary = "Selector format observed; choices not opened"
+    operation.parameter_evidence_refs = ["before.png"]
+    settle_completed_actions(ledger, attempt, _owner_previous({
+        "status": "observed", "summary": "Choices: A, B, C; no value applied"}))
+    assert operation.parameter_summary == "Choices: A, B, C; no value applied"
+    assert operation.parameter_evidence_refs[-1] == attempt.after_ref
+    assert any(event["kind"] == "parameter_observation_revised" for event in ledger.events)
+
+
 def test_unrequested_parameter_note_does_not_replace_known_parameters():
     ledger = _parameter_ledger("none", handling="explore")
     operation, attempt = _pending_parameter_attempt(ledger)
@@ -220,106 +231,6 @@ def test_unrequested_parameter_note_does_not_replace_known_parameters():
     assert operation.parameter_summary == old_parameters
     assert region.memory == "已观察到的来源区块功能说明。"
     assert any(x["kind"] == "parameter_info_ignored_not_requested" for x in ledger.events)
-
-
-def test_route_attempt_can_satisfy_other_operation_without_settling_primary_task():
-    runtime = _opportunistic_world_route_runtime()
-    turn = parse_turn(
-        _turn(
-            screen={
-                **_known_screen(), "page_ref": "p1", "page_name": "世界时钟",
-                "state_ref": "s1", "state_name": "空世界时钟",
-            },
-            previous={
-                "attempt_ref": "a21", "outcome": "success",
-                "task_result": "completed",
-                "visible_result": "点击 World 后进入世界时钟页面。",
-                "reason": "前后图确认顶部 World 页签成功进入 p1。",
-                "satisfied_operation_refs": ["co2"],
-            },
-        ),
-        has_pending_action=True,
-        pending_attempt_id="a21",
-    )
-
-    assert runtime._validate_opportunistic_satisfaction(
-        turn.previous_action) == ""
-    runtime._settle_pending(
-        turn, screenshot=_png("blue"), frame_ref="screenshots/world.png")
-
-    assert runtime.ledger.tasks["t35"].status == "active"
-    assert runtime.ledger.tasks["t-world"].status == "done"
-    assert runtime.ledger.operations["o-world"].status == "recorded"
-    assert runtime.ledger.current_task_id == "t35"
-    assert runtime.ledger.transitions[-1].attempt_id == "a21"
-    assert any(
-        item["kind"] == "canonical_operation_task_satisfied"
-        and item["payload"]["canonical_operation_ref"] == "co2"
-        and item["payload"]["attempt_ref"] == "a21"
-        and item["payload"]["primary_task_ref"] == "t35"
-        for item in runtime.ledger.events)
-
-
-def test_opportunistic_satisfaction_rejects_unoffered_operation_ref():
-    runtime = _opportunistic_world_route_runtime()
-    report = parse_turn(
-        _turn(
-            screen={
-                **_known_screen(), "page_ref": "p1", "page_name": "世界时钟",
-                "state_ref": "s1", "state_name": "空世界时钟",
-            },
-            previous={
-                "attempt_ref": "a21", "outcome": "success",
-                "task_result": "completed",
-                "visible_result": "点击 World 后进入世界时钟页面。",
-                "reason": "不能借此完成无关任务。",
-                "satisfied_operation_refs": ["co999"],
-            },
-        ),
-        has_pending_action=True,
-        pending_attempt_id="a21",
-    ).previous_action
-
-    issue = runtime._validate_opportunistic_satisfaction(report)
-
-    assert "co999" in issue
-    assert "候选" in issue
-    assert runtime.ledger.tasks["t-world"].status == "deferred"
-
-
-@pytest.mark.parametrize(
-    ("outcome", "corrected_target", "expected_issue"),
-    [
-        ("no_effect", "", "outcome=success"),
-        ("success", "World 导航按钮", "更正了实际 target"),
-    ],
-)
-def test_opportunistic_satisfaction_requires_successful_uncorrected_action(
-    outcome,
-    corrected_target,
-    expected_issue,
-):
-    runtime = _opportunistic_world_route_runtime()
-    report = parse_turn(
-        _turn(
-            screen={
-                **_known_screen(), "page_ref": "p1", "page_name": "世界时钟",
-                "state_ref": "s1", "state_name": "空世界时钟",
-            },
-            previous={
-                "attempt_ref": "a21", "outcome": outcome,
-                "task_result": "retry",
-                "visible_result": "检查本次 World 导航结果。",
-                "corrected_target": corrected_target,
-                "reason": "只有成功且目标未更正的动作才能顺路记功。",
-                "satisfied_operation_refs": ["co2"],
-            },
-        ),
-        has_pending_action=True,
-        pending_attempt_id="a21",
-    ).previous_action
-
-    assert expected_issue in runtime._validate_opportunistic_satisfaction(report)
 
 
 def test_exact_operation_at_source_cannot_be_mislabeled_as_route():

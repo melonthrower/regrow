@@ -185,6 +185,8 @@ def current_page_record(
             elements.append({
                 "element_ref": element.element_id,
                 "name": element.name,
+                "last_observation": (dict(element.observations[-1])
+                                     if element.observations else None),
                 "operations": [{
                     "operation_ref": operation_identity_ref(
                         ledger, operation.operation_id),
@@ -202,6 +204,9 @@ def current_page_record(
             })
         regions.append({
             "region_ref": region.region_id,
+            "parent_region_ref": (
+                ledger.occurrences[occurrence.parent_occurrence_id].region_id
+                if occurrence.parent_occurrence_id else ""),
             "variant_ref": occurrence.variant_id,
             "name": occurrence.name,
             "summary": occurrence.summary,
@@ -376,7 +381,9 @@ def known_graph(ledger: ExplorationLedger) -> Dict[str, Any]:
             "state_name": state.name,
             "state_summary": state.summary,
             "known_regions": [
-                {"region_ref": item.region_id, "name": item.name}
+                {"region_ref": item.region_id, "name": item.name,
+                 "parent_region_ref": (ledger.occurrences[item.parent_occurrence_id].region_id
+                                       if item.parent_occurrence_id else "")}
                 for item in ledger.state_occurrences(state.state_id)
             ],
             "distance": distances.get(state.state_id),
@@ -730,6 +737,7 @@ def build_agent_context(
     rejection_limit: int,
     pending_report_correction: Optional[Mapping[str, Any]] = None,
     rediscovering: bool = False,
+    exploration_goal: str = "",
 ) -> Dict[str, Any]:
     graph = known_graph(ledger)
     pending = ledger.attempts.get(pending_attempt_id)
@@ -785,6 +793,11 @@ def build_agent_context(
         "当前焦点动作回执": recent_actions(
             ledger, task_id=task.task_id if task else ""),
     }
+    if exploration_goal:
+        context["探索范围"] = {"goal": exploration_goal,
+            "instruction": "按给定范围选择调查。已登记入口不等于本次都要执行；范围外可保留记录并说明。"
+                           "当前焦点不合范围时用next_operation_ref选择合适的已登记操作。"
+                           "临时试验恢复后再结束；发现子表面需据实际图登记，不复制旧值为当前事实。"}
     deferred = deferred_inventory_reports(ledger).get(ledger.current_state_id)
     if deferred is not None:
         context["待补清单"] = {

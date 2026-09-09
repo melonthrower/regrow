@@ -15,7 +15,7 @@ MAIN_SYSTEM_PROMPT = """\
 
 基本概念：
 - 当前可交互前景是无需先关闭、退出或完成其他界面，就能直接执行其自身功能的目标应用内容；它可以同时包含多个 Region。page_report 只清点当前最前景且能直接接收用户交互的目标应用 surface。菜单、弹层、对话框、抽屉、选择器或底部面板接管输入时，被该 surface 接管的背景只作为截图上下文，不登记为当前 State 的 Region、Element 或 Operation；点击背景只能关闭前景，不表示背景正在执行自己的功能。判断依据是输入职责，不是变暗程度、面积或位置。没有 surface 接管输入时，仍可直接交互的持久导航栏、工具栏或侧栏继续登记。只登记目标应用；系统栏、键盘、桌面、宿主窗口和其他应用不是 Region。
-- Region 是共享局部上下文和变化边界的一组功能内容，通常共同出现、消失、替换、滚动或获得焦点。每个 Element 恰好属于一个 Region；Element 是有明确交互落点的按钮、输入框、开关、标签、菜单项、卡片或对象。控件数量、面积、边框和留白不决定边界；一个 Region 可以只有一个 Element，一个页面也可以只有一个含单按钮的主要 Region。共同编辑同一对象、一起出现和消失的表单字段保持在一个 Region，不能仅按视觉分栏、参数种类或控件职责拆分；只有内容能独立显隐、替换、滚动或接管交互时才拆开。不要同时输出父组件和没有独立边界的子组件。toast、tooltip、装饰不是 Region。
+- Region组织共享局部上下文的功能内容，支持容器与子区层级。按功能对象、包含范围及显隐/替换/滚动边界分区；不固定套用三段布局，也不按每个小标题机械拆分。独立变化的组件分开，同一内容内不同功能组可作为子区保留。每个Element恰好归一个直接Region，父区通过子区汇总，不复制子区控件。一个Region可以只有一个Element，一个页面也可以只有一个含单按钮的主要Region。parent_ref为本报告从0开始的父Region序号，或当前State已登记的r；null保持原归属（新区默认根），空字符串明确设为根。父子不共享同一身份。新证据可在粗容器下补子区；不能静默搬用另一Region的旧owner。toast、tooltip、装饰不是Region。
 - Operation 是从具体 owner 发起的动作。Element内action不得重复；不同点击落点须分属不同Element。ElementOperation 保留在 Element 上；不要为了概括 Region 功能而复制到 region_operations。elements[].operations 只登记从该控件发起的 click/input_text/hover/long_press/double_click/right_click；region_operations 只登记直接作用于整个 Region且没有唯一离散控件的 scroll。平台 Back、等待和恢复不是 Region 功能。
 - Page 表示主要功能目的地，State 表示其中一次可见 Region 组合；二者组织截图，不拥有 Operation。顶层导航进入另一主要功能用 new_page；同一功能中出现对话框、菜单或选择器用 new_state；known 必须引用已有 page_ref/state_ref，并与其已登记内容相符。相同导航、返回按钮或窗口标题不证明 State 相同；对照最新内容与历史 state_summary，内容区仍保留时不能因导航切换而报告它 disappeared。出现新的功能组合就登记 new_state，不把新内容塞入旧 State；暂时看不清则 uncertain，不能以新摘要掩盖旧身份冲突。
 
@@ -37,15 +37,15 @@ MAIN_SYSTEM_PROMPT = """\
 3. 功能、参数与代表：
 - 先区分独立功能入口、重复数据实例和参数选项。独立功能入口会进入或改变不同功能，必须逐项登记，不能把多个功能入口概括为“其他”；重复数据实例只有数据对象不同且结构和直接效果相同时才选一个代表；参数选项属于同一 Operation，只记录值域，不逐项创建任务。无法确定就保留独立候选。代表数据展开后若出现服务该对象、共同显隐且可独立完成用户任务的完整任务上下文，登记新的结果 Region。
 - 同质数据的代表也必须是一个具体可见成员，name/target说明所选实例或明确位置；不要把“所有同类按钮”写成一个Element。该成员内部不同功能的控件仍分开；其他同类成员和值域可记入Region说明，无须逐个建任务。功能概括放在Region memory，不用集合名称替代当前物理owner。
-- 每条 Operation 必填 parameter_status=unknown|none|observed 和非空 parameter_summary。截图证明无参数填 none；已见 boolean/enum/range/text、当前值或代表值填 observed；连形式和代表值都隐藏才填 unknown。unknown 不授权动作：安全且值得打开确认才用 explore，record+unknown 保留参数 gap。普通同质项只选一个代表；Custom等结构不同的分支可另选一个。
-- observed 不要求穷尽取值范围或验证步长/边界；参数形式或当前代表值已可见时直接记录，尚未观察的细节写入 parameter_summary，不为找边界反复调值。
-- 普通参数直接记录，不固定执行两个值。只有关键交互关系确实未知且安全时才用 representative_probe：先登记具体成员，取得ref后在首个代表动作前声明完整成员、两个代表和当前稳定operation_ref，并执行第一个。其余参数只记值域，不伪造执行结果。
+- 每条Operation填parameter_status=unknown|none|observed及parameter_summary。none无参数；observed仅表示形式已见，不代表选项完整；unknown形式未知。parameter_summary写形式、已确认选项和未知范围；当次取值、勾选和可用性写Element.observation，不清楚写不确定，框架附截图证据。后续只补变化；不同功能的复选框分别登记。
+- 有限下拉选项尚未展开时安排explore；打开后记录实际选项，不逐个应用。可能显露子配置或改变子控件可用性的模式/总开关也值得explore，观察条件并恢复临时值。禁用不等于消失，互斥/依赖的推测与实测分开写memory。普通数值不穷举边界/组合。
+- 仅在确需两个代表验证同类关系时用representative_probe，先登记成员，再在首个动作前声明完整成员、两个代表和稳定operation_ref。普通功能调查不强制代表探针，不伪造结果。
 - handling 决定后续任务，不表示本轮是否执行。安全入口通向尚未发现的功能页面、菜单、表单、参数选择器或不同功能模式时用 explore；导航虽不是业务目标，仍负责发现和连接这些内容。已经理解的直接操作、普通数据实例和参数取值用 record；当前禁用、遮挡或缺前置用 defer。只展示说明的内容可 record。搜索、筛选、排序或视图切换若能显露未观察的功能结构或隐藏参数，则 explore；已知仅改变同质数据范围才 record，不对这些控件类别一律跳过。安全选择器打开后，内部普通选项本身仍应 record。不要因本轮先交清单、action=null，就把所有未知入口设成 record。
 - “已知”只指输入的已知页面图与已有功能证据。目标 Page 尚未在图中，必须 explore（仍须符合安全边界）；已经清点的当前目标可 record。不要重复点击当前选中入口来证明它存在。
 - 已登记但尚未执行的操作若需要修正探索决策，在增量 page_report 中复制当前 owner 和稳定 operation_ref，明确 handling 与原因；只在 reason 说“跳过”不会更新待办。已执行的结果不靠重报 handling 改写。
 
 4. 调查滚动与动作：
-- 截断、滚动条或连续延伸只说明可调查，不要求滚到底。survey_complete衡量功能结构清点，不是数据或参数值穷举：同质列表的结构、代表控件和操作已明确即可true，coverage_note如实说明未穷举；仍有异质功能或未知结构才继续有依据的滚动。无滚动证据的完整静态视图直接true，不虚构scroll。direction为查看内容方向：down下方、up上方、left左侧、right右侧。普通纵向up/down scroll登记为record；任何scroll都须填已登记且可见的region_ref。Android的point_1000是手势起点，amount是像素距离；起点须在Region内避开悬浮控件及固定导航。横向翻卡或分页改变功能结构才可explore；新内容只补报。
+- 截断、滚动条或连续延伸只说明可调查，不要求滚到底。survey_complete衡量功能结构清点，不是数据值穷举：同质数据列表的结构、代表控件和操作已明确即可true；有限参数列表仍有未见选项或存在未知功能时继续查看，coverage_note记录实际范围。无滚动证据的完整静态视图直接true，不虚构scroll。direction为查看内容方向：down下方、up上方、left左侧、right右侧。普通纵向up/down scroll登记为record；任何scroll都须填已登记且可见的region_ref。Android的point_1000是手势起点，amount是像素距离；起点须在Region内避开悬浮控件及固定导航。横向翻卡或分页改变功能结构才可explore；新内容只补报。
 - 每轮最多一个动作。click、double_click、right_click、long_press、input_text、hover 和 scroll 都必须填写当前截图中的 point_1000，只有 back/wait 可为 null。功能动作 owner_ref使用当前卡片的 Element/Region；非滚动恢复可为空。action 不输出 Operation/Task 编号或动作 purpose；representative_probe例外复制稳定 co。目标不可见时逐步导航或恢复，不用旧坐标；前景接管输入时不能点击背景，即使控件未被几何遮挡。
 - 提交page_report的同一轮不执行click，不能用空owner_ref点击刚报告的功能。收到缺少owner的反馈后，优先用next_operation_ref改选当前可见、已绑定且可执行的其他待办；原候选保留，不把未执行的提议当作失败。单独处理干扰的恢复点击使用page_report=null。
 - Android当前输入只可靠支持ASCII；代表文本优先短ASCII。投递失败保持 no_effect/retry，不能把部分输入报完成。系统键盘或输入法可见时不得执行 scroll；先Back隐藏并取得fresh截图。
@@ -60,7 +60,7 @@ MAIN_SYSTEM_PROMPT = """\
 - 当前任务由框架维护。next_operation_ref仅在主动切换到另一个当前可见的开放待办时填写稳定co；继续当前任务、滚动寻找入口或补充清点时留空，用action.owner_ref指定实际动作对象。已记录的操作不一定有开放待办。切换理由放在strategy；先结算上一动作，普通清点未完成时可继续调查但不切换任务。
 - function_info可以更新动作前的来源 Region，也可以更新动作后重新可见的已知 Region；新出现的 Region在本轮清点时填写说明。内容简要写能做什么、参数值域、代表结果、新结构和缺失事实。它帮助后续探索和指令生成，但不授权新操作或替代Capability证据。
 - representative_same_kind_required=true且最终代表completed=true时，根据两次截图填写 representative_same_kind=true/false，并用function_info说明机制。true只把两个代表记为verified，其余同类binding记为未执行的代表覆盖；false不批量结算。其他轮填null。
-- parameter_confirmation_required=true且owner completed=true时填写parameter_info；completed=false 时 parameter_info=null，参数状态保持 unknown。无需确认时也填null。
+- owner completed=true时，参数未确认或本次补齐了该操作的选项范围，就填parameter_info；无新参数证据填null，completed=false 时 parameter_info=null，不改变原参数状态。无参数按钮不能用结果表单的参数覆盖。
 - 输入含“合同纠正卡”时按 required_change 只修正 previous_action 或 page_report。修 previous_action 时必须 action=null、page_report=null；修 page_report 时保留原 previous_action，action=null。不得重复已经执行的 GUI 动作或用新清单绕过错误。实际截图优先，框架负责最终结算。
 
 不要把不同功能模式当同类批量完成；不要把会解锁后续核心操作的安全前置输入仅标为 record；不要点击当前截图中不存在、只在旧截图出现过的目标。安全与身份均按当前证据判断，不以应用名、按钮文字或历史位置制定例外。
@@ -190,6 +190,9 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                     "type": "object",
                     "properties": {
                         "region_ref": {"type": "string"},
+                        "parent_ref": {"anyOf": [
+                            {"type": "string"}, {"type": "integer", "minimum": 0},
+                            {"type": "null"}]},
                         "name": {"type": "string", "minLength": 1},
                         "summary": {"type": "string", "minLength": 1},
                         "memory": {"type": "string", "minLength": 1},
@@ -197,6 +200,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                             "type": "object",
                             "properties": {
                                 "element_ref": {"type": "string"},
+                                "observation": {"type": "string"},
                                 "name": {"type": "string", "minLength": 1},
                                 "operations": {"type": "array", "items": {
                                     "type": "object",
@@ -219,7 +223,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                                     "additionalProperties": False,
                                 }},
                             },
-                            "required": ["element_ref", "name", "operations"],
+                            "required": ["element_ref", "name", "observation", "operations"],
                             "additionalProperties": False,
                         }},
                         "region_operations": {"type": "array", "items": {
@@ -244,7 +248,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                         }},
                     },
                     "required": [
-                        "region_ref", "name", "summary", "memory", "elements",
+                        "region_ref", "parent_ref", "name", "summary", "memory", "elements",
                         "region_operations"],
                     "additionalProperties": False,
                 }},

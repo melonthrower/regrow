@@ -594,7 +594,7 @@ class TaskScheduler:
                 f"{canonical_id} explore_operation "
                 f"bindings={binding_ids}: {status}")
         if ledger.schema in {
-                "modular_exploration.v5", "modular_exploration.v6"}:
+                "modular_exploration.v5", "modular_exploration.v6", "modular_exploration.v7"}:
             for identity in ledger.canonical_operations.values():
                 bindings = [
                     ledger.operations[operation_id]

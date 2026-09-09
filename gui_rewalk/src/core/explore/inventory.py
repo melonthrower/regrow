@@ -74,6 +74,34 @@ def _validate_report_region_refs(
                          f"该 State 的已登记 Region：{choices}。根据最新图选择实际对应项；"
                          "没有精确当前 Element ref 时留空供审核，不复制前态控件。"
                          "真正的新区块将 region_ref 留空，不要用旧编号替代。"))
+    occurrences = ledger.state_occurrences(state_id)
+    by_region = {item.region_id: item.occurrence_id for item in occurrences}
+    nodes = [by_region.get(item.region_ref, f"report:{index}")
+             for index, item in enumerate(report.regions)]
+    parents = {item.occurrence_id: item.parent_occurrence_id for item in occurrences}
+    for index, region in enumerate(report.regions):
+        parent = region.parent_ref
+        node = nodes[index]
+        parents.setdefault(node, "")
+        if parent is None:
+            continue
+        if parent == "":
+            parents[node] = ""
+        elif isinstance(parent, int) and not isinstance(parent, bool) and 0 <= parent < len(nodes):
+            parents[node] = nodes[parent]
+        elif isinstance(parent, str) and parent in by_region:
+            parents[node] = by_region[parent]
+        else:
+            raise ValueError(f"page_report.regions[{index}].parent_ref={parent!r}: "
+                             "use a current-State Region ref, a valid report index, or null")
+    for node in parents:
+        seen = {node}
+        parent = parents[node]
+        while parent:
+            if parent in seen or parent not in parents:
+                raise ValueError(f"page_report parent_ref forms a cycle or leaves State {state_id}: {node}")
+            seen.add(parent)
+            parent = parents[parent]
 
 
 def _validate_report_operations(ledger: ExplorationLedger, report: PageReport) -> None:
@@ -392,11 +420,13 @@ def apply_page_report(
     except ValueError as exc:
         return InventoryResult(False, ledger, issue=str(exc))
     staged = ledger.clone()
+    staged.schema = ExplorationLedger.schema
     state = staged.states[state_id]
     was_survey_complete = bool(state.survey_complete)
     new_region_ids: List[str] = []
     observed_operations: Dict[str, List[str]] = {}
     reported_region_ids: List[str] = []
+    reported_occurrences: List[RegionOccurrence] = []
     reported: set[Tuple[str, ...]] = set()
 
     for region_report in report.regions:
@@ -440,6 +470,7 @@ def apply_page_report(
         variant = staged.ensure_occurrence_variant(occurrence.occurrence_id)
         observed = observed_operations.setdefault(occurrence.region_id, [])
         reported_region_ids.append(occurrence.region_id)
+        reported_occurrences.append(occurrence)
 
         for element_report in region_report.elements:
             element = _find_element(staged, variant.variant_id, element_report)
@@ -461,6 +492,13 @@ def apply_page_report(
                 variant.element_ids.append(element_id)
             elif occurrence.occurrence_id not in element.source_occurrence_ids:
                 element.source_occurrence_ids.append(occurrence.occurrence_id)
+            if element_report.observation:
+                if (not element.observations
+                        or element.observations[-1].get("description") != element_report.observation
+                        or element.observations[-1].get("screenshot_ref") != screenshot_ref):
+                    element.observations.append({"description": element_report.observation,
+                        "screenshot_ref": screenshot_ref, "state_ref": state_id,
+                        "recorded_seq": len(staged.events)})
             action_counts: dict[Tuple[str, str], int] = {}
             for item in element_report.operations:
                 key = _key(item.action), _key(item.direction)
@@ -535,6 +573,29 @@ def apply_page_report(
                 return InventoryResult(False, ledger, issue=str(exc))
             observed.append(operation.operation_id)
 
+    for index, region_report in enumerate(report.regions):
+        parent_ref = region_report.parent_ref
+        if parent_ref is None:
+            continue
+        occurrence = reported_occurrences[index]
+        if parent_ref == "":
+            occurrence.parent_occurrence_id = ""
+            continue
+        if isinstance(parent_ref, int) and not isinstance(parent_ref, bool):
+            candidates = ([reported_occurrences[parent_ref]]
+                          if 0 <= parent_ref < len(reported_occurrences) else [])
+        else:
+            candidates = [item for item in staged.state_occurrences(state_id)
+                          if item.region_id == parent_ref]
+        if len(candidates) != 1:
+            return InventoryResult(False, ledger, issue=(
+                f"page_report.regions[{index}].parent_ref={parent_ref!r} "
+                "does not identify one parent in the current State/report"))
+        occurrence.parent_occurrence_id = candidates[0].occurrence_id
+    try:
+        staged.validate_region_parentage()
+    except ValueError as exc:
+        return InventoryResult(False, ledger, issue=str(exc))
     reported_survey_complete = bool(report.survey_complete)
     state.survey_complete = bool(
         was_survey_complete or reported_survey_complete)

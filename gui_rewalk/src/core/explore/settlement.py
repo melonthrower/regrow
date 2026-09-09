@@ -388,7 +388,8 @@ def settle_completed_actions(
                     "this Operation"),
             )
         if info is not None:
-            if operation.parameter_status != "unknown":
+            if (operation.parameter_status != "unknown"
+                    and not (operation.parameter_status == "observed" and info.status == "observed")):
                 ledger.event(
                     "parameter_info_ignored_not_requested", attempt_id=attempt.attempt_id,
                     operation_id=operation.operation_id,
@@ -396,6 +397,14 @@ def settle_completed_actions(
                     screenshot_ref=attempt.after_ref,
                 )
             else:
+                if operation.parameter_status == "observed":
+                    ledger.event("parameter_observation_revised",
+                        operation_id=operation.operation_id,
+                        previous_status=operation.parameter_status,
+                        previous_summary=operation.parameter_summary,
+                        previous_evidence_refs=list(operation.parameter_evidence_refs),
+                        parameter_status=info.status, parameter_summary=info.summary,
+                        screenshot_ref=attempt.after_ref)
                 operation.parameter_status = info.status
                 operation.parameter_summary = info.summary
                 if (attempt.after_ref

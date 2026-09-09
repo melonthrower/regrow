@@ -50,7 +50,7 @@ def test_ledger_persists_thin_structure_and_rebuilds_runtime_indexes(tmp_path):
     ledger.save(path)
     saved = json.loads(path.read_text(encoding="utf-8"))
 
-    assert saved["schema"] == "modular_exploration.v6"
+    assert saved["schema"] == "modular_exploration.v7"
     assert set(saved["region_variants"][0]) == {"variant_id", "region_id"}
     assert not ({
         "operation_ids", "occurrence_ids", "variant_ids",

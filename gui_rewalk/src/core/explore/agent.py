@@ -79,6 +79,8 @@ REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
 
 
 REGION_IDENTITY_PROMPT = """\
+包含层级与身份复用分别判断。current_regions中的parent_region_ref/child_region_refs表示本次观察的父子关系，父区与子区不能合并为同一身份。子区可以是在共同容器内的不同功能组；不要求子区拥有整个父窗口，也不能仅因子区缺少父区其他控件而将其自身判断为不完整。应比较同一功能槽和边界，避免把同一父区的不同子功能按reconstructing_fragment合并。
+
 你判断本批观察到的 Region 是否与候选截图中的 Region 属于同一个全局 Region。图1是最新完整截图，但本批区块可能来自不同滚动位置，并不同时可见。每个当前 Region 的 images 列出其实际观察图，Operation 的 images 列出该操作真实可见的图；必须按这些图核对，不能假定都在图1。候选侧 image 指明旧 State 的截图。每个当前 Region 的 source_transition 是它首次登记时对应的真实动作及来源 Region，before_image 是该动作前图；只用于该区块的显露因果判断，不把最后一次滚动套给整批区块。文字表给出名称、摘要、本地 Operation 和候选侧真实 verified_result。每个 current_region_ref 必须恰好判断一次，不修改或创造编号。
 
 source_transition 只说明进入当前 State 的真实动作，不证明截图中的变化都由它造成，也不自动证明两个 Region 应合并或分开。主 Agent 可以省略无关变化；未报告本身不是错误，不要求补齐全部画面变化。只审核本批已提供的区块；仅在真实动作及前后截图支持因果时补充显露关系，不能仅凭“点击后出现”补边，明确的外部或不确定归因不能通过补漏覆盖。无因果用none，证据不足沿用uncertain。必须比较前后完整截图中功能对象、可交互范围以及共同出现、消失或替换的边界。新内容与来源组件可以同时存在：新内容拥有自己的交互上下文和独立可见性边界时，将它与仍然存在的来源 Region 分开；只在同一组件边界内替换成员、选中状态或局部内容时，才复用该 Region 并建立 Variant。不按屏幕位置或控件类型决定，也不按动作名称猜测边界。

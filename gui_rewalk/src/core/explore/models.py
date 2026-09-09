@@ -63,6 +63,7 @@ class Element:
     name: str
     operation_ids: List[str] = field(default_factory=list)
     source_occurrence_ids: List[str] = field(default_factory=list)
+    observations: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -88,6 +89,7 @@ class RegionOccurrence:
     name: str
     summary: str
     variant_id: str = ""
+    parent_occurrence_id: str = ""
 
 
 @dataclass

@@ -390,6 +390,50 @@ def _build_graph(
     return graph
 
 
+def _region_hierarchy_snapshot(ledger: ExplorationLedger) -> Dict[str, Any]:
+    return {"schema": "modular_region_hierarchy.v1",
+        "scope": "Registered observations; membership does not prove current visibility.",
+        "states": [{"state_ref": state.state_id, "regions": [{
+            "region_ref": item.region_id, "occurrence_ref": item.occurrence_id,
+            "name": item.name,
+            "parent_region_ref": (ledger.occurrences[item.parent_occurrence_id].region_id
+                                  if item.parent_occurrence_id else ""),
+            "parent_occurrence_ref": item.parent_occurrence_id,
+        } for item in ledger.state_occurrences(state.state_id)]}
+            for state in ledger.states.values()]}
+
+
+def _function_inventory_snapshot(ledger: ExplorationLedger) -> List[Dict[str, Any]]:
+    from ..scenario.region_function_research import region_function_inventory
+    rows = region_function_inventory(ledger)
+    for row in rows:
+        region = ledger.regions[row["region_ref"]]
+        row["containment"] = [{"state_ref": occurrence.state_id,
+            "parent_region_ref": (ledger.occurrences[occurrence.parent_occurrence_id].region_id
+                                  if occurrence.parent_occurrence_id else "")}
+            for occurrence in (ledger.occurrences[ref] for ref in region.occurrence_ids)]
+        row["control_observations"] = [{"element_ref": element.element_id, "name": element.name,
+            "last_observation": dict(element.observations[-1])}
+            for element in (ledger.elements[ref] for ref in region.element_ids)
+            if element.observations]
+        row["observation_scope"] = "参数描述及控件值来自记录的截图，不代表执行时实时状态；当前状态需现场核对。"
+        for item in row["operations"]:
+            canonical = ledger.canonical_operations[item["operation_ref"]]
+            bindings = [ledger.operations[ref] for ref in canonical.operation_ids]
+            item["parameter_observations"] = [{"operation_binding": operation.operation_id,
+                "description": operation.parameter_summary, "status": operation.parameter_status,
+                "screenshot_refs": list(operation.parameter_evidence_refs)}
+                for operation in bindings if operation.parameter_summary]
+            item["parameter_information"] = ["历史参数观察（非实时状态）：" + text
+                                             for text in item["parameter_information"]]
+            item["result_observations"] = [{"attempt_ref": attempt.attempt_id,
+                "outcome": attempt.outcome, "description": attempt.visible_result,
+                "before_ref": attempt.before_ref, "after_ref": attempt.after_ref}
+                for attempt in ledger.attempts.values()
+                if attempt.action.get("operation_ref") in canonical.operation_ids]
+    return rows
+
+
 def compile_modular_bundle(
     ledger: ExplorationLedger,
     *,
@@ -407,6 +451,7 @@ def compile_modular_bundle(
     entries_path = root / "modular_entries.json"
     regions_path = root / "modular_regions.json"
     region_routes_path = root / "modular_region_routes.json"
+    hierarchy_path = root / "modular_region_hierarchy.json"
     annotated_path = root / "annotated_graph.json"
     capability_path = root / "capability_graph.json"
     projected_names = _projected_region_names(ledger)
@@ -414,8 +459,8 @@ def compile_modular_bundle(
     _write_json(entries_path, entries)
     _write_json(regions_path, _region_snapshot(ledger, projected_names))
     _write_json(region_routes_path, _region_route_snapshot(ledger))
-    from ..scenario.region_function_research import region_function_inventory
-    _write_json(root / "function_inventory.json", region_function_inventory(ledger))
+    _write_json(hierarchy_path, _region_hierarchy_snapshot(ledger))
+    _write_json(root / "function_inventory.json", _function_inventory_snapshot(ledger))
     graph = _build_graph(
         ledger,
         output_root=root,
@@ -433,6 +478,7 @@ def compile_modular_bundle(
     )
     result["ledger_path"] = str(root / "exploration_ledger.json")
     result["region_routes_path"] = str(region_routes_path)
+    result["region_hierarchy_path"] = str(hierarchy_path)
     return result
 
 

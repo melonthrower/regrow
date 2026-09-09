@@ -197,8 +197,9 @@ def test_codex_response_schema_omits_unsupported_unique_items_keyword():
     assert "uniqueItems" not in completed_actions
 
 
-def test_previous_action_rejects_duplicate_satisfied_operation_refs():
-    with pytest.raises(ValueError, match="contains duplicates"):
+@pytest.mark.parametrize("refs", [["co2"], ["co2", "co2"], []])
+def test_previous_action_rejects_retired_batch_satisfaction(refs):
+    with pytest.raises(ValueError, match="retired"):
         parse_turn(
             _turn(
                 screen=_known_screen(),
@@ -208,7 +209,7 @@ def test_previous_action_rejects_duplicate_satisfied_operation_refs():
                     "task_result": "completed",
                     "visible_result": "同一候选被重复列出。",
                     "reason": "重复引用不能通过确定性合同。",
-                    "satisfied_operation_refs": ["co2", "co2"],
+                    "satisfied_operation_refs": refs,
                 },
             ),
             has_pending_action=True,
@@ -367,9 +368,10 @@ def test_element_identity_rules_use_current_variant_refs():
 
 
 def test_main_prompt_distinguishes_functions_data_and_parameters():
-    assert "共享局部上下文和变化边界" in MAIN_SYSTEM_PROMPT
-    assert "一个 Region 可以只有一个 Element" in MAIN_SYSTEM_PROMPT
-    assert "单按钮的主要 Region" in MAIN_SYSTEM_PROMPT
+    assert "共享局部上下文" in MAIN_SYSTEM_PROMPT
+    assert "包含范围及显隐/替换/滚动边界" in MAIN_SYSTEM_PROMPT
+    assert "一个Region可以只有一个Element" in MAIN_SYSTEM_PROMPT
+    assert "单按钮的主要Region" in MAIN_SYSTEM_PROMPT
     assert "ElementOperation 保留在 Element 上" in MAIN_SYSTEM_PROMPT
     assert "不要为了概括 Region 功能而复制" in MAIN_SYSTEM_PROMPT
     assert "region_operations 只登记直接作用于整个 Region" in MAIN_SYSTEM_PROMPT
@@ -377,8 +379,8 @@ def test_main_prompt_distinguishes_functions_data_and_parameters():
     assert "横向翻卡或分页改变功能结构才可explore" in MAIN_SYSTEM_PROMPT
     assert "无滚动证据的完整静态视图直接true，不虚构scroll" in MAIN_SYSTEM_PROMPT
     assert "不要求滚到底" in MAIN_SYSTEM_PROMPT
-    assert "同质列表的结构、代表控件和操作已明确即可true" in MAIN_SYSTEM_PROMPT
-    assert "仍有异质功能或未知结构才继续有依据的滚动" in MAIN_SYSTEM_PROMPT
+    assert "同质数据列表的结构、代表控件和操作已明确即可true" in MAIN_SYSTEM_PROMPT
+    assert "有限参数列表仍有未见选项或存在未知功能时继续查看" in MAIN_SYSTEM_PROMPT
     assert "page_report.survey_complete=true 时 action 必须为 null" in MAIN_SYSTEM_PROMPT
     assert "toast、tooltip、装饰" in MAIN_SYSTEM_PROMPT
     assert "触发按钮仍是来源 Region 的 Element" in MAIN_SYSTEM_PROMPT
@@ -432,7 +434,7 @@ def test_main_prompt_requires_visible_effect_for_completed_owner_action():
 
 def test_main_prompt_leaves_parameter_info_null_after_no_effect():
     assert "completed=false 时 parameter_info=null" in MAIN_SYSTEM_PROMPT
-    assert "参数状态保持 unknown" in MAIN_SYSTEM_PROMPT
+    assert "不改变原参数状态" in MAIN_SYSTEM_PROMPT
 
 
 def test_main_prompt_makes_contract_correction_report_only():

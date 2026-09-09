@@ -2,6 +2,13 @@
 
 最后更新：2026-09-09
 
+模块化账本新写入格式为v7：RegionOccurrence保存本State的父区实例引用，Element保存带State/截图来源的观察。
+主Agent报告支持parent_ref和observation；身份合并校验父子不塌缩，跨State引用重新绑定时保留本报告层级。
+编译增加modular_region_hierarchy.json；function_inventory.json标明参数历史观察、控件观察和实际结果证据。
+Runtime可接收自然语言exploration_goal并放入本轮上下文，不改变GUI执行器或新增模型角色。
+已取消的satisfied_operation_refs批量记功入口及执行分支已删除，当前只接受真实owner动作回执。
+上述记录链已完成离线合同验证；修改后的Luna实机效果仍待验证，旧粗区块中控件的完整自动重分配仍非已验证能力。
+
 主Agent动态输入现附原截图尺寸、整屏point_1000换算说明及pending动作的实际像素落点；
 坐标执行、系统Prompt和输出Schema不变。两组保存帧定位通过，实机验证另记。
 

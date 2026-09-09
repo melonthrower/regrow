@@ -107,8 +107,8 @@ def test_region_route_bundle_groups_pages_and_preserves_context_evidence():
     ledger = _contextual_region_route_ledger()
     world_transition = next(
         item for item in ledger.transitions if item.transition_id == "e-world")
-    world_transition.revealed_region_ids = []
-    world_transition.hidden_region_ids = []
+    original_revealed = list(world_transition.revealed_region_ids)
+    original_hidden = list(world_transition.hidden_region_ids)
 
     snapshot = _region_route_snapshot(ledger)
 
@@ -127,8 +127,8 @@ def test_region_route_bundle_groups_pages_and_preserves_context_evidence():
     assert relation["revealed_region_refs"] == ["r-world-dialog"]
     assert relation["hidden_region_refs"] == ["r-nav", "r-world-body"]
     assert relation["evidence_attempt_ref"] == "a-world"
-    assert world_transition.revealed_region_ids == []
-    assert world_transition.hidden_region_ids == []
+    assert world_transition.revealed_region_ids == original_revealed
+    assert world_transition.hidden_region_ids == original_hidden
 
 
 def test_compile_modular_bundle_writes_region_route_artifact(

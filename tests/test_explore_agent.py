@@ -571,8 +571,8 @@ def test_modular_runtime_selects_model_backend(tmp_path):
 
 
 def test_contract_allows_empty_input_text():
-    assert "“已知”只指输入的已知页面图" in MAIN_SYSTEM_PROMPT
-    assert "目标 Page 尚未在图中，必须 explore" in MAIN_SYSTEM_PROMPT
+    assert "“已知”依据图和功能证据" in MAIN_SYSTEM_PROMPT
+    assert "探索范围优先于待办派发" in MAIN_SYSTEM_PROMPT
     assert "打开菜单后先把菜单及全部稳定菜单项清点为新 State" in MAIN_SYSTEM_PROMPT
     assert "首个 page_report 覆盖首帧中当前 active surface 的全部稳定结构" \
         in MAIN_SYSTEM_PROMPT

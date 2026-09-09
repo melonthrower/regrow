@@ -462,7 +462,7 @@ def test_known_state_catalog_exposes_survey_completion_without_inheriting_it():
     assert states['s2']['survey_complete'] is False
 
 
-def test_pending_return_gets_compact_history_bindings_without_claiming_arrival():
+def test_pending_return_reuses_task_bindings_without_another_page_catalog():
     ledger = _seed_ledger()
     ledger.states['s2'] = PageState('s2', 'p1', 'Menu', '', 'menu.png', survey_complete=True)
     ledger.states['s3'] = PageState('s3', 'p1', 'Other', '', 'other.png', survey_complete=True)
@@ -475,35 +475,24 @@ def test_pending_return_gets_compact_history_bindings_without_claiming_arrival()
     ledger.current_state_id = 's2'
     ledger.attempts['a3'] = ActionAttempt('a3', '', 's2', 'recover',
         {'kind': 'back'}, 'before.png')
-    ledger.elements['el1'].observations.append({'description': 'OLD CURRENT VALUE'})
-    ledger.operations['o1'].parameter_summary = 'OLD PARAMETER SUMMARY'
+    task = ledger.operation_task('o1')
     before = ledger.snapshot()
 
-    context = build_agent_context(ledger, None, 'target', app_name='fixture', platform='desktop',
+    context = build_agent_context(ledger, task, 'target', app_name='fixture', platform='desktop',
         pending_attempt_id='a3', correction='', rejection_count=0, rejection_limit=4)
 
-    card = context['已知State候选绑定']
-    assert [row['state_ref'] for row in card['states']] == ['s2', 's1']
-    returned = card['states'][1]
-    assert returned['regions'][0]['elements'][0] == {
-        'element_ref': 'el1', 'name': ledger.elements['el1'].name,
-        'operations': [{'operation_ref': 'co1', 'action': 'click',
-                        'target': ledger.operations['o1'].target, 'direction': ''}],
-    }
-    assert returned['regions'][0]['parent_region_ref'] == ''
-    serialized = json.dumps(card)
-    assert 'OLD CURRENT VALUE' not in serialized
-    assert 'OLD PARAMETER SUMMARY' not in serialized
-    assert 'point_1000' not in serialized
-    assert '不证明当前落点' in card['instruction']
+    card = context['当前任务精确卡']
+    assert card['known_source_bindings'] == [
+        {'state_ref': 's1', 'region_ref': 'r1', 'owner_ref': 'el1'}]
+    assert '来自图1' in card['instruction']
+    assert 'known_source_bindings' in card['instruction']
+    assert '当前 State 不能完成' not in card['instruction']
+    assert '已知State候选绑定' not in context
     assert context['当前页面已登记内容'] == {}
     assert ledger.snapshot() == before
 
-    ledger.states['s1'].survey_complete = False
-    card = build_agent_context(ledger, None, 'target', app_name='fixture', platform='desktop',
-        pending_attempt_id='a3', correction='', rejection_count=0, rejection_limit=4)['已知State候选绑定']
-    assert [row['state_ref'] for row in card['states']] == ['s2']
-
-    context = build_agent_context(ledger, None, 'target', app_name='fixture', platform='desktop',
+    context = build_agent_context(ledger, task, 'target', app_name='fixture', platform='desktop',
         pending_attempt_id='', correction='', rejection_count=0, rejection_limit=4)
     assert '已知State候选绑定' not in context
+    assert '来自图1' not in context['当前任务精确卡']['instruction']
+    assert '当前 State 不能完成' in context['当前任务精确卡']['instruction']

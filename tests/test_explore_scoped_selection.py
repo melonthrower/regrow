@@ -127,7 +127,8 @@ def test_repeating_the_same_observation_on_a_new_frame_does_not_keep_scope_runni
     assert not env.actions
 
 
-def test_known_return_settles_and_acts_without_inventory_or_identity_review(tmp_path):
+@pytest.mark.parametrize('active_task', [True, False])
+def test_known_return_reuses_inventory_without_identity_review(tmp_path, active_task):
     from gui_rewalk.src.core.explore.models import PageState, Transition
     back = {'kind': 'back', 'owner_ref': '', 'target': 'Close menu',
             'point_1000': None, 'text': '', 'direction': '', 'amount': 650}
@@ -142,11 +143,15 @@ def test_known_return_settles_and_acts_without_inventory_or_identity_review(tmp_
         def review_element_identities(self, **kwargs):
             pytest.fail('Known unchanged return must not trigger Element review')
 
-    agent = Agent([
+    turns = [
         (_turn(screen=menu, action=back), False),
         (_turn(screen=_known_screen(), previous=returned, action=click()), True),
         (_turn(screen=_known_screen(), previous=final), True),
-    ])
+    ]
+    if not active_task:
+        turns[1:2] = [(_turn(screen=_known_screen(), previous=returned), True),
+                      (_turn(screen=_known_screen(), action=click()), False)]
+    agent = Agent(turns)
     class Env(_Env):
         def step(self, action, pause=0):
             self.after = _png('white' if self.actions else 'black')
@@ -161,13 +166,20 @@ def test_known_return_settles_and_acts_without_inventory_or_identity_review(tmp_
     ledger.pages['p1'].state_ids.append('s2')
     ledger.transitions.append(Transition('e0', 's1', 's2', '', {}, 'Opened menu'))
     ledger.current_state_id = 's2'
+    if active_task:
+        task = ledger.operation_task('o1')
+        task.status = 'active'
+        ledger.current_task_id = task.task_id
 
     result = runtime.run(env._get_obs())
 
-    candidates = agent.contexts[1]['已知State候选绑定']['states']
-    assert candidates[1]['state_ref'] == 's1'
-    assert candidates[1]['regions'][0]['elements'][0]['element_ref'] == 'el1'
-    assert len(agent.contexts) == 3
+    assert '已知State候选绑定' not in agent.contexts[1]
+    if active_task:
+        assert agent.contexts[1]['当前任务精确卡']['known_source_bindings'] == [
+            {'state_ref': 's1', 'region_ref': 'r1', 'owner_ref': 'el1'}]
+    else:
+        assert agent.contexts[2]['当前页面已登记内容']['regions'][0]['elements'][0]['element_ref'] == 'el1'
+    assert len(agent.contexts) == (3 if active_task else 4)
     assert result.actions_used == 2
     assert runtime.ledger.attempts['a2'].source_state_id == 's1'
     assert runtime.ledger.operations['o1'].status == 'verified'

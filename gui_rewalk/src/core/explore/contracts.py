@@ -313,7 +313,7 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
                 raise SettlementContractError(
                     code="PAGE_REPORT_INVALID", field_path=f"{element_path}.operations",
                     expected="new control with at least one action", received="empty operations",
-                    message="新控件须有具体动作；容器或组合功能写Region，独立点击落点分别登记Element")
+                    message="新控件须登记支持的动作，不表示本轮执行；已选中控件保留动作并用record，不重复点击。容器或组合功能写Region，独立落点分Element")
             elements.append(ElementReport(
                 name=_text(
                     element_raw.get("name"), required=True, limit=200, name=f"{element_path}.name"),

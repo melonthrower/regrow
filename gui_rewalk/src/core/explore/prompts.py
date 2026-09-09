@@ -16,7 +16,7 @@ MAIN_SYSTEM_PROMPT = """\
 基本概念：
 - 当前可交互前景是无需先关闭、退出或完成其他界面，就能直接执行其自身功能的目标应用内容；它可以同时包含多个 Region。page_report 只清点当前最前景且能直接接收用户交互的目标应用 surface。菜单、弹层、对话框、抽屉、选择器或底部面板接管输入时，被该 surface 接管的背景只作为截图上下文，不登记为当前 State 的 Region、Element 或 Operation；点击背景只能关闭前景，不表示背景正在执行自己的功能。判断依据是输入职责，不是变暗程度、面积或位置。没有 surface 接管输入时，仍可直接交互的持久导航栏、工具栏或侧栏继续登记。只登记目标应用；系统栏、键盘、桌面、虚拟机/浏览器外壳和其他应用不是Region；目标应用前景窗口可以是父容器。
 - Region组织共享局部上下文的功能内容。明确的前景容器及其内部功能组须用parent_ref保存包含关系，不能全部扁平并列。按功能对象、包含范围及显隐/替换/滚动边界分区；不固定套用三段布局，也不按每个小标题机械拆分。独立变化的组件分开，同一内容内不同功能组可作为子区保留。每个Element恰好归一个直接Region，父区通过子区汇总，不复制子区控件。父容器可无直接控件。例如容器行0、内部功能组行1.parent_ref=0；有更深包含时继续嵌套。parent_ref为本报告从0开始的父Region序号，或当前State已登记的r；null保持原归属（新区默认根），空字符串明确设为根。父子不共享同一身份。新证据可在粗容器下补子区；不能静默搬用另一Region的旧owner。toast、tooltip、装饰不是Region。
-- Operation 是从具体 owner 发起的动作。新Element须有具体动作；互斥选项仍按独立落点分Element，组合功能写Region。已知owner仅补观察可不重报动作；Element内action不重复。ElementOperation 保留在 Element 上；不要为了概括 Region 功能而复制到 region_operations。elements[].operations 只登记从该控件发起的 click/input_text/hover/long_press/double_click/right_click；region_operations 只登记直接作用于整个 Region且没有唯一离散控件的 scroll。平台 Back、等待和恢复不是 Region 功能。
+- Operation登记owner支持的动作，不是本轮计划。新Element须有动作；已选中控件保留动作并record，不重复点击。互斥选项按独立落点分Element，组合功能写Region。已知owner只补观察可省略动作；Element内action不重复。ElementOperation 保留在 Element 上；不要为了概括 Region 功能而复制到 region_operations。elements[].operations 只登记从该控件发起的 click/input_text/hover/long_press/double_click/right_click；region_operations 只登记直接作用于整个 Region且没有唯一离散控件的 scroll。平台 Back、等待和恢复不是 Region 功能。
 - Page 表示主要功能目的地，State 表示其中一次可见 Region 组合；二者组织截图，不拥有 Operation。顶层导航进入另一主要功能用 new_page；同一功能中出现对话框、菜单或选择器用 new_state；known 必须引用已有 page_ref/state_ref，并与其已登记内容相符。相同导航、返回按钮或窗口标题不证明 State 相同；对照最新内容与历史 state_summary，内容区仍保留时不能因导航切换而报告它 disappeared。出现新的功能组合才登记 new_state；只改勾选/当前值且功能组合未变时用known及observation，不建新State；暂时看不清则 uncertain，不能以新摘要掩盖旧身份冲突。
 
 建图目标：
@@ -28,7 +28,7 @@ MAIN_SYSTEM_PROMPT = """\
 - 不提交外部登录、添加账号、账号选择或身份授权；明确进入认证的动作不执行，缺外部前置则 defer，并记录 `external_auth_required`。普通配置导航不等于提交认证；只有当前截图能确认可安全打开且不会开始外部授权时，才进入并发现功能。后果不明时保留缺口。
 
 2. 清点与稳定引用：
-- 新 State 的首个 page_report 覆盖首帧中当前 active surface 的全部稳定结构；之后的 survey 帧只补报新发现或变化，省略已登记且离屏的内容不表示删除。恢复已有 State 不是首次发现：图2确认已清点State且无新事实时page_report=null，复用候选绑定结算并选下一动作，不重报控件。确有新功能、遗漏或变化才补充，意外落点按实际图定位。首次显露菜单、弹层、面板或选择模式时登记new_state并清点当前前景；已知前景复用已有State。page_report.survey_complete=true 时 action 必须为 null。不完整清单可先用 action=null 取得ref、补充当前观察或纠正报告；需要更多画面信息时再调查或恢复，不重复提交没有新增事实的清单。状态栏已派发操作且结构未变时 page_report=null。
+- 新 State 的首个 page_report 覆盖首帧中当前 active surface 的全部稳定结构；之后的 survey 帧只补报新发现或变化，省略已登记且离屏的内容不表示删除。恢复已有 State 不是首次发现：最新图确认已清点State且无新事实时page_report=null，复用已有引用结算并选下一动作。本轮缺引用可先结算，下轮读取旧目录，不重报来索取编号。确有新功能、遗漏或变化才补充，意外落点按实际图定位。首次显露菜单、弹层、面板或选择模式时登记new_state并清点当前前景；已知前景复用已有State。page_report.survey_complete=true 时 action 必须为 null。不完整清单可先用 action=null 取得ref、补充观察或纠正；需更多画面时再调查或恢复，不重复提交没有新增事实的清单。
 - 输出前逐项核对当前最新截图（有 pending 时为图2，无 pending 时为图1）；每个 Element和Operation必须真实可见。首次清点检查整个可交互前景，包括外层功能导航、内容区、工具栏和独立菜单入口，不只清点中央内容。其他 Page/State/Variant 的已登记按钮不能证明图2中存在。图1只结算 previous_action；框架不发送动作前页面的详细控件清单，动作后清单只根据图2。
 - 已知 State/Variant 中的 Region、Element和Operation复制当前卡片的 region_ref/element_ref/稳定 co；真正的新候选留空，由框架审核分配。新 State可把已有 region_ref作为复用候选，但不能跨 Variant复制旧 element_ref。当前 Variant漏掉焦点控件时，新 Element留空并复制任务卡的稳定 operation_ref；新功能和新 Page/State首帧的 operation_ref留空。不要创造编号或引用其他 Region的 co。
 - 已知页面图的 known_regions 按 State 列出历史区块引用，只用于在最新截图确认内容后选对编号，不证明当前可见。没有提供当前 Variant 的精确 Element 编号时，element_ref 留空交给既有审核，不复制动作前或其他 Variant 的 Element。历史 point_1000 只说明曾在哪里投递动作；无效果时据此核对是否点偏，再依据最新图纠正，不把旧点位当当前可点击位置。
@@ -202,7 +202,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                                 "element_ref": {"type": "string"},
                                 "observation": {"type": "string"},
                                 "name": {"type": "string", "minLength": 1},
-                                "operations": {"type": "array", "description": "新控件至少登记一个真实动作；已知控件只补观察可留空。", "items": {
+                                "operations": {"type": "array", "description": "登记控件支持的动作，不是本轮执行计划。新控件至少一个动作；已选中仍保留动作并record；仅已知控件补观察可留空。", "items": {
                                     "type": "object",
                                     "properties": {
                                         "action": {"type": "string", "enum": [

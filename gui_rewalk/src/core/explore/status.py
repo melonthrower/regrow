@@ -253,43 +253,6 @@ def current_page_record(
     }
 
 
-def _pending_state_bindings(ledger: ExplorationLedger, source_state_id: str) -> List[Dict[str, Any]]:
-    """Bounded historical candidates, never an assertion about actual landing."""
-    candidates = [source_state_id]
-    entry = next((edge for edge in reversed(ledger.transitions)
-                  if edge.target_state_id == source_state_id
-                  and edge.source_state_id != source_state_id), None)
-    if entry is not None:
-        candidates.append(entry.source_state_id)
-
-    def operation_ref(operation):
-        return {"operation_ref": operation_identity_ref(ledger, operation.operation_id),
-                "action": operation.action, "target": operation.target,
-                "direction": operation.direction}
-
-    rows = []
-    for state_id in candidates:
-        state = ledger.states.get(state_id)
-        if state is None or not state.survey_complete:
-            continue
-        regions = []
-        for occurrence in ledger.state_occurrences(state_id):
-            regions.append({
-                "region_ref": occurrence.region_id,
-                "parent_region_ref": (
-                    ledger.occurrences[occurrence.parent_occurrence_id].region_id
-                    if occurrence.parent_occurrence_id else ""),
-                "elements": [{
-                    "element_ref": element.element_id, "name": element.name,
-                    "operations": [operation_ref(op) for op in ledger.element_operations(element.element_id)],
-                } for element in ledger.variant_elements(occurrence.variant_id)],
-                "region_operations": [operation_ref(op)
-                    for op in ledger.variant_operations(occurrence.variant_id) if op.scope == "region"],
-            })
-        rows.append({"page_ref": state.page_id, "state_ref": state_id, "regions": regions})
-    return rows
-
-
 def semantic_exploration_focus(
     ledger: ExplorationLedger,
     task: Optional[Task],
@@ -887,14 +850,14 @@ def build_agent_context(
     if pending_attempt_id:
         context["待结算动作详情"] = pending_action_record(
             ledger, pending_attempt_id)
-        candidates = _pending_state_bindings(ledger, pending.source_state_id) if pending else []
-        if candidates:
-            context["已知State候选绑定"] = {
-                "instruction": "仅列已清点的动作来源及最近进入来源，不证明当前落点或控件可用。"
-                    "图2确认同一State且无新增功能事实时，page_report=null，复用该State的ref结算并选择下一动作。"
-                    "坐标、取值和可用性以图2为准；意外落点或新结构按实际图定位并补清单，不能套用候选。",
-                "states": candidates,
-            }
+        if not rediscovering:
+            context["当前任务精确卡"]["instruction"] = (
+                "本卡位置、当前绑定与路线来自图1，不代表图2落点。先按图2结算实际动作；"
+                "若已返回已清点State且无新事实，page_report=null。图2确认任务控件可交互时，"
+                "可用本卡element_ref或对应State的known_source_bindings继续，不再导航或重报。"
+                "本轮缺所需引用时可先action=null结算，下一轮读取该State已有目录；"
+                "确有新功能、遗漏或变化才补清单，未完成survey仍需调查。"
+                "意外落点按实际图定位，不因历史路线或旧编号假定已到达。")
         attempt = ledger.attempts.get(pending_attempt_id)
         if attempt is not None and attempt.agent_reason:
             context["动作前说明（含预测，不是已验证事实）"] = attempt.agent_reason

@@ -125,7 +125,7 @@ def _validate_report_operations(ledger: ExplorationLedger, report: PageReport) -
                     field_path=f"page_report.regions[{region_index}].elements[{element_index}].operations",
                     expected="new owner with an action, or observation update of an existing actionable owner",
                     received="empty operations without an existing binding",
-                    message="控件缺少可执行动作；功能组用Region表示，独立落点分别登记Element；不要用无动作条目替代控件")
+                    message="控件缺少支持的动作，不等于本轮执行；已选中控件保留动作并用record，不重复点击。功能组用Region，独立落点分Element")
             counts: Dict[Tuple[str, str], int] = {}
             for operation in element.operations:
                 key = _key(operation.action), _key(operation.direction)

@@ -1,8 +1,10 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
-待结算时，`status._pending_state_bindings`为动作来源及其最近非自环进入来源中已清点的State提供精简历史绑定，最多两个候选。只含Page/State、Region包含、Element和操作引用/名称/动作，不带旧观察、参数摘要或坐标。已有图提供Region名称与State摘要；候选不是返回预言，也不声明当前可见或可用。主Agent根据图2确认已知State，无新事实时用`page_report=null`，可同轮结算并选择下一动作；新落点、新结构或遗漏仍走实际定位和增量清点。没有新模型角色、截图、自动身份判定或跳过动作绑定检查。此候选增加少量输入，用于减少重报及额外审核，真实净节省另测。
+待结算时，`status.build_agent_context`将普通任务卡的instruction替换为动作前后时序说明：卡中的位置、当前绑定与路线来自图1，不能覆盖图2的实际落点。主Agent以新图确认已清点State且无增量时用`page_report=null`，可复用卡中已存在的element_ref或对应State的known_source_bindings继续动作。本轮缺引用时先仅结算，下一轮通过current_page_record读取已知目录，不为取编号重新登记。新结构、遗漏、变化和未完成survey仍补清单；重启rediscovering阶段的定位合同保留。不新增整页候选表或模型角色，不把历史路线当实际到达，也不放宽source Variant绑定检查。
 
 参数调查按未知功能、条件和指令所需值域选择；已知值域不重开，已确认关系不重复试验。可能控制子功能显隐或可用性的模式/总开关仍做安全可逆对照并恢复，在现有观察和功能说明中记录前置条件。普通明确控件只登记，未查范围保留未知。这是通用模型指引，不按应用名或按钮词匹配，不保证模型不漏判，也未新增机器可检查的依赖约束。
+
+operations是控件支持的动作目录，不是本轮计划；已选中控件保留动作并record，不重复执行。对应字段说明和空动作纠正反馈同步；不会按选项名称在程序中补click，也不放宽新owner必须有动作的合同。
 
 2026-09-09：显式exploration_goal下不再自动派发旧Operation待办或替换焦点；保留已选活动任务和必要survey，其余由主Agent按范围用next_operation_ref或实际owner动作选择。无Task时可用当前唯一recorded/verified绑定恢复，仍保留绑定与近重复检查。无动作、无新事实的范围决策以scope_idle/partial结束，不冒充全应用完成。无exploration_goal时沿用原自动调度。
 

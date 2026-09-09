@@ -1,5 +1,8 @@
 # Region 遍历、经验复用与图指导采集：设计对齐及代码位置
 
+2026-09-10主要有限页对齐实证：Luna已取得VLC Video的层级、五组有限选项、总控禁用/恢复及目录选择器/取消结果，最终回原始s1；
+共享区块和分类内容替换也有实图。允许纠正与安全绕行；这不是零漂移、完整应用或跨应用验收，未选待办仍保留。
+
 2026-09-09：显式exploration_goal下不再自动派发旧Operation待办或替换焦点；保留已选活动任务和必要survey，其余由主Agent按范围用next_operation_ref或实际owner动作选择。无Task时可用当前唯一recorded/verified绑定恢复，仍保留绑定与近重复检查。无动作、无新事实的范围决策以scope_idle/partial结束，不冒充全应用完成。无exploration_goal时沿用原自动调度。
 
 2026-09-09：新Element必须提供至少一种具体动作，不再接纳无动作的新控件占位；容器/组合功能归Region。已知Element可只补observation而不重复operations，历史账本仍可读取。范围卡不再把恢复误导为必须先切换开放Task，当前record控件可直接用于恢复，缺绑定先补。

@@ -3,6 +3,7 @@
 
 import json
 
+
 from gui_rewalk.src.core.explore.status import (
     build_agent_context,
     build_task_view,
@@ -447,3 +448,15 @@ def test_resume_context_recalls_last_observed_state_refs_without_live_position()
     assert context["当前页面已登记内容"] == {}
     assert ledger.current_state_id == ""
     assert "历史引用目录，不证明当前可见" in context["状态栏"]
+
+
+def test_known_state_catalog_exposes_survey_completion_without_inheriting_it():
+    from gui_rewalk.src.core.explore.status import known_graph
+    from .explore_fixtures import _seed_ledger
+    ledger = _seed_ledger()
+    ledger.states['s1'].survey_complete = True
+    ledger.states['s2'] = PageState('s2', 'p1', 'New menu', '', 'menu.png')
+    ledger.pages['p1'].state_ids.append('s2')
+    states = {item['state_ref']: item for item in known_graph(ledger)['states']}
+    assert states['s1']['survey_complete'] is True
+    assert states['s2']['survey_complete'] is False

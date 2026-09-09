@@ -380,6 +380,7 @@ def known_graph(ledger: ExplorationLedger) -> Dict[str, Any]:
             "state_ref": state.state_id,
             "state_name": state.name,
             "state_summary": state.summary,
+            "survey_complete": state.survey_complete,
             "known_regions": [
                 {"region_ref": item.region_id, "name": item.name,
                  "parent_region_ref": (ledger.occurrences[item.parent_occurrence_id].region_id
@@ -768,7 +769,8 @@ def build_agent_context(
             "若图2为已完成清点的已知State且无增量，page_report=null；"
             "尚未完成的survey在功能结构已明确时仍须提交page_report.survey_complete=true，"
             "即使没有新增控件，也要据此结束调查。"
-            "新 State 或新前景仍完整清点。"
+            "首次发现的State/前景才完整清点；关闭菜单返回时，查已知页面图的"
+            "survey_complete。已完成且无增量就不重报控件。"
         )
     if pending_attempt_id or rediscovering:
         status_bar += (

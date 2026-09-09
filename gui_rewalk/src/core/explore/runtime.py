@@ -2233,6 +2233,7 @@ class ExplorationRuntime:
                     and task is not None
                     and task.kind == "survey_page"
                     and self.ledger.current_state_id != task.state_id
+                    and not natural_same_page_state
                     and not rediscovering):
                 self.correction = (
                     f"当前任务要清点 {task.state_id}，但当前位置是 "

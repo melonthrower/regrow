@@ -148,6 +148,38 @@ def test_effect_correction_retains_inventory_that_already_passed(tmp_path):
     assert runtime.retained_effect_inventory is None
 
 
+def test_new_same_page_state_can_replace_a_survey_after_recovery(tmp_path):
+    from .explore_fixtures import _seed_ledger
+    ledger = _seed_ledger()
+    ledger.states["s1"].survey_complete = False
+    survey = ledger.survey_task("s1")
+    survey.status = "active"
+    ledger.current_task_id = survey.task_id
+    ledger.operation_task("o1").status = "done"
+    ledger.operations["o1"].status = "recorded"
+    recovered = {"attempt_ref": "a1", "outcome": "success", "task_result": "retry",
+                 "visible_result": "The temporary surface disappeared", "corrected_target": "",
+                 "reason": "The application content is now visible"}
+    agent = _Agent([
+        (_turn(screen=_known_screen(), action={"kind": "back", "owner_ref": "", "target": "Dismiss temporary surface"}), False),
+        (_turn(screen=_new_result_screen(), previous=recovered, page_report=_result_report()), True)])
+    env = _Env(_png("white"), _png("black"))
+    runtime = ExplorationRuntime(env=env, app_name="fixture", platform="desktop",
+        output_root=str(tmp_path), agent=agent, max_actions=1)
+    runtime.ledger = ledger
+    runtime.max_turns = 2
+
+    runtime.run(env._get_obs())
+
+    assert runtime.ledger.tasks[survey.task_id].status == "cancelled"
+    assert runtime.ledger.current_state_id == "s2"
+    assert runtime.ledger.states["s2"].survey_complete is True
+    assert runtime.ledger.attempts["a1"].outcome == "success"
+    assert runtime.pending_attempt_id == ""
+    assert len(env.actions) == 1
+    assert not any(e["kind"] == "survey_report_wrong_state_rejected" for e in runtime.ledger.events)
+
+
 @pytest.mark.parametrize("changed", ["frame", "attempt", "field"])
 def test_retained_inventory_is_not_used_for_different_evidence(tmp_path, changed):
     from gui_rewalk.src.core.explore.contracts import parse_turn

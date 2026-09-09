@@ -307,11 +307,16 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
                 for index, item in enumerate(_array(
                     element_raw.get("operations"), f"{element_path}.operations"))
             ]
+            element_ref = _text(element_raw.get("element_ref"), limit=40)
+            if not element_ref and not element_operations:
+                raise ValueError(
+                    f"{element_path}.operations: 新控件须有具体动作；"
+                    "容器或组合功能写Region，独立点击落点分别登记Element。")
             elements.append(ElementReport(
                 name=_text(
                     element_raw.get("name"), required=True, limit=200, name=f"{element_path}.name"),
                 operations=element_operations,
-                element_ref=_text(element_raw.get("element_ref"), limit=40),
+                element_ref=element_ref,
                 observation=_text(element_raw.get("observation")),
             ))
         region_operations = [

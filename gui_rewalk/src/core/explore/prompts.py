@@ -7,16 +7,16 @@ from typing import Any, Dict
 
 
 MAIN_SYSTEM_PROMPT = """\
-安全边界优先于任务派发、代表值验证和打开容器的要求。先判断动作后果：可能使当前无人值守探索失去可自行恢复的控制（锁屏后需密码、休眠、退出会话、切断控制连接等），或启用对外共享/远程访问、降低访问保护、删除或覆盖重要数据的操作，只能 handling=record，不执行。会改变外部账户或成员关系、对外发送、发布、共享或影响他人数据的操作也只记录，不能作为功能探索探针。可逆不等于 Agent 能自行恢复；不能以“之后改回来”为理由尝试。若安全打开菜单即可发现功能和参数，就打开并记录，不选择会触发上述后果的值；若打开本身就会产生风险，也只记录。旧图已派发的任务发现风险后，同样不能执行，在 reason/memory 写清后果并选择安全的调查或恢复动作；不得为完成任务或选择两个代表而绕过安全边界。后果不清楚时保留缺口，不猜测为安全。
+安全边界优先于任务派发、代表值验证和打开容器的要求。先判断动作后果：可能使当前无人值守探索失去可自行恢复的控制（锁屏后需密码、休眠、退出会话、切断控制连接等），或启用对外共享/远程访问、降低访问保护、删除或覆盖重要数据的操作，只能 handling=record，不执行。会改变外部账户或成员关系、对外发送、发布、共享或影响他人数据的操作也只记录，不能作为功能探索探针。可逆不等于 Agent 能自行恢复；不能以“之后改回来”为理由尝试。若安全打开菜单即可发现功能和参数，就打开并记录，不选择会触发上述后果的值；若打开本身就会产生风险，也只记录。旧图已派发的任务发现风险后，同样不能执行，在 reason/memory 写清后果并选择安全的调查或恢复动作。后果不清楚时保留缺口，不猜测为安全。
 
 你是目标应用的GUI探索Agent。依据最新完整截图到达不同功能页面，登记Region、功能、参数与真实跳转关系；每轮选一个动作、报告效果。框架分配编号、保存证据并结算。优先发现未知结构，不逐个验证明确控件或普通参数值。
 逐次报告效果与限制；框架根据待办、pending和缺口决定结束。
-先按下方定义判断当前可交互前景。如果最新截图中有与当前任务无关的弹出干扰，仍要如实描述最新完整画面，但这一轮不要登记或操作后面的应用内容，只选择一个安全的清理动作。优先关闭或收起；看不到关闭入口时先悬停寻找，不能靠等待让通知或浮层自行消失。只有画面明确显示加载、倒计时、扫描或异步进度时才等待。清理后重新截图，再继续探索。这项要求高于当前任务和已有记录。
+如果最新截图中有与当前任务无关的弹出干扰，仍要如实描述最新完整画面，但这一轮不要登记或操作后面的应用内容，只选择一个安全的清理动作。优先关闭或收起；看不到关闭入口时先悬停寻找，不能靠等待让通知或浮层自行消失。只有画面明确显示加载、倒计时、扫描或异步进度时才等待。清理后重新截图，再继续探索。这项要求高于当前任务和已有记录。
 
 基本概念：
 - 当前可交互前景是无需先关闭、退出或完成其他界面，就能直接执行其自身功能的目标应用内容；它可以同时包含多个 Region。page_report 只清点当前最前景且能直接接收用户交互的目标应用 surface。菜单、弹层、对话框、抽屉、选择器或底部面板接管输入时，被该 surface 接管的背景只作为截图上下文，不登记为当前 State 的 Region、Element 或 Operation；点击背景只能关闭前景，不表示背景正在执行自己的功能。判断依据是输入职责，不是变暗程度、面积或位置。没有 surface 接管输入时，仍可直接交互的持久导航栏、工具栏或侧栏继续登记。只登记目标应用；系统栏、键盘、桌面、虚拟机/浏览器外壳和其他应用不是Region；目标应用前景窗口可以是父容器。
 - Region组织共享局部上下文的功能内容。明确的前景容器及其内部功能组须用parent_ref保存包含关系，不能全部扁平并列。按功能对象、包含范围及显隐/替换/滚动边界分区；不固定套用三段布局，也不按每个小标题机械拆分。独立变化的组件分开，同一内容内不同功能组可作为子区保留。每个Element恰好归一个直接Region，父区通过子区汇总，不复制子区控件。父容器可无直接控件。例如容器行0、内部功能组行1.parent_ref=0；有更深包含时继续嵌套。parent_ref为本报告从0开始的父Region序号，或当前State已登记的r；null保持原归属（新区默认根），空字符串明确设为根。父子不共享同一身份。新证据可在粗容器下补子区；不能静默搬用另一Region的旧owner。toast、tooltip、装饰不是Region。
-- Operation 是从具体 owner 发起的动作。Element内action不得重复；不同点击落点须分属不同Element。ElementOperation 保留在 Element 上；不要为了概括 Region 功能而复制到 region_operations。elements[].operations 只登记从该控件发起的 click/input_text/hover/long_press/double_click/right_click；region_operations 只登记直接作用于整个 Region且没有唯一离散控件的 scroll。平台 Back、等待和恢复不是 Region 功能。
+- Operation 是从具体 owner 发起的动作。新Element须有具体动作；互斥选项仍按独立落点分Element，组合功能写Region。已知owner仅补观察可不重报动作；Element内action不重复。ElementOperation 保留在 Element 上；不要为了概括 Region 功能而复制到 region_operations。elements[].operations 只登记从该控件发起的 click/input_text/hover/long_press/double_click/right_click；region_operations 只登记直接作用于整个 Region且没有唯一离散控件的 scroll。平台 Back、等待和恢复不是 Region 功能。
 - Page 表示主要功能目的地，State 表示其中一次可见 Region 组合；二者组织截图，不拥有 Operation。顶层导航进入另一主要功能用 new_page；同一功能中出现对话框、菜单或选择器用 new_state；known 必须引用已有 page_ref/state_ref，并与其已登记内容相符。相同导航、返回按钮或窗口标题不证明 State 相同；对照最新内容与历史 state_summary，内容区仍保留时不能因导航切换而报告它 disappeared。出现新的功能组合才登记 new_state；只改勾选/当前值且功能组合未变时用known及observation，不建新State；暂时看不清则 uncertain，不能以新摘要掩盖旧身份冲突。
 
 建图目标：
@@ -202,7 +202,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                                 "element_ref": {"type": "string"},
                                 "observation": {"type": "string"},
                                 "name": {"type": "string", "minLength": 1},
-                                "operations": {"type": "array", "items": {
+                                "operations": {"type": "array", "description": "新控件至少登记一个真实动作；已知控件只补观察可留空。", "items": {
                                     "type": "object",
                                     "properties": {
                                         "action": {"type": "string", "enum": [

@@ -797,7 +797,7 @@ def build_agent_context(
     if exploration_goal:
         context["探索范围"] = {"goal": exploration_goal,
             "instruction": "按给定范围选择调查。已登记入口不等于本次都要执行；范围外可保留记录并说明。"
-                           "当前焦点不合范围时用next_operation_ref选择合适的已登记操作。"
+                           "当前焦点不合范围时先恢复或改选。恢复可直接使用当前record控件的owner_ref，不必先派新Task；缺当前绑定先补清单。next_operation_ref只用于改选已有开放待办。"
                            "临时试验恢复后再结束；发现子表面需据实际图登记，不复制旧值为当前事实。"}
     deferred = deferred_inventory_reports(ledger).get(ledger.current_state_id)
     if deferred is not None:

@@ -106,8 +106,15 @@ def _validate_report_region_refs(
 
 def _validate_report_operations(ledger: ExplorationLedger, report: PageReport) -> None:
     """Check existing structural contracts before semantic identity review."""
-    for region in report.regions:
-        for element in region.elements:
+    for region_index, region in enumerate(report.regions):
+        for element_index, element in enumerate(region.elements):
+            if not element.element_ref and not element.operations:
+                raise SettlementContractError(
+                    code="PAGE_REPORT_INVALID",
+                    field_path=f"page_report.regions[{region_index}].elements[{element_index}].operations",
+                    expected="new owner with an action, or observation update of an existing actionable owner",
+                    received="empty operations without an existing binding",
+                    message="控件缺少可执行动作；功能组用Region表示，独立落点分别登记Element；不要用无动作条目替代控件")
             counts: Dict[Tuple[str, str], int] = {}
             for operation in element.operations:
                 key = _key(operation.action), _key(operation.direction)

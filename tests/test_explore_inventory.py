@@ -626,9 +626,9 @@ def test_vertical_region_scroll_is_recorded_without_duplicate_operation_task():
     task = applied.ledger.survey_task("s1")
     assert "普通纵向scroll记record" in build_task_view(runtime.ledger,
         task, rediscovering=getattr(runtime, "resume_region_rediscovery_required", False))["instruction"]
-    assert "结构与操作已明确即可survey_complete=true" in build_task_view(runtime.ledger,
+    assert "同质数据结构明确即可收束" in build_task_view(runtime.ledger,
         task, rediscovering=getattr(runtime, "resume_region_rediscovery_required", False))["instruction"]
-    assert "survey_complete=true时action=null" in build_task_view(runtime.ledger,
+    assert "true时action=null" in build_task_view(runtime.ledger,
         task, rediscovering=getattr(runtime, "resume_region_rediscovery_required", False))["instruction"]
 
 

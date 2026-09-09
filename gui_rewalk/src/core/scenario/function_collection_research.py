@@ -595,6 +595,8 @@ def design_region_instruction(ledger, agent, request=""):
                        "before是条件前的目标，condition是执行时要看图判断的问题和所在Region；"
                        "if_true/if_false互斥，after是共同后续。普通任务condition=null且分支为空。"
                        "每个goal写该区块要实现的结果与必要对象/参数，不写历史坐标。"
+                       "不枚举导航目标不等于禁止导航；不要添加请求中没有的起始页面或导航限制。"
+                       "instruction用自然用户目标表达，必要导航和输入实现细节由实时执行处理。"
                        "如要求3至5个子操作，按逻辑目标组织，不枚举导航点击；不生成无授权的危险任务。"),
         user_prompt=json.dumps({"request": request, "regions": inventory}, ensure_ascii=False),
     )

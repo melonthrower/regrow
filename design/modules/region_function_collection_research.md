@@ -1,5 +1,9 @@
 # Region-function collection research prototype
 
+生成器明确“不把导航列为业务目标”不授权生成“禁止导航”或擅自要求已在目标页面；
+instruction表达自然业务目标，必要导航和输入实现由实时执行处理。Android原候选误加上述限制，
+修正通用提示后的同图候选已消除，原候选保留拒绝理由；无新增Schema或角色。
+
 ## 2026-09-09 完整回执实机正例与 SFT 接线
 
 冻结桌面 Clock 图后自动生成启动/记圈/暂停任务，服务器采集实际完成8HTTP、4GUI，

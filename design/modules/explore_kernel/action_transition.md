@@ -2,9 +2,9 @@
 
 最后更新：2026-09-09
 
-已成功的非焦点操作若恰是当前已验证Region路线的下一跳，仍允许以当前owner重新实际执行；
-旧Focus成功记录不能阻止恢复后再次进入目标页面。例外只匹配ready路线的精确本地Operation和owner，
-不开放不可达/歧义路线或任意替代动作；近重复和no-effect检查继续生效，不复用旧成功作为本次结果。
+已成功的准备操作可以再次以当前合法owner实际执行；不再以“同Focus曾成功”禁止必要导航、连续滚动或参数准备，
+也不要求先有到最终目标的完整路线。历史成功不证明本次效果，每次仍保存并核对before/action/after。
+无效果/不确定近重复、错误绑定与原12次Task尝试预算保留；成功的局部变化不因State编号未变而被视为无进展。
 
 Android scroll的point_1000现在对应实际触摸起点；amount为期望像素距离，通过frac交给controller，
 端点受屏幕范围限制，不把amount误作多次手势。此前居中展开手势可能把列表内点位移到底部导航，
@@ -85,7 +85,7 @@ Menu 的已登记 click，Timer 不会因为自然语言理由被关闭。
 相同 Page、Element 名或 Operation 文本不自动关闭其他操作。只有已经由截图 Reviewer 确认共享
 CanonicalOperation 的 binding，才沿既有 canonical 结算规则关闭重复任务。
 
-同一 Focus 中某个前置 owner 已执行、但 `source_state == target_state` 时，若下一次仍是相同
+同一 Focus 中某个前置 owner 已执行且结果为no_effect/uncertain、`source_state == target_state`时，若下一次仍是相同
 operation/action/direction/text 且点位距离不超过 25/1000，就视为近重复并拒绝；模型必须显著改变
 grounding、改用其他可见 owner、恢复动作或继续目标 Operation。该规则既阻止 1 像素抖动绕过，又允许
 明显改变点位的真实重新定位，并让 route/detour 进入当前 Focus 的最近动作和尝试预算。

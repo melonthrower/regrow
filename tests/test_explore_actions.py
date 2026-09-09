@@ -689,26 +689,24 @@ def test_no_effect_budget_counts_current_canonical_binding_per_source_state():
     assert event["payload"]["attempt_count"] == 2
 
 
-def test_successful_nonfocus_operation_cannot_repeat_within_focus():
+def test_successful_nonfocus_operation_can_repeat_within_focus():
     ledger, focus = _focus_with_successful_nonfocus_attempt()
     runtime = object.__new__(ExplorationRuntime)
     runtime.ledger = ledger
     runtime.platform = "desktop"
     repeated = ActionRequest(
         kind="click", purpose="execute", target="替代按钮",
-        point_1000=[800.0, 700.0], text="", direction="", amount=650,
+        point_1000=[100.0, 100.0], text="", direction="", amount=650,
         operation_ref="o2", owner_ref="el2",
     )
 
     issue = runtime._validate_action(focus, repeated)
 
-    assert "实际 Operation o2 已在当前焦点中成功执行" in issue
-    assert "焦点 Operation o1" in issue
-    assert "返回来源 State s1" in issue
+    assert issue == ""
 
 
 @pytest.mark.parametrize("verified_route", [True, False])
-def test_previous_success_does_not_block_a_current_verified_route(verified_route):
+def test_previous_success_does_not_block_preparatory_navigation(verified_route):
     from dataclasses import replace
     from .explore_fixtures import _contextual_region_route_ledger
     ledger = _contextual_region_route_ledger()
@@ -728,11 +726,30 @@ def test_previous_success_does_not_block_a_current_verified_route(verified_route
 
     issue = runtime._validate_action(focus, action)
 
-    if verified_route:
-        assert issue == ""
-        assert runtime._validate_action(focus, replace(action, owner_ref="el-world"))
-    else:
-        assert "已在当前焦点中成功执行" in issue
+    assert issue == ""
+    with pytest.raises(ValueError):
+        runtime._bind_action(focus, replace(action, purpose="", operation_ref="", owner_ref="el-world"))
+
+
+@pytest.mark.parametrize("outcome", ["success", "no_effect", "uncertain"])
+def test_preparatory_scroll_can_continue_after_real_effect(outcome):
+    ledger, focus = _focus_with_successful_nonfocus_attempt()
+    operation = ledger.operations["o2"]
+    operation.scope, operation.action, operation.direction = "region", "scroll", "down"
+    action = ActionRequest(kind="scroll", purpose="execute", owner_ref="r2",
+                           operation_ref="o2", target="Reveal more content", point_1000=[500, 500],
+                           text="", direction="down", amount=650)
+    from dataclasses import asdict
+    previous = ledger.attempts["a-nonfocus"]
+    previous.action, previous.outcome = asdict(action), outcome
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger, runtime.platform = ledger, "desktop"
+
+    issue = runtime._validate_action(focus, action)
+
+    assert (issue == "") is (outcome == "success")
+    if outcome != "success":
+        assert "不能立即原样重复" in issue
 
 
 def test_task_target_at_source_state_cannot_be_mislabeled_as_route():

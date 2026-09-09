@@ -1704,42 +1704,6 @@ class ExplorationRuntime:
                             f"{action.operation_ref} 已经结束，不能完成当前焦点 "
                             f"{task.operation_id}。请先导航到该焦点的来源 State。"
                         )
-                    successful = next((
-                        attempt
-                        for attempt in reversed(list(
-                            self.ledger.attempts.values()))
-                        if attempt.task_id == task.task_id
-                        and attempt.outcome == "success"
-                        and str(attempt.action.get("operation_ref") or "")
-                        == action.operation_ref
-                    ), None)
-                    required_route_step = False
-                    if successful is not None and focus_operation is not None:
-                        route = plan_region_route(
-                            self.ledger,
-                            current_state_id=self.ledger.current_state_id,
-                            target_region_id=focus_operation.region_id,
-                            target_operation_id=focus_operation.operation_id,
-                        )
-                        if route["status"] == "ready":
-                            step = route["steps"][0]
-                            required_route_step = (
-                                step["operation_ref"] == action.operation_ref
-                                and step["owner_ref"] == action.owner_ref)
-                    if successful is not None and not required_route_step:
-                        source_states = sorted(task_source_states(
-                            self.ledger, task))
-                        required_source = (
-                            task.state_id if task.state_id in source_states
-                            else source_states[0] if source_states
-                            else task.state_id)
-                        return (
-                            f"实际 Operation {action.operation_ref} 已在当前焦点中"
-                            f"成功执行，但没有完成焦点 Operation "
-                            f"{task.operation_id}；不得再次执行同一替代操作。"
-                            f"请返回来源 State {required_source} 后执行精确焦点，"
-                            "或选择尚未成功的准备/导航操作。"
-                        )
                     previous = next((
                         attempt
                         for attempt in reversed(list(
@@ -1751,7 +1715,7 @@ class ExplorationRuntime:
                             and previous.source_state_id
                             == previous.target_state_id
                             and previous.outcome in {
-                                "success", "no_effect", "uncertain"}):
+                                "no_effect", "uncertain"}):
                         return (
                             "同一前置 owner 已在当前 Focus 中执行但没有产生 State "
                             "进展，不能立即原样重复。请改用其他当前可见 owner、"

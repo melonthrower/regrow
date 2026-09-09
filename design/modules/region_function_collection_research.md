@@ -1,5 +1,11 @@
 # Region-function collection research prototype
 
+## 2026-09-09 目标完成与来源可见性
+
+功能完成后，来源Region可能消失或变为结果Region。普通目标根据当前截图的complete判断推进，
+不再额外要求来源Region仍可见；仍检查目标App、记录上一步真实结果并执行最终截图核验。
+region_visible继续供导航和条件观察使用，条件不清楚仍不是false。本修改不修复跨互斥Region的条件设计。
+
 ## 2026-09-08 首条有监督实机采集
 
 `artifacts/runs/region_data_20260908/` 使用现有 Region 采集代码与 Luna API，
@@ -35,7 +41,7 @@ python gui_rewalk/run_visual_collection.py --region-ledger <ledger.json> --instr
 示例命令是入口说明，本轮没有执行 VM 或模型调用。生成器传入已登记功能、参数说明和 Region memory；
 允许新的用户目标值，不以历史参数组合为硬门槛，但 Prompt 要求以已观察功能为依据。
 这依赖模型语义判断，不能宣称任意生成目标都有可执行证明。
-条件不明确时不把它当 false；只有目标区块可见且当前目标完成，才推进下一个目标。
+条件不明确时不把它当 false；普通目标以实际完成证据推进，来源区块消失不自动构成失败。
 Graph relations 提供候选历史路线，当前截图与任务对象优先；不把 Region BFS 候选标为当前上下文已验证路线。
 
 以下章节描述旧离线辅助 API，不代表上述新模式仍要求预先指定分支或每步已知 State。

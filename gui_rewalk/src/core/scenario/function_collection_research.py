@@ -681,6 +681,7 @@ class RegionGuidedCollector:
                                    "有两张图时第一张是上一步before，最后一张为当前图；报告上一步真实结果。"
                                    "外部事件不当成动作效果。condition_check时只在看清条件后填true/false，"
                                    "不确定填null并继续观察；complete仅表示当前目标已实现，不是只到达区块。"
+                                   "完成后来源区块可消失或变为结果区块，按真实结果确认complete，不为保持旧区块可见而回退。"
                                    "所有点击用当前图0至1000坐标；采集中的新控件owner_ref可为空。"
                                    "不能用未显示的功能、输入凭据或执行超出用户目标的危险动作。"
                                    "完成目标或条件时action=null；否则至多一个动作。"),
@@ -703,7 +704,7 @@ class RegionGuidedCollector:
                     queue.pop(0)
                     queue[:0] = [("goal", x) for x in task["if_true" if value else "if_false"] + task["after"]]
                     continue
-                if kind == "goal" and decision.get("complete") is True and decision.get("region_visible"):
+                if kind == "goal" and decision.get("complete") is True:
                     completed.append({**goal, "complete": True, "reason": decision.get("reason", ""),
                                       "observation": observation})
                     goal_frames.append(frame)

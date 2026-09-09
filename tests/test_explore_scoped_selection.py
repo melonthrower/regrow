@@ -125,3 +125,67 @@ def test_repeating_the_same_observation_on_a_new_frame_does_not_keep_scope_runni
     assert result.stop_reason == 'scope_idle'
     assert len(runtime.ledger.elements['el1'].observations) == 2
     assert not env.actions
+
+
+def test_known_return_settles_and_acts_without_inventory_or_identity_review(tmp_path):
+    from gui_rewalk.src.core.explore.models import PageState, Transition
+    back = {'kind': 'back', 'owner_ref': '', 'target': 'Close menu',
+            'point_1000': None, 'text': '', 'direction': '', 'amount': 650}
+    returned = {**receipt(), 'element_actions': [], 'reason': 'Menu closed; source controls visible.'}
+    final = {**receipt(), 'attempt_ref': 'a2'}
+    menu = {**_known_screen(), 'state_ref': 's2', 'state_name': 'Menu', 'state_summary': 'Menu open'}
+
+    class Agent(_Agent):
+        def correspond_regions(self, **kwargs):
+            pytest.fail('Known unchanged return must not trigger Region review')
+
+        def review_element_identities(self, **kwargs):
+            pytest.fail('Known unchanged return must not trigger Element review')
+
+    agent = Agent([
+        (_turn(screen=menu, action=back), False),
+        (_turn(screen=_known_screen(), previous=returned, action=click()), True),
+        (_turn(screen=_known_screen(), previous=final), True),
+    ])
+    class Env(_Env):
+        def step(self, action, pause=0):
+            self.after = _png('white' if self.actions else 'black')
+            return super().step(action, pause)
+
+    env = Env(_png('white'), _png('black'))
+    runtime = ExplorationRuntime(env=env, app_name='fixture', platform='desktop',
+        output_root=str(tmp_path), agent=agent, max_actions=2, exploration_goal='Return and investigate')
+    runtime.ledger = _seed_ledger()
+    ledger = runtime.ledger
+    ledger.states['s2'] = PageState('s2', 'p1', 'Menu', 'Menu open', '', survey_complete=True)
+    ledger.pages['p1'].state_ids.append('s2')
+    ledger.transitions.append(Transition('e0', 's1', 's2', '', {}, 'Opened menu'))
+    ledger.current_state_id = 's2'
+
+    result = runtime.run(env._get_obs())
+
+    candidates = agent.contexts[1]['已知State候选绑定']['states']
+    assert candidates[1]['state_ref'] == 's1'
+    assert candidates[1]['regions'][0]['elements'][0]['element_ref'] == 'el1'
+    assert len(agent.contexts) == 3
+    assert result.actions_used == 2
+    assert runtime.ledger.attempts['a2'].source_state_id == 's1'
+    assert runtime.ledger.operations['o1'].status == 'verified'
+
+
+def test_historical_candidate_cannot_bind_an_owner_in_an_unexpected_state(tmp_path):
+    from gui_rewalk.src.core.explore.contracts import parse_turn
+    from gui_rewalk.src.core.explore.models import PageState
+    from gui_rewalk.src.core.explore.settlement import SettlementContractError
+    runtime = ExplorationRuntime(env=_Env(_png('white'), _png('black')),
+        app_name='fixture', platform='desktop', output_root=str(tmp_path),
+        agent=_Agent([]), max_actions=1, exploration_goal='Explore')
+    runtime.ledger = _seed_ledger()
+    runtime.ledger.states['s2'] = PageState('s2', 'p1', 'Unexpected', '', '', survey_complete=True)
+    runtime.ledger.pages['p1'].state_ids.append('s2')
+    runtime.ledger.current_state_id = 's2'
+    with pytest.raises(SettlementContractError) as error:
+        runtime._bind_action(None, parse_turn(
+            _turn(screen={**_known_screen(), 'state_ref': 's2'}, action=click()), has_pending_action=False).action)
+    assert error.value.field_path == 'action.owner_ref'
+    assert not runtime.env.actions

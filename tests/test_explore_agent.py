@@ -406,6 +406,15 @@ def test_main_prompt_stays_within_the_stable_input_budget():
     assert len(MAIN_SYSTEM_PROMPT) <= 8500
 
 
+def test_probe_policy_preserves_prerequisites_without_rechecking_known_choices():
+    assert '已知值域不重开' in MAIN_SYSTEM_PROMPT
+    assert '未查范围保留未知' in MAIN_SYSTEM_PROMPT
+    assert '模式/总开关' in MAIN_SYSTEM_PROMPT
+    assert '可用性前置条件' in MAIN_SYSTEM_PROMPT
+    assert '恢复临时值' in MAIN_SYSTEM_PROMPT
+    assert '有限下拉选项尚未展开时安排explore' not in MAIN_SYSTEM_PROMPT
+
+
 def test_main_prompt_inventory_is_active_surface_only():
     assert "只清点当前最前景且能直接接收用户交互的目标应用 surface" \
         in MAIN_SYSTEM_PROMPT
@@ -573,7 +582,8 @@ def test_modular_runtime_selects_model_backend(tmp_path):
 def test_contract_allows_empty_input_text():
     assert "“已知”依据图和功能证据" in MAIN_SYSTEM_PROMPT
     assert "探索范围优先于待办派发" in MAIN_SYSTEM_PROMPT
-    assert "打开菜单后先把菜单及全部稳定菜单项清点为新 State" in MAIN_SYSTEM_PROMPT
+    assert "首次显露菜单、弹层、面板或选择模式时登记new_state并清点当前前景" in MAIN_SYSTEM_PROMPT
+    assert "已知前景复用已有State" in MAIN_SYSTEM_PROMPT
     assert "首个 page_report 覆盖首帧中当前 active surface 的全部稳定结构" \
         in MAIN_SYSTEM_PROMPT
     assert "之后的 survey 帧只补报新发现或变化" in MAIN_SYSTEM_PROMPT

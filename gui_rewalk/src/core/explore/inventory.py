@@ -92,14 +92,25 @@ def _validate_report_region_refs(
         elif isinstance(parent, str) and parent in by_region:
             parents[node] = by_region[parent]
         else:
-            raise ValueError(f"page_report.regions[{index}].parent_ref={parent!r}: "
-                             "use a current-State Region ref, a valid report index, or null")
+            raise SettlementContractError(
+                code="PAGE_REPORT_INVALID", field_path=f"page_report.regions[{index}].parent_ref",
+                expected=f"current-State Region ref ({', '.join(by_region) or 'none'}), report index 0..{len(nodes)-1}, null or empty string",
+                received=repr(parent),
+                message="父区引用无效；整数是本报告从0开始的父行，字符串是当前State父Region；不要改控件来迁就父引用")
     for node in parents:
         seen = {node}
         parent = parents[node]
         while parent:
             if parent in seen or parent not in parents:
-                raise ValueError(f"page_report parent_ref forms a cycle or leaves State {state_id}: {node}")
+                index = next((i for i, reported in enumerate(nodes)
+                              if reported in seen and report.regions[i].parent_ref is not None), None)
+                path = (f"page_report.regions[{index}].parent_ref" if index is not None
+                        else "page_report.regions")
+                raise SettlementContractError(
+                    code="PAGE_REPORT_INVALID", field_path=path,
+                    expected=f"acyclic parent_ref within State {state_id}",
+                    received=repr(report.regions[index].parent_ref) if index is not None else parent,
+                    message="父区关系形成自环、循环或离开当前State；修正参与循环的parent_ref，控件编号不因此改变")
             seen.add(parent)
             parent = parents[parent]
 

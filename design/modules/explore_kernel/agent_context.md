@@ -1,5 +1,9 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+待结算时，`status._pending_state_bindings`为动作来源及其最近非自环进入来源中已清点的State提供精简历史绑定，最多两个候选。只含Page/State、Region包含、Element和操作引用/名称/动作，不带旧观察、参数摘要或坐标。已有图提供Region名称与State摘要；候选不是返回预言，也不声明当前可见或可用。主Agent根据图2确认已知State，无新事实时用`page_report=null`，可同轮结算并选择下一动作；新落点、新结构或遗漏仍走实际定位和增量清点。没有新模型角色、截图、自动身份判定或跳过动作绑定检查。此候选增加少量输入，用于减少重报及额外审核，真实净节省另测。
+
+参数调查按未知功能、条件和指令所需值域选择；已知值域不重开，已确认关系不重复试验。可能控制子功能显隐或可用性的模式/总开关仍做安全可逆对照并恢复，在现有观察和功能说明中记录前置条件。普通明确控件只登记，未查范围保留未知。这是通用模型指引，不按应用名或按钮词匹配，不保证模型不漏判，也未新增机器可检查的依赖约束。
+
 2026-09-09：显式exploration_goal下不再自动派发旧Operation待办或替换焦点；保留已选活动任务和必要survey，其余由主Agent按范围用next_operation_ref或实际owner动作选择。无Task时可用当前唯一recorded/verified绑定恢复，仍保留绑定与近重复检查。无动作、无新事实的范围决策以scope_idle/partial结束，不冒充全应用完成。无exploration_goal时沿用原自动调度。
 
 2026-09-09：新Element必须提供至少一种具体动作，不再接纳无动作的新控件占位；容器/组合功能归Region。已知Element可只补observation而不重复operations，历史账本仍可读取。范围卡不再把恢复误导为必须先切换开放Task，当前record控件可直接用于恢复，缺绑定先补。
@@ -14,7 +18,7 @@
 
 2026-09-09：现有主Agent增加Region.parent_ref和Element.observation输出字段，功能与条件仍以自然语言说明。
 current_page_record与known_graph投影父区引用，控件最近观察带State/截图来源，不把它声明为执行时实时状态。
-parameter_summary只描述形式、选项和未知范围；参数形式已见不再成为跳过有限下拉范围调查的理由。
+parameter_summary只描述形式、选项和未知范围；形式已见不等于选项完整，是否继续展开按未知功能、条件和必要值域判断。
 新选项证据可在已observed操作的parameter_info回填；none参数按钮仍不能被其打开表单的字段覆盖。
 Runtime的可选exploration_goal进入探索范围卡，供Luna选择合适任务；没有引入程序按应用文字判断范围的规则。
 旧satisfied_operation_refs不再解析或执行；同名字段出现即明确拒绝，实际owner回执机制保留。

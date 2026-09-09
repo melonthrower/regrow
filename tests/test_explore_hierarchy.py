@@ -49,6 +49,21 @@ def test_invalid_parentage_is_rejected_without_partial_write(parents):
     assert ledger.snapshot() == before
 
 
+@pytest.mark.parametrize('parents', [(0,), (1, 0), ('r404',), (9,)])
+def test_parentage_correction_points_to_parent_before_identity_review(parents):
+    from unittest.mock import Mock
+    from gui_rewalk.src.core.explore.region_review import review_page_report_element_candidates
+    from gui_rewalk.src.core.explore.settlement import SettlementContractError
+    report = PageReport([region(f'Block{i}', parent) for i, parent in enumerate(parents)], True, '')
+    agent = Mock()
+    with pytest.raises(SettlementContractError) as error:
+        review_page_report_element_candidates(ledger_at_form(), agent,
+            report=report, state_id='s1', screenshot=b'frame')
+    assert error.value.code == 'PAGE_REPORT_INVALID'
+    assert error.value.field_path == 'page_report.regions[0].parent_ref'
+    agent.review_element_identities.assert_not_called()
+
+
 def test_control_observation_is_not_a_parameter_definition():
     operation = OperationReport('click', 'Choose a display mode', 'record', 'known choice',
         parameter_status='observed', parameter_summary='Single choice: A or B')
@@ -70,6 +85,21 @@ def test_control_observation_is_not_a_parameter_definition():
     assert saved.observations[0]['screenshot_ref'] == 'frame1.png'
     assert second.ledger.operations[actual.operation_ids[0]].parameter_summary == 'Single choice: A or B'
     assert current_page_record(second.ledger)['regions'][0]['elements'][0]['last_observation'] == saved.observations[-1]
+
+
+def test_cycle_feedback_targets_the_changed_parent_not_an_unchanged_child():
+    from gui_rewalk.src.core.explore.inventory import _validate_report_region_refs
+    from gui_rewalk.src.core.explore.settlement import SettlementContractError
+    first = apply_page_report(ledger_at_form(), state_id='s1', report=PageReport([
+        region('Child', 1), region('Parent')], True, ''))
+    child, parent = first.ledger.state_occurrences('s1')
+    report = PageReport([
+        replace(region('Child'), region_ref=child.region_id),
+        replace(region('Parent', 0), region_ref=parent.region_id)], True, '')
+    with pytest.raises(SettlementContractError) as error:
+        _validate_report_region_refs(first.ledger, 's1', report)
+    assert error.value.field_path == 'page_report.regions[1].parent_ref'
+    assert error.value.received == '0'
 
 
 def test_later_child_does_not_rewrite_old_parent_or_action_owner():

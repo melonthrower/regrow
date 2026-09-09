@@ -61,8 +61,8 @@ def action_summary(step):
     """给历史摘要用的一句话动作描述。"""
     at = step.get("action", "?")
     g = step.get("grounding") or {}
-    name = g.get("element_name")
-    if at == "CLICK" and name:
+    name = step.get("action_target") or g.get("element_name")
+    if at in ("CLICK", "click") and name:
         return f"点击「{name}」"
     if at in ("LEFT_DOUBLE", "RIGHT_SINGLE") and name:
         return f"{at} 「{name}」"
@@ -138,6 +138,7 @@ def visual_steps(meta, steps):
         spec = step.get("action_spec") or {}
         result.append({"frame": frames["before"], "action": primitive["action_type"],
                        "action_json": compact_json(primitive),
+                       "action_target": spec.get("target") or "",
                        "system_prompt": ANDROID_SYSTEM_PROMPT if mobile else SYSTEM_PROMPT,
                        # This is the submitted action intent, never its after-frame verdict.
                        "thinking": spec.get("purpose") or spec.get("target") or ""})

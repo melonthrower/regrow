@@ -81,3 +81,16 @@ def test_android_primitive_keeps_its_flat_executable_format(tmp_path, monkeypatc
     assert len(samples) == 1
     assert json.loads(samples[0]["messages"][-1]["content"].split("Action: ", 1)[1]) == primitive
     assert "navigate_back" in samples[0]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("mobile", [True, False])
+def test_visual_history_retains_the_target_of_completed_clicks(tmp_path, monkeypatch, mobile):
+    data = episode()
+    if mobile:
+        data["steps"][0]["grounding"]["primitive_actions"] = [{"action_type": "click", "x": 10, "y": 20}]
+    data["steps"].append(copy.deepcopy(data["steps"][0]))
+    data["steps"][1]["action_spec"]["target"] = "Finish the date selection"
+    samples = export(tmp_path, monkeypatch, data)
+    followup = next(x for x in samples if "这是第一步" not in x["messages"][1]["content"])
+    assert "Open the timing page" in followup["messages"][1]["content"]
+    assert "AFTER_ONLY_RESULT" not in followup["messages"][1]["content"]

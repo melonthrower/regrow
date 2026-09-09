@@ -10,6 +10,8 @@ P0已有单任务采集与导出接线正例；正式实验均未完成。有旧
 
 ## P0：真实采集链与下游接线
 
+当前执行阶段按用户最新要求回到双端遍历：先完成并核对当前应用遍历，再恢复新增指令生成、采集和训练。以下已有成果保留，不代表当前正在并行采集。
+
 - [x] 从可信真实图或新建小图导出功能，自动生成安全任务，实机执行并验证结果，保存完整轨迹。
   2026-09-09桌面Clock冻结图自动生成启动/记圈/暂停任务，服务器8HTTP/4GUI，四步success且最终原图核验通过；
   `artifacts/desktop_collection_20260909_segment_receipts_evidence/`。仅完成单任务开发接线，不表示双端或复杂条件任务通过。
@@ -19,12 +21,15 @@ P0已有单任务采集与导出接线正例；正式实验均未完成。有旧
   后续Android同一链路9HTTP/4GUI全success，独立原图确认，实际导出4条click：
   `artifacts/android_collection_20260909_segment_evidence/`与`artifacts/traversal_goal_20260909/android_sft_verified/audit.json`。
   两端共8条样本。另一桌面城市任务业务成功，11高层动作中含3次no_effect与复合输入，仍作为完整原始轨迹保留，不计当前SFT样本。
+  后续同一Android条件任务的true/false两次实机均成功（合计21HTTP/9GUI），新导出9条，合计4个episode/17条不同动作样本。
+  证据`artifacts/android_collection_20260909_alarm_context_fixed_evidence/`，汇总`artifacts/traversal_goal_20260909/sft_pilot_17/`。
+  原8条只因补齐点击目标历史重新导出，不重复计数；当前暂停新增采集，先完成遍历。
 - [ ] 核对训练入口能否使用 Qwen3-VL，记录模型规模、配置和实际源码版本，完成小批数据接线。
 - [ ] 实际检查 AndroidWorld/OSWorld 任务初始化、动作适配和结果评测入口，保留逐任务记录。
 - [ ] 核对 State/Region 对照的真实可运行性，不把删除字段冒充已复现文献方法。
 - [ ] 只修当前链路阻塞或影响安全、引用、pending 和真实记录的问题，其他问题不自动成为前置条件。
 
-下一步：先完成当前遍历批次并保存图，再批量生成指令、切换实机采集；不在遍历中逐个插入采集任务。
+下一步：先完成当前双端应用的功能遍历与结果核对，再批量生成指令、切换实机采集；不因一个有界遍历批次结束就提前切换。
 已有保存案例用于定位当前阻塞，不要求先解决 Settings 全部问题或穷尽所有入口。
 
 2026-09-08 开发实测：`artifacts/runs/region_data_20260908/` 已从局部图自动生成壁纸任务，

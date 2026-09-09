@@ -1,5 +1,12 @@
 # Region-function collection research prototype
 
+已有条件任务正例：`android_collection_20260909_alarm_context_fixed_evidence`包含两次真实执行，
+true分支6GUI/12HTTP、false分支3GUI/9HTTP，原帧分别确认振动由开到关、由关到开，且均确认Sep10/2026、7:15和启用。
+这是同一任务的两种实际初态接线，不是匹配初态的正式性能比较；原两轮失败均保留。
+导出点击历史现保留原action_spec.target，不再只剩CLICK/click类型；不使用事后verification.reason。
+条件任务导出9条，连同此前双端各4条共17条不同动作样本，汇总在`artifacts/traversal_goal_20260909/sft_pilot_17/`。
+用户最新要求先完成双端遍历，因此暂停新增生成/采集/训练，以上仅记录已完成成果。
+
 后续输入保留已有completed列表的简短Region/goal摘要，避免最近三步动作窗口挤掉已完成分支后再次执行相对指令。
 目标完成时，终验同时保留最近成功动作的提交前截图与完成截图；这使确认后被隐藏的年份/参数仍有原始证据，
 提交前值不能单独证明已生效，仍结合动作后结果与最终画面核验。未新增模型调用或响应字段。

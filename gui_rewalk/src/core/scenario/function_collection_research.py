@@ -630,6 +630,7 @@ class RegionGuidedCollector:
                 if edge["source_region_ref"] == source and dest in edge["revealed_region_refs"]]
 
     def execute(self, instruction, initial_observation=None):
+        from copy import deepcopy
         from ..explore.actions import action_dict, execute_action, validate_for_platform
         from ..explore.contracts import _parse_action
         from ..explore.prompts import RESPONSE_SCHEMA
@@ -644,6 +645,9 @@ class RegionGuidedCollector:
             "required": ["app_scope", "visible_region_refs", "region_visible", "complete",
                          "condition_value", "previous_action_outcome", "reason", "action"],
             "additionalProperties": False}
+        pending_schema = deepcopy(schema)
+        pending_schema["properties"]["previous_action_outcome"]["enum"] = ["success", "no_effect", "uncertain"]
+        schema["properties"]["previous_action_outcome"]["enum"] = ["none"]
         queue = [("goal", goal) for goal in task["before"]]
         if task["condition"] is not None:
             queue.append(("condition", task["condition"]))
@@ -671,14 +675,16 @@ class RegionGuidedCollector:
                            "recent_actions": [{"action": x["action_spec"], "verification": x.get("verification")}
                                               for x in trajectory[-3:]]}
                 images = [frame]
-                if trajectory and trajectory[-1].get("verification") is None:
+                pending_receipt = bool(trajectory and trajectory[-1].get("verification") is None)
+                if pending_receipt:
                     images.insert(0, trajectory[-1]["observation_before"]["screenshot"])
                 decision = self.agent._call(
-                    role="region_collection", response_schema=schema, screenshots=images,
+                    role="region_collection", response_schema=pending_schema if pending_receipt else schema, screenshots=images,
                     system_prompt=("根据最新截图执行当前目标。图只提供功能区块与带上下文的历史路线；"
                                    "路径不是必执行脚本。目标区块已可操作时自行完成对象、参数和按钮操作，"
                                    "未知中间页面不阻止继续，不创建或猜测图State。历史返回落点不可跨上下文套用。"
                                    "有两张图时第一张是上一步before，最后一张为当前图；报告上一步真实结果。"
+                                   "导航和恢复也是真实GUI动作，有上一步时不得填none；只有没有待回填动作时才填none。"
                                    "外部事件不当成动作效果。condition_check时只在看清条件后填true/false，"
                                    "不确定填null并继续观察；complete仅表示当前目标已实现，不是只到达区块。"
                                    "完成后来源区块可消失或变为结果区块，按真实结果确认complete，不为保持旧区块可见而回退。"
@@ -687,10 +693,13 @@ class RegionGuidedCollector:
                                    "完成目标或条件时action=null；否则至多一个动作。"),
                     user_prompt=json.dumps(context, ensure_ascii=False))
                 calls += 1
-                if trajectory and trajectory[-1].get("verification") is None:
+                if pending_receipt:
                     outcome = decision.get("previous_action_outcome", "uncertain")
                     trajectory[-1]["verification"] = {"outcome": outcome, "reason": decision.get("reason", "")}
                     trajectory[-1]["committed"] = outcome == "success"
+                    if outcome not in {"success", "no_effect", "uncertain"}:
+                        errors.append("Missing explicit previous GUI action outcome")
+                        break
                 if decision.get("app_scope") != "target_app":
                     errors.append("Agent cannot confirm target app surface")
                     break

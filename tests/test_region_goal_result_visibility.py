@@ -50,3 +50,34 @@ def test_goal_completion_can_outlive_its_source_region(final_verified):
     assert result["ref_results"][0]["complete"] is True
     assert len(result["trajectory"]) == 1
     assert result["trajectory"][0]["committed"] is True
+
+
+def test_pending_navigation_requires_an_explicit_outcome():
+    ledger = _contextual_region_route_ledger()
+    enums = []
+
+    class Agent:
+        def _call(self, **kwargs):
+            enums.append(list(kwargs["response_schema"]["properties"]["previous_action_outcome"]["enum"]))
+            return {"app_scope": "target_app", "visible_region_refs": [], "region_visible": False,
+                    "complete": False, "condition_value": None, "previous_action_outcome": "none",
+                    "reason": "No result supplied", "action": {
+                        "kind": "click", "owner_ref": "", "target": "Navigation", "point_1000": [500, 500]}}
+
+    class Env:
+        def _get_obs(self):
+            return {"screenshot": _png("blue")}
+
+        def step(self, _action, pause=0):
+            return self._get_obs()
+
+    instruction = {"instruction": "Reach and use the form", "before": [
+        {"region_ref": "r-world-dialog", "goal": "Use the form"}],
+        "condition": None, "if_true": [], "if_false": [], "after": []}
+    result = RegionGuidedCollector(ledger, Agent(), Env(),
+        SimpleNamespace(check=lambda: "target", app_name="fixture"), max_turns=3).execute(instruction)
+
+    assert enums == [["none"], ["success", "no_effect", "uncertain"]]
+    assert result["success"] is False
+    assert len(result["trajectory"]) == 1
+    assert any("GUI action outcome" in error for error in result["errors"])

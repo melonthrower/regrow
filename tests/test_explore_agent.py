@@ -370,8 +370,8 @@ def test_element_identity_rules_use_current_variant_refs():
 def test_main_prompt_distinguishes_functions_data_and_parameters():
     assert "共享局部上下文" in MAIN_SYSTEM_PROMPT
     assert "包含范围及显隐/替换/滚动边界" in MAIN_SYSTEM_PROMPT
-    assert "一个Region可以只有一个Element" in MAIN_SYSTEM_PROMPT
-    assert "单按钮的主要Region" in MAIN_SYSTEM_PROMPT
+    assert "父容器可无直接控件" in MAIN_SYSTEM_PROMPT
+    assert "内部功能组行1.parent_ref=0" in MAIN_SYSTEM_PROMPT
     assert "ElementOperation 保留在 Element 上" in MAIN_SYSTEM_PROMPT
     assert "不要为了概括 Region 功能而复制" in MAIN_SYSTEM_PROMPT
     assert "region_operations 只登记直接作用于整个 Region" in MAIN_SYSTEM_PROMPT
@@ -388,7 +388,7 @@ def test_main_prompt_distinguishes_functions_data_and_parameters():
     assert "重复数据实例" in MAIN_SYSTEM_PROMPT
     assert "参数选项" in MAIN_SYSTEM_PROMPT
     assert "不能把多个功能入口概括为" in MAIN_SYSTEM_PROMPT
-    assert "完整任务上下文" in MAIN_SYSTEM_PROMPT
+    assert "独立任务上下文" in MAIN_SYSTEM_PROMPT
     assert "即使内联显示在列表成员内部" in REGION_IDENTITY_PROMPT
     assert "控件名称 + 必要功能对象" in MAIN_SYSTEM_PROMPT
     assert "所有图标和文字控件都必须结合整屏上下文" \

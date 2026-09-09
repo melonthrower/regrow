@@ -1713,7 +1713,20 @@ class ExplorationRuntime:
                         and str(attempt.action.get("operation_ref") or "")
                         == action.operation_ref
                     ), None)
-                    if successful is not None:
+                    required_route_step = False
+                    if successful is not None and focus_operation is not None:
+                        route = plan_region_route(
+                            self.ledger,
+                            current_state_id=self.ledger.current_state_id,
+                            target_region_id=focus_operation.region_id,
+                            target_operation_id=focus_operation.operation_id,
+                        )
+                        if route["status"] == "ready":
+                            step = route["steps"][0]
+                            required_route_step = (
+                                step["operation_ref"] == action.operation_ref
+                                and step["owner_ref"] == action.owner_ref)
+                    if successful is not None and not required_route_step:
                         source_states = sorted(task_source_states(
                             self.ledger, task))
                         required_source = (

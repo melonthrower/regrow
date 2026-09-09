@@ -197,27 +197,29 @@ def test_settlement_binds_observed_parameters_to_completed_owner():
         "action_attempts/a1/after.png"]
 
 
-def test_conflicting_parameter_confirmation_is_rejected():
+def test_unrequested_parameter_note_does_not_replace_known_parameters():
     ledger = _parameter_ledger("none", handling="explore")
     operation, attempt = _pending_parameter_attempt(ledger)
     region = next(iter(ledger.regions.values()))
-    old_memory = region.memory
+    old_parameters = operation.parameter_summary
+    result = settle_completed_actions(
+        ledger,
+        attempt,
+        _owner_previous({
+            "status": "observed",
+            "summary": "出现了一个参数列表",
+        }, function_info=[{
+            "region_ref": region.region_id,
+            "memory": "已观察到的来源区块功能说明。",
+        }]),
+    )
 
-    with pytest.raises(ValueError, match="conflicts"):
-        settle_completed_actions(
-            ledger,
-            attempt,
-            _owner_previous({
-                "status": "observed",
-                "summary": "出现了一个参数列表",
-            }, function_info=[{
-                "region_ref": region.region_id,
-                "memory": "不应在冲突结算中写入。",
-            }]),
-        )
-
+    assert result.operation_refs == (operation.operation_id,)
+    assert operation.status == "verified"
     assert operation.parameter_status == "none"
-    assert region.memory == old_memory
+    assert operation.parameter_summary == old_parameters
+    assert region.memory == "已观察到的来源区块功能说明。"
+    assert any(x["kind"] == "parameter_info_ignored_not_requested" for x in ledger.events)
 
 
 def test_route_attempt_can_satisfy_other_operation_without_settling_primary_task():
@@ -346,7 +348,7 @@ def test_exact_operation_at_source_cannot_be_mislabeled_as_route():
     )
     assert task_view["source_page_ref"] == "p1"
     assert task_view["source_page_name"] == "Stopwatch"
-    assert "不要再等待下一轮派发" in task_view["instruction"]
+    assert "派发不要求重复点击" in task_view["instruction"]
     wrong_operation = parse_turn(_turn(
         screen=_known_screen(), action={
             "kind": "click", "purpose": "execute", "target": "前置按钮",
@@ -703,6 +705,34 @@ def test_successful_nonfocus_operation_cannot_repeat_within_focus():
     assert "实际 Operation o2 已在当前焦点中成功执行" in issue
     assert "焦点 Operation o1" in issue
     assert "返回来源 State s1" in issue
+
+
+@pytest.mark.parametrize("verified_route", [True, False])
+def test_previous_success_does_not_block_a_current_verified_route(verified_route):
+    from dataclasses import replace
+    from .explore_fixtures import _contextual_region_route_ledger
+    ledger = _contextual_region_route_ledger()
+    focus = Task("t-route-focus", "explore_operation", state_id="s-alarm-editor",
+                 operation_id="o-duration", status="active")
+    ledger.tasks[focus.task_id] = focus
+    ledger.current_state_id = "s-alarm"
+    ledger.current_page_id = "p-alarm"
+    ledger.attempts["a-alarm"].task_id = focus.task_id
+    if not verified_route:
+        ledger.transitions = [edge for edge in ledger.transitions if edge.attempt_id != "a-alarm"]
+    runtime = object.__new__(ExplorationRuntime)
+    runtime.ledger, runtime.platform = ledger, "desktop"
+    action = ActionRequest(kind="click", purpose="execute", owner_ref="el-alarm",
+                           operation_ref="o-alarm", target="Add Alarm", point_1000=[500, 500],
+                           text="", direction="", amount=650)
+
+    issue = runtime._validate_action(focus, action)
+
+    if verified_route:
+        assert issue == ""
+        assert runtime._validate_action(focus, replace(action, owner_ref="el-world"))
+    else:
+        assert "已在当前焦点中成功执行" in issue
 
 
 def test_task_target_at_source_state_cannot_be_mislabeled_as_route():

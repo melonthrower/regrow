@@ -1,5 +1,20 @@
 # Region-function collection research prototype
 
+## 2026-09-09 完整回执实机正例与 SFT 接线
+
+冻结桌面 Clock 图后自动生成启动/记圈/暂停任务，服务器采集实际完成8HTTP、4GUI，
+四步（含导航）均有success回执。最终原图显示暂停19.2秒且保留Lap1=9.4秒，来源账本哈希未变。
+证据：`artifacts/desktop_collection_20260909_segment_receipts_evidence/`；这是开发监督单任务正例，
+不是完整应用遍历、条件任务或正式比较。此前导航none的成功业务轨迹保持原样、不计合格数据。
+
+`tools/export_sft_dataset.py` 现读取 `m13.visual_collection.v1` 的frames和实际primitive；
+只接纳终验成功、无errors、每步committed且回执success的episode，每步须有一个primitive和前后帧引用。
+含多primitive的步骤缺少中间截图时整条episode暂不导出，不合成截图或拆成虚假样本；旧格式过滤保持。
+必要导航保留；图片取before，坐标/参数来自实际执行记录。既有Thought字段仅放原action_spec的purpose/target
+意图文本，不称其为完整推理，不使用事后的verification.reason。原始轨迹不改写。
+真实导出4条CLICK样本并核对图片可读与primitive完全一致，输出在
+`artifacts/traversal_goal_20260909/desktop_sft_verified/`。未执行训练、checkpoint重载或benchmark。
+
 ## 2026-09-09 目标完成与来源可见性
 
 采集回执现有两种固定Schema：无待回填GUI时只允许none；有上一步时只允许success/no_effect/uncertain，

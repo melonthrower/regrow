@@ -8,8 +8,8 @@ export_sft_dataset.py — 把 collections/ 下采集的轨迹导出成 ms-swift 
     user   : <image>当前截图 + 任务指令 + 历史动作摘要 + (可选)页面上下文
     assistant: Thought: {thinking}\nAction: {action_json}
 
-关键: 默认只保留"任务推进类"步骤 (annotation.step_type ∈ KEEP 且 had_effect=True),
-过滤掉 backtrack / exploration / off_graph 等 agent 游走噪声, 否则会教模型乱逛。
+旧格式按 annotation 过滤。视觉采集格式要求任务终验与每步回执成功，保留导航；
+直接使用实际执行的单条 primitive 和动作前截图，不拆分缺少中间截图的复合动作。
 
 用法:
     python tools/export_sft_dataset.py \
@@ -110,6 +110,30 @@ def keep_step(step, keep_types, require_effect, include_impossible):
     return True
 
 
+def visual_steps(meta, steps):
+    """Read verified visual records without rewriting their source evidence."""
+    if (meta.get("scenario_success") is not True or meta.get("errors")
+            or (meta.get("final_verification") or {}).get("complete") is not True):
+        return None
+    result = []
+    for step in steps:
+        primitives = (step.get("grounding") or {}).get("primitive_actions") or []
+        frames = step.get("frames") or {}
+        if (step.get("committed") is not True
+                or (step.get("verification") or {}).get("outcome") != "success"
+                or len(primitives) != 1 or not frames.get("before") or not frames.get("after")):
+            return None
+        primitive = primitives[0]
+        if not primitive.get("action_type") or not isinstance(primitive.get("parameters"), dict):
+            return None
+        spec = step.get("action_spec") or {}
+        result.append({"frame": frames["before"], "action": primitive["action_type"],
+                       "action_json": compact_json(primitive),
+                       # This is the submitted action intent, never its after-frame verdict.
+                       "thinking": spec.get("purpose") or spec.get("target") or ""})
+    return result
+
+
 def make_sample(episode_meta, steps, idx, frame_path, with_history):
     step = steps[idx]
     instruction = (episode_meta.get("instruction") or "").strip()
@@ -176,7 +200,8 @@ def main():
 
     samples = []
     stats = {"episodes": 0, "steps_total": 0, "steps_kept": 0,
-             "dropped_no_frame": 0, "dropped_no_thinking": 0, "by_action": {}}
+             "dropped_no_frame": 0, "dropped_no_thinking": 0, "by_action": {},
+             "visual_episodes": 0, "dropped_visual_episodes": 0}
 
     for tf in traj_files:
         d = json.load(io.open(tf, encoding="utf-8"))
@@ -184,9 +209,16 @@ def main():
         steps = d.get("steps", [])
         ep_dir = os.path.dirname(tf)
         stats["episodes"] += 1
+        stats["steps_total"] += len(steps)
+        visual = meta.get("schema_version") == "m13.visual_collection.v1"
+        if visual:
+            stats["visual_episodes"] += 1
+            steps = visual_steps(meta, steps)
+            if steps is None:
+                stats["dropped_visual_episodes"] += 1
+                continue
         for idx, step in enumerate(steps):
-            stats["steps_total"] += 1
-            if keep_types is not None and not keep_step(
+            if not visual and keep_types is not None and not keep_step(
                     step, keep_types, require_effect, args.include_impossible):
                 continue
             frame = step.get("frame")

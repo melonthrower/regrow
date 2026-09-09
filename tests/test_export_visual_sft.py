@@ -70,3 +70,14 @@ def test_legacy_export_still_uses_legacy_frame_and_annotation(tmp_path, monkeypa
         "action_json": '{"action_type":"CLICK","parameters":{"x":10,"y":20}}',
         "annotation": {"step_type": "progress", "had_effect": True}}]}
     assert len(export(tmp_path, monkeypatch, data)) == 1
+
+
+@pytest.mark.parametrize("primitive", [{"action_type": "click", "x": 248, "y": 393},
+                                      {"action_type": "navigate_back"}])
+def test_android_primitive_keeps_its_flat_executable_format(tmp_path, monkeypatch, primitive):
+    data = episode()
+    data["steps"][0]["grounding"]["primitive_actions"] = [primitive]
+    samples = export(tmp_path, monkeypatch, data)
+    assert len(samples) == 1
+    assert json.loads(samples[0]["messages"][-1]["content"].split("Action: ", 1)[1]) == primitive
+    assert "navigate_back" in samples[0]["messages"][0]["content"]

@@ -16,6 +16,9 @@ P0已有单任务采集与导出接线正例；正式实验均未完成。有旧
 - [x] 用现有采集产物实际检查 SFT 导出和图片/动作格式，不能只检查入口可导入。
   同一真实轨迹导出4条CLICK，图片可读、primitive与原执行记录完全一致；
   `artifacts/traversal_goal_20260909/desktop_sft_verified/audit.json`。多primitive缺中间帧的episode仍不导出，尚未训练。
+  后续Android同一链路9HTTP/4GUI全success，独立原图确认，实际导出4条click：
+  `artifacts/android_collection_20260909_segment_evidence/`与`artifacts/traversal_goal_20260909/android_sft_verified/audit.json`。
+  两端共8条样本。另一桌面城市任务业务成功，11高层动作中含3次no_effect与复合输入，仍作为完整原始轨迹保留，不计当前SFT样本。
 - [ ] 核对训练入口能否使用 Qwen3-VL，记录模型规模、配置和实际源码版本，完成小批数据接线。
 - [ ] 实际检查 AndroidWorld/OSWorld 任务初始化、动作适配和结果评测入口，保留逐任务记录。
 - [ ] 核对 State/Region 对照的真实可运行性，不把删除字段冒充已复现文献方法。

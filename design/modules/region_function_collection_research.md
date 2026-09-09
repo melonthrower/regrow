@@ -1,5 +1,12 @@
 # Region-function collection research prototype
 
+2026-09-09：Android冻结图生成的秒表任务已实际完成9HTTP/4GUI，四步回执均success，
+最终原图保留暂停状态、#1=14.50、#2=12.27、累计26.78秒；仅一次Lap点击，第二行包含后续计时段。
+证据`artifacts/android_collection_20260909_segment_evidence/`，不是对原遍历a60缺帧结果的补写。
+新实例本轮截图正常，关闭前emulator进程仍存活；原ADB失联原因仍未确证。
+SFT导出同时识别Android平铺primitive与桌面parameters格式，动作JSON均原样保留，系统动作说明与其协议一致。
+Android实导出4条click并逐项核对原执行记录；双端各4条，共8条样本，尚未训练或评测。
+
 生成器明确“不把导航列为业务目标”不授权生成“禁止导航”或擅自要求已在目标页面；
 instruction表达自然业务目标，必要导航和输入实现由实时执行处理。Android原候选误加上述限制，
 修正通用提示后的同图候选已消除，原候选保留拒绝理由；无新增Schema或角色。

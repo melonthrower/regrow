@@ -44,6 +44,14 @@ SYSTEM_PROMPT = (
     "输出格式严格为两行:\nThought: <一句话思考>\nAction: <动作 JSON>"
 )
 
+ANDROID_ACTIONS = {"click", "long_press", "input_text", "scroll", "navigate_back"}
+ANDROID_SYSTEM_PROMPT = (
+    "你是一个 Android GUI 智能体，通过观察屏幕截图完成用户任务。"
+    "输出动作 JSON 使用 action_type 与平铺参数：click/long_press 使用 x,y；"
+    "input_text 使用 x,y,text,clear_text；scroll 使用 x,y,direction,frac；navigate_back 无参数。"
+    "坐标为截图像素坐标。输出格式严格为两行：\nThought: <简短动作意图>\nAction: <动作 JSON>"
+)
+
 
 def compact_json(obj):
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
@@ -124,11 +132,13 @@ def visual_steps(meta, steps):
                 or len(primitives) != 1 or not frames.get("before") or not frames.get("after")):
             return None
         primitive = primitives[0]
-        if not primitive.get("action_type") or not isinstance(primitive.get("parameters"), dict):
+        mobile = primitive.get("action_type") in ANDROID_ACTIONS
+        if not primitive.get("action_type") or (not mobile and not isinstance(primitive.get("parameters"), dict)):
             return None
         spec = step.get("action_spec") or {}
         result.append({"frame": frames["before"], "action": primitive["action_type"],
                        "action_json": compact_json(primitive),
+                       "system_prompt": ANDROID_SYSTEM_PROMPT if mobile else SYSTEM_PROMPT,
                        # This is the submitted action intent, never its after-frame verdict.
                        "thinking": spec.get("purpose") or spec.get("target") or ""})
     return result
@@ -155,7 +165,7 @@ def make_sample(episode_meta, steps, idx, frame_path, with_history):
 
     return {
         "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": step.get("system_prompt", SYSTEM_PROMPT)},
             {"role": "user", "content": user_content},
             {"role": "assistant", "content": assistant_content},
         ],

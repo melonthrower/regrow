@@ -1,5 +1,9 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+2026-09-09：同帧Region效果纠正的“保留的已校验清单”只提供位置和Region索引/引用/名称，控件列表不重发。
+主Agent只修region_effects，page_report可空；框架沿用已通过结构/Element检查的部分。若需重判可明确uncertain。
+主Prompt补充已有合同：Element内同一种action不得重复，不同点击落点分开；保持原8500字符上限。
+
 2026-09-09：恢复指引明确区分局部Region定位与旧State身份。若复用已完成State，按最新图报告完整Region引用组合，
 elements/region_operations留空；需要新局部上下文可用new_state、空state_ref并复用已知Region。
 本恢复轮多报控件仅审计，不覆盖已完成State的已有绑定；之后普通清单路径保持。

@@ -60,8 +60,11 @@ correction_count / correction_limit
 ```
 
 纠正轮只修改卡片点名的 `previous_action` 或 `page_report`，不执行新 GUI 动作。
-runtime 用一个临时 AgentTurn 缓存保留首次已通过的位置提案和另一部分报告；纠正成功、保守释放或
-restore 时清除，不写入 ledger，不增加模型输出字段。主 Prompt 只更新纠正字段说明。
+仅在当前清单已通过结构和Element检查、错误落在previous_action.region_effects时，runtime暂存该AgentTurn和后帧。
+同一Attempt及完全相同截图的后续效果纠正复用它的位置提案和清单，给主Agent固定Region报告索引；
+模型多报的清单改写只留审计。最终Region身份仍由原Reviewer处理，不能把临时清单当已接受图。
+截图、Attempt或纠正字段变化、明确uncertain/external、纠正结束/保守释放/restore均清空，不跨观察使用。
+不新增模型输出字段或重试计数；其他报告错误继续原路径。
 
 ## 本轮观察的提交边界
 

@@ -109,6 +109,64 @@ def test_rejected_initial_inventory_does_not_publish_location(tmp_path, complete
     assert env.actions == []
 
 
+def test_effect_correction_retains_inventory_that_already_passed(tmp_path):
+    first = _turn(screen=_new_screen(), page_report=_report())
+    execute = _turn(screen=_known_screen(), action={
+        "kind": "click", "owner_ref": "el1", "point_1000": [500, 500]})
+    report = _result_report()
+    report["regions"][0]["elements"] = [
+        {"name": name, "operations": [{"action": "click", "target": name,
+          "handling": "record", "reason": "Visible distinct control"}]}
+        for name in ("First control", "Second control")]
+    bad_effect = _completed()
+    bad_effect["region_effects"] = [
+        {"region_ref": "r1", "report_index": None, "change": "updated", "cause": "action"}]
+    corrected_effect = _completed()
+    corrected_effect["region_effects"] = [
+        {"region_ref": "", "report_index": 0, "change": "appeared", "cause": "action"}]
+    regressed = _result_report()
+    regressed["regions"][0]["elements"] = [{"name": "Merged controls", "operations": [
+        {"action": "click", "target": name, "handling": "record", "reason": "Unrequested rewrite"}
+        for name in ("First control", "Second control")]}]
+    agent = _Agent([(first, False), (execute, False),
+        (_turn(screen=_new_result_screen(), previous=bad_effect, page_report=report), True),
+        (_turn(screen=_new_result_screen(), previous=corrected_effect, page_report=regressed), True)])
+    env = _Env(_png("white"), _png("black"))
+    runtime = ExplorationRuntime(env=env, app_name="fixture", platform="desktop",
+        output_root=str(tmp_path), agent=agent, max_actions=1)
+    runtime.max_turns = 4
+
+    runtime.run(env._get_obs())
+
+    assert runtime.pending_attempt_id == ""
+    assert runtime.ledger.attempts["a1"].outcome == "success"
+    names = {element.name for element in runtime.ledger.elements.values()}
+    assert {"First control", "Second control"} <= names
+    assert "Merged controls" not in names
+    assert len(env.actions) == 1
+    assert "保留的已校验清单" in agent.contexts[3]
+    assert runtime.retained_effect_inventory is None
+
+
+@pytest.mark.parametrize("changed", ["frame", "attempt", "field"])
+def test_retained_inventory_is_not_used_for_different_evidence(tmp_path, changed):
+    from gui_rewalk.src.core.explore.contracts import parse_turn
+    turn = parse_turn(_turn(screen=_new_result_screen(), page_report=_result_report()), has_pending_action=False)
+    runtime = ExplorationRuntime(env=_Env(_png("white"), _png("black")), app_name="fixture", platform="desktop",
+        output_root=str(tmp_path), agent=_Agent([]), max_actions=0)
+    runtime.pending_attempt_id = "a1"
+    runtime.pending_report_correction = {"field_path": "previous_action.region_effects"}
+    frame = _png("black")
+    runtime.retained_effect_inventory = ("a1", frame, turn)
+    if changed == "attempt":
+        runtime.pending_attempt_id = "a2"
+    elif changed == "field":
+        runtime.pending_report_correction["field_path"] = "page_report"
+
+    assert runtime._effect_inventory_for_frame(_png("blue") if changed == "frame" else frame) is None
+    assert runtime.retained_effect_inventory is None
+
+
 def test_repeated_bad_inventory_uses_existing_pending_budget(tmp_path):
     first = _turn(screen=_new_screen(), page_report=_report())
     execute = _turn(screen=_known_screen(), action={

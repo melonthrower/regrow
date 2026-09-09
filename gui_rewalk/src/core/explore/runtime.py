@@ -159,6 +159,7 @@ class ExplorationRuntime:
         self.blocked_report_state = ""
         self.report_correction_stop_reason = ""
         self.pending_report_correction: Dict[str, Any] = {}
+        self.retained_effect_inventory: Optional[tuple[str, bytes, AgentTurn]] = None
         self.taskless_recovery_error = ""
 
     def _checkpoint_run_environment(self, ledger: ExplorationLedger) -> None:
@@ -205,6 +206,7 @@ class ExplorationRuntime:
         self.pending_attempt_id = ""
         self.pending_before = b""
         self.resume_region_rediscovery_required = True
+        self.retained_effect_inventory = None
         self.confirmed_state_id = ""
         self.confirmed_screenshot = b""
         self.artifacts.archive_completion()
@@ -255,6 +257,17 @@ class ExplorationRuntime:
             self.report_corrections = ReportCorrections()
         return self.report_corrections
 
+    def _effect_inventory_for_frame(self, screenshot: bytes) -> Optional[AgentTurn]:
+        retained = getattr(self, "retained_effect_inventory", None)
+        if retained is None:
+            return None
+        attempt_id, frame, turn = retained
+        if (attempt_id != self.pending_attempt_id or frame != screenshot
+                or self.pending_report_correction.get("field_path") != "previous_action.region_effects"):
+            self.retained_effect_inventory = None
+            return None
+        return turn
+
     def _flush_report_corrections(self) -> None:
         budget = self._report_budget()
         for event in budget.events:
@@ -298,6 +311,7 @@ class ExplorationRuntime:
                 self.ledger.current_task_id = ""
         self.blocked_report_state = current
         self.pending_report_correction = {}
+        self.retained_effect_inventory = None
         self.ledger.event("report_correction_exhausted", state_ref=current,
                           task_ref=held.task_id if held else "", count=budget.count,
                           limit=budget.limit, reason=reason, screenshot_ref=frame_ref,
@@ -1035,6 +1049,7 @@ class ExplorationRuntime:
         self.pending_attempt_id = ""
         self.pending_before = b""
         self.pending_action_error = ""
+        self.retained_effect_inventory = None
 
     def _fail_repeated_no_effect_recovery(
         self,
@@ -1920,6 +1935,16 @@ class ExplorationRuntime:
                 if self.pending_attempt_id else [screenshot]
             )
             context = self._context(task, system_scope)
+            retained_inventory = self._effect_inventory_for_frame(screenshot)
+            if retained_inventory is not None:
+                context["保留的已校验清单"] = {
+                    "screen": asdict(retained_inventory.screen),
+                    "regions": [{"report_index": index, "region_ref": region.region_ref, "name": region.name}
+                                for index, region in enumerate(retained_inventory.page_report.regions)],
+                    "instruction": "同一动作和后帧的清单已通过结构与Element校验，尚待最终Region身份处理。"
+                                   "只修previous_action.region_effects，当前清单项用上述report_index引用；"
+                                   "page_report留空，位置和清单由框架保留。若确需重判这份观察，报告screen.identity=uncertain。",
+                }
             correction_only_turn = "合同纠正卡" in context
             if self.correction and 0 < self._report_budget().count < self._report_budget().limit:
                 self.ledger.event("report_correction_delivered", recipient="main_agent",
@@ -1956,6 +1981,13 @@ class ExplorationRuntime:
                     representative_probe=None,
                     next_operation_ref="",
                 )
+            if retained_inventory is not None:
+                if turn.app_scope == "target_app" and turn.screen is not None and turn.screen.identity != "uncertain":
+                    self.ledger.event("validated_pending_inventory_retained", attempt_id=self.pending_attempt_id,
+                        ignored_report=asdict(turn.page_report) if turn.page_report else None)
+                    turn = replace(turn, screen=retained_inventory.screen, page_report=retained_inventory.page_report)
+                else:
+                    self.retained_effect_inventory = None
             if task is not None:
                 task.strategy = turn.strategy
 
@@ -2319,6 +2351,8 @@ class ExplorationRuntime:
                         if turn.page_report is not None else {},
                     )
                 except (TypeError, ValueError) as exc:
+                    if page_report is not None:
+                        self.retained_effect_inventory = (self.pending_attempt_id, screenshot, turn)
                     self._reject_observation_report(
                         report_baseline, turn, task,
                         SettlementContractError(

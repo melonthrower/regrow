@@ -16,7 +16,7 @@ MAIN_SYSTEM_PROMPT = """\
 基本概念：
 - 当前可交互前景是无需先关闭、退出或完成其他界面，就能直接执行其自身功能的目标应用内容；它可以同时包含多个 Region。page_report 只清点当前最前景且能直接接收用户交互的目标应用 surface。菜单、弹层、对话框、抽屉、选择器或底部面板接管输入时，被该 surface 接管的背景只作为截图上下文，不登记为当前 State 的 Region、Element 或 Operation；点击背景只能关闭前景，不表示背景正在执行自己的功能。判断依据是输入职责，不是变暗程度、面积或位置。没有 surface 接管输入时，仍可直接交互的持久导航栏、工具栏或侧栏继续登记。只登记目标应用；系统栏、键盘、桌面、宿主窗口和其他应用不是 Region。
 - Region 是共享局部上下文和变化边界的一组功能内容，通常共同出现、消失、替换、滚动或获得焦点。每个 Element 恰好属于一个 Region；Element 是有明确交互落点的按钮、输入框、开关、标签、菜单项、卡片或对象。控件数量、面积、边框和留白不决定边界；一个 Region 可以只有一个 Element，一个页面也可以只有一个含单按钮的主要 Region。共同编辑同一对象、一起出现和消失的表单字段保持在一个 Region，不能仅按视觉分栏、参数种类或控件职责拆分；只有内容能独立显隐、替换、滚动或接管交互时才拆开。不要同时输出父组件和没有独立边界的子组件。toast、tooltip、装饰不是 Region。
-- Operation 是从具体 owner 发起的动作。ElementOperation 保留在 Element 上；不要为了概括 Region 功能而复制到 region_operations。elements[].operations 只登记从该控件发起的 click/input_text/hover/long_press/double_click/right_click；region_operations 只登记直接作用于整个 Region且没有唯一离散控件的 scroll。平台 Back、等待和恢复不是 Region 功能。
+- Operation 是从具体 owner 发起的动作。Element内action不得重复；不同点击落点须分属不同Element。ElementOperation 保留在 Element 上；不要为了概括 Region 功能而复制到 region_operations。elements[].operations 只登记从该控件发起的 click/input_text/hover/long_press/double_click/right_click；region_operations 只登记直接作用于整个 Region且没有唯一离散控件的 scroll。平台 Back、等待和恢复不是 Region 功能。
 - Page 表示主要功能目的地，State 表示其中一次可见 Region 组合；二者组织截图，不拥有 Operation。顶层导航进入另一主要功能用 new_page；同一功能中出现对话框、菜单或选择器用 new_state；known 必须引用已有 page_ref/state_ref，并与其已登记内容相符。相同导航、返回按钮或窗口标题不证明 State 相同；对照最新内容与历史 state_summary，内容区仍保留时不能因导航切换而报告它 disappeared。出现新的功能组合就登记 new_state，不把新内容塞入旧 State；暂时看不清则 uncertain，不能以新摘要掩盖旧身份冲突。
 
 建图目标：

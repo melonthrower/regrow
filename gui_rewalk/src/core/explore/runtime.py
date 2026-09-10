@@ -7,6 +7,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 import time
+import json
 
 from .actions import action_dict, is_android, to_primitive, validate_for_platform
 from .agent import (
@@ -142,6 +143,9 @@ class ExplorationRuntime:
         self.pending_attempt_id = ""
         self.pending_before = b""
         self.pending_action_error = ""
+        self.context_lookup_scope = ""
+        self.context_lookup_query = ""
+        self.context_lookup_queries: list[str] = []
         self.correction = ""
         self.actions_used = 0
         self.model_turns = 0
@@ -246,6 +250,9 @@ class ExplorationRuntime:
             pending_report_correction=getattr(self, "pending_report_correction", {}),
             rediscovering=getattr(self, "resume_region_rediscovery_required", False),
             exploration_goal=getattr(self, "exploration_goal", ""),
+            context_query=(getattr(self, "context_lookup_query", "")
+                           if getattr(self, "context_lookup_scope", "")
+                           == (self.pending_attempt_id or "state:" + self.ledger.current_state_id) else ""),
         )
 
     @staticmethod
@@ -1125,6 +1132,26 @@ class ExplorationRuntime:
         )
         return True
 
+    def _request_context_lookup(self, turn: AgentTurn, *, frame_ref: str) -> None:
+        scope = self.pending_attempt_id or "state:" + self.ledger.current_state_id
+        if self.context_lookup_scope != scope:
+            self.context_lookup_scope, self.context_lookup_queries = scope, []
+        if isinstance(turn.context_query, dict):
+            for field, records in (("state_ref", self.ledger.states), ("region_ref", self.ledger.regions)):
+                ref = turn.context_query.get(field)
+                if ref and ref not in records:
+                    raise ValueError(f"context_query.{field}={ref}不存在；不能用未知编号筛选。")
+            query = json.dumps(turn.context_query, ensure_ascii=False, sort_keys=True).casefold()
+        else:
+            query = " ".join(turn.context_query.casefold().split())
+        if query in self.context_lookup_queries or len(self.context_lookup_queries) >= 2:
+            raise ValueError("本观察阶段的检索查询重复或已达两次上限；保留pending，不原样重复请求。")
+        self.context_lookup_queries.append(query)
+        self.context_lookup_query = turn.context_query
+        self.ledger.event("context_lookup_requested", query=turn.context_query,
+                          pending_attempt_ref=self.pending_attempt_id, screenshot_ref=frame_ref,
+                          gui_action=False)
+
     def _apply_region_refinement(self, turn: AgentTurn, *, screenshot: bytes, frame_ref: str) -> None:
         from .region_refinement import refine_regions
         if (self.pending_attempt_id or turn.previous_action is not None
@@ -1812,6 +1839,7 @@ class ExplorationRuntime:
         return observation or {}
 
     def run(self, initial_observation: Dict[str, Any]) -> ExplorationResult:
+        from .knowledge_retrieval import ContextBudgetExceeded
         observation = dict(initial_observation or {})
         stop_reason = "model_turn_limit"
         while self.model_turns < self.max_turns:
@@ -1884,7 +1912,12 @@ class ExplorationRuntime:
                 [self.pending_before, screenshot]
                 if self.pending_attempt_id else [screenshot]
             )
-            context = self._context(task, system_scope)
+            try:
+                context = self._context(task, system_scope)
+            except ContextBudgetExceeded as exc:
+                self.ledger.event("context_budget_exceeded", reason=str(exc), screenshot_ref=frame_ref)
+                stop_reason = "context_budget_exceeded"
+                break
             retained_inventory = self._effect_inventory_for_frame(screenshot)
             if retained_inventory is not None:
                 context["保留的已校验清单"] = {
@@ -1908,6 +1941,10 @@ class ExplorationRuntime:
                     pending_attempt_id=self.pending_attempt_id,
                     corrections=self._report_budget(),
                 )
+            except ContextBudgetExceeded as exc:
+                self.ledger.event("context_budget_exceeded", reason=str(exc), screenshot_ref=frame_ref)
+                stop_reason = "context_budget_exceeded"
+                break
             except (TypeError, ValueError) as exc:
                 if self._handle_agent_decide_failure(
                         task=task,
@@ -1962,6 +1999,16 @@ class ExplorationRuntime:
                 observation = self.env._get_obs() or observation
                 continue
             self.model_scope_conflicts = 0
+            if turn.context_query and system_scope != "external" and turn.app_scope == "target_app":
+                try:
+                    self._request_context_lookup(turn, frame_ref=frame_ref)
+                except ValueError as exc:
+                    self.ledger.event("context_lookup_exhausted", reason=str(exc), screenshot_ref=frame_ref)
+                    stop_reason = "context_lookup_exhausted"
+                    break
+                self.artifacts.checkpoint(self.ledger)
+                observation = self.env._get_obs() or observation
+                continue
             if system_scope == "external" or turn.app_scope == "external_app":
                 try:
                     self._settle_pending(

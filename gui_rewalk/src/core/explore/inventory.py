@@ -489,6 +489,11 @@ def apply_page_report(
             region.occurrence_ids.append(occurrence_id)
             variant.occurrence_ids.append(occurrence_id)
         else:
+            if occurrence.name != region_report.name:
+                staged.event("region_name_observed", region_ref=occurrence.region_id,
+                             occurrence_ref=occurrence.occurrence_id, state_ref=state_id,
+                             previous_name=occurrence.name, reported_name=region_report.name,
+                             screenshot_ref=screenshot_ref)
             occurrence.name = region_report.name
             occurrence.summary = region_report.summary
             if region_report.memory:
@@ -518,13 +523,19 @@ def apply_page_report(
                 variant.element_ids.append(element_id)
             elif occurrence.occurrence_id not in element.source_occurrence_ids:
                 element.source_occurrence_ids.append(occurrence.occurrence_id)
-            if element_report.observation:
+            last_name = (element.observations[-1].get("reported_name", element.name)
+                         if element.observations else element.name)
+            name_changed = element_report.name != last_name
+            if element_report.observation or name_changed:
                 if (not element.observations
                         or element.observations[-1].get("description") != element_report.observation
-                        or element.observations[-1].get("screenshot_ref") != screenshot_ref):
+                        or element.observations[-1].get("screenshot_ref") != screenshot_ref
+                        or name_changed):
                     element.observations.append({"description": element_report.observation,
                         "screenshot_ref": screenshot_ref, "state_ref": state_id,
-                        "recorded_seq": len(staged.events)})
+                        "recorded_seq": len(staged.events),
+                        **({"reported_name": element_report.name}
+                           if name_changed or last_name != element.name else {})})
             action_counts: dict[Tuple[str, str], int] = {}
             for item in element_report.operations:
                 key = _key(item.action), _key(item.direction)

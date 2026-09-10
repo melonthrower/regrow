@@ -52,6 +52,7 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 | pending报告不合法时如何精确纠正且避免模型死锁 | `settlement.py`、`runtime.py` | [Pending报告纠正](explore_kernel/pending_report_correction_design.md) |
 | Region如何出现/消失、Page如何分组、未知State如何按Region起步 | `region_routes.py`、`runtime.py` | [Region可见性关系与路由](explore_kernel/region_routing_design.md) |
 | Agent 每轮看到什么、提示词是否重复 | `status.py`、`prompts.py`、`contracts.py` | [提示词与状态栏](explore_kernel/agent_context.md) |
+| 来源/邻居和控件文字检索、补查、上下文预算 | `knowledge_retrieval.py`、`status.py`、`runtime.py` | [本地知识检索](explore_kernel/knowledge_retrieval.md) |
 | 主循环、证据文件、完成结果和正式编译 | `runtime.py`、`artifacts.py`、`bundle.py` | [运行与产物](explore_kernel/runtime_and_artifacts.md) |
 
 从 `runtime.run()` 看处理顺序，再按上表进入对应模块。运行期位置、pending、预算和纠正状态仍由 runtime

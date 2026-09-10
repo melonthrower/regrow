@@ -21,14 +21,14 @@ def many_states():
     return ledger
 
 
-def test_large_graph_keeps_small_details_and_complete_recognition_index():
+def test_large_graph_keeps_bounded_local_details_without_global_index():
     ledger = many_states()
     before = ledger.snapshot()
     graph = context(ledger, ledger.operation_task('o1'))['已知页面图']
-    assert len(graph['states']) <= 6
+    assert len(graph['states']) <= 8
     assert 's1' in {s['state_ref'] for s in graph['states']}
-    all_refs = {s['state_ref'] for s in graph['states']} | {row[0] for row in graph['state_index']['rows']}
-    assert all_refs == set(ledger.states)
+    assert 'state_index' not in graph
+    assert graph['retrieval']['total_states'] == len(ledger.states)
     assert len(json.dumps(graph, ensure_ascii=False)) < len(json.dumps(known_graph(ledger), ensure_ascii=False)) * .5
     assert ledger.snapshot() == before
 

@@ -1,5 +1,7 @@
 # 运行与产物
 
+2026-09-10：context_query只读补查可与未结算pending共存，但不能同轮提交结果/清单/动作/分区修正；原pending与before不变，补查后刷新当前截图。每观察最多2个不同查询，超限或重复以context_lookup_exhausted停止；历史检索或主动态文本超字节预算以context_budget_exceeded在付费请求前停止，不静默删必要证据。相应事件保存查询/拒绝及截图来源。
+
 2026-09-10：可选region_refinement在已确认位置、无pending的观察轮处理；screen可省略沿用confirmed位置，若提供须与当前已知Page/State一致。不与普通清单、GUI动作或任务切换混用。原子修正通过后checkpoint并刷新上下文；拒绝沿共享报告纠正预算，原图不部分修改。新增region_refinement_applied/rejected事件记录候选、映射、证据及失败；无新GUI覆盖。详见[分区修正](region_refinement.md)。
 
 2026-09-09：显式exploration_goal下不再自动派发旧Operation待办或替换焦点；保留已选活动任务和必要survey，其余由主Agent按范围用next_operation_ref或实际owner动作选择。无Task时可用当前唯一recorded/verified绑定恢复，仍保留绑定与近重复检查。无动作、无新事实的范围决策以scope_idle/partial结束，不冒充全应用完成。无exploration_goal时沿用原自动调度。

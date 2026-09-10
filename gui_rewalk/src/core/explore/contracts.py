@@ -201,6 +201,23 @@ class AgentTurn:
     representative_probe: Optional[RepresentativeProbe] = None
     next_operation_ref: str = ""
     region_refinement: Optional[Dict[str, Any]] = None
+    context_query: str | Dict[str, str] = ""
+
+
+def _parse_context_query(raw: Any) -> str | Dict[str, str]:
+    if raw is None or isinstance(raw, str):
+        return _text(raw, limit=200)
+    if not isinstance(raw, Mapping):
+        raise ValueError("context_query must be a string or structured query")
+    result = {}
+    for key in ("label", "function", "region", "action", "state_ref", "region_ref"):
+        value = raw.get(key, "")
+        if not isinstance(value, str):
+            raise ValueError(f"context_query.{key} must be a string")
+        result[key] = _text(value, limit=200 if key in {"label", "function", "region"} else 40)
+    if result["action"] and result["action"] not in ACTION_KINDS:
+        raise ValueError("context_query.action must be a supported action or empty")
+    return result if any(result.values()) else ""
 
 
 def _parse_screen(raw: Any) -> Optional[ScreenReport]:
@@ -622,7 +639,15 @@ def parse_turn(
         representative_probe=_parse_representative_probe(
             raw.get("representative_probe")),
         region_refinement=raw.get("region_refinement"),
+        context_query=_parse_context_query(raw.get("context_query")),
     )
+    if turn.context_query:
+        if (turn.app_scope != "target_app" or turn.previous_action is not None
+                or turn.action is not None or turn.page_report is not None
+                or turn.region_refinement is not None or turn.next_operation_ref
+                or turn.representative_probe is not None or turn.current_task_result):
+            raise ValueError("context_query is read-only: no action, settlement, inventory, refinement or task switch")
+        return turn
     if has_pending_action != (turn.previous_action is not None):
         expected = "an object" if has_pending_action else "null"
         raise ValueError(f"previous_action must be {expected} this round")

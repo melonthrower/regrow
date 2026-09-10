@@ -250,6 +250,8 @@ class QwenExplorerAgent:
         error = ""
         for _attempt in range(1 if corrections is not None else 2):
             user_prompt = build_user_prompt(context, correction=correction)
+            from .knowledge_retrieval import check_dynamic_budget
+            check_dynamic_budget(user_prompt)
             try:
                 raw = self._call(
                     role="modular_main_agent",

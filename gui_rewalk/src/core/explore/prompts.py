@@ -287,12 +287,18 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
             "additionalProperties": False,
         }, {"type": "null"}]},
         "region_refinement": REFINEMENT_SCHEMA,
+        "context_query": {"anyOf": [{"type": "string", "maxLength": 200}, {
+            "type": "object", "properties": {key: {"type": "string"} for key in
+                ("label", "function", "region", "action", "state_ref", "region_ref")},
+            "required": ["label", "function", "region", "action", "state_ref", "region_ref"],
+            "additionalProperties": False}],
+            "description": "普通轮空字符串。局部候选不能解释当前图时，按当前可见控件补查：label为标签，function为功能，region为区块描述；明确的action/state_ref/region_ref作筛选，不确定留空，也可用短字符串。只读：previous_action/page_report/action/region_refinement=null，next_operation_ref为空，screen可null。每观察最多两次不同查询；未召回不等于新页面。"},
         "next_operation_ref": {"type": "string"},
         "reason": {"type": "string", "minLength": 1},
     },
     "required": [
         "app_scope", "strategy", "screen", "previous_action",
-        "representative_probe", "page_report", "action", "next_operation_ref", "region_refinement", "reason",
+        "representative_probe", "page_report", "action", "next_operation_ref", "region_refinement", "context_query", "reason",
     ],
     "additionalProperties": False,
 }

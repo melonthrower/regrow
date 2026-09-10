@@ -2,13 +2,23 @@
 
 当前目标：先完成GUI功能遍历、Region/控件/操作共享和结果核对，再做指令生成与轨迹采集。不要用预算结束、目录数量或局部图声称全应用完成。Terra仅作开发旁路监督，正式框架仍用Luna。
 
-## 分区修正实现与最新实机停止点
+## 最新停止点：2026-09-10 batch15
 
-用户随后要求缩短已知页面图请求：当前代码以6个相关State详情和其余全局紧凑索引替代每轮全量详情，保留路线证据/相关连接并去掉JSON缩进。同一保存账本动态请求108038→35395字符，141项相关离线检查通过；没有因此新增模型/GUI，尚未做缩短后的实机验收。下次恢复须同时记录此输入条件变化，不把旧批耗时当对照。
+最新实机副本为`artifacts/luna_vlc_local_retrieval_20260910_batch15`，源batch14，未导入保存帧诊断修正图。`finished`的内部结果仍为`partial/action_limit`，8次实际HTTP（6主Agent、1Region、1Operation）、3次GUI，累计205动作，pending为空；a203首次悬停no_effect→s79，a204调整落点后显露Add Interface子菜单→s81，a205 Back收起子菜单→s79。当前仍是Playlist上的View菜单，不重放a205。
+
+本批确认了父View区复用、新子菜单独立、已知返回和当前owner；没有新重复State/Page、无新引用拒收、未选择Telnet/Web/Mouse Gestures或改变安全设置。Source中co240错误是旧gap，不能算成本批新拒收。主Prompt与本地检索、命名历史、Region联合锚点均含当时工作区补丁，运行HEAD仍为3d33533c，准确代码见full_code_manifest.json、full_source_patch.diff及knowledge_retrieval.py副本。源batch14 SHA256及前202次动作字段核对不变（只允许既有Task别名映射）。
+
+检索输入现在不带全局索引，返回局部State和具体控件/操作卡，context_query可结构化补查，命名是历史线索不是身份。普通动态文本与历史检索有明确UTF-8字节预算。Region候选以不同控件锚点和上下文为主，通用名字不再主导。详细合同见modules/explore_kernel/knowledge_retrieval.md。
+
+错误边界：旧State聚合检索的保存帧试验3个完成样本中仅1个可靠正确，另2个错误/未可靠结算，9次HTTP尝试（8份完整响应，最后usage未知），已监督停止；控件卡改进后对原Playlist错例重放2HTTP正确结算，但仍有一次合同纠正。随后本批有限实跑未见定位/身份误判，不能由3次动作推断总体错误率。没有恢复新增指令生成、采集或训练，旧粗主窗区及尚未完成任务仍需继续核验。
+
+## 分区修正实现与batch14历史停止点
+
+上一版曾以6个相关State详情和其余全局紧凑索引替代每轮全量详情（现已由上文局部检索替代），保留路线证据/相关连接并去掉JSON缩进。同一保存账本动态请求108038→35395字符，141项相关离线检查通过；没有因此新增模型/GUI，尚未做缩短后的实机验收。下次恢复须同时记录此输入条件变化，不把旧批耗时当对照。
 
 2026-09-10已新增region_refinement可选提议，当前分区可根据明确控件/来源证据修正，详见modules/explore_kernel/region_refinement.md。保存帧验证v5已通过，源batch14未改：s57/r106和s24/r53各8个菜单入口提取共享，Task325→317，202次原动作除Task别名映射外不变。合计6HTTP/0GUI（含接口失败/纠正试验），并非新实机覆盖；r86尚未细化。修正输出在artifacts/traversal_goal_20260909/region_refinement_saved_frame_20260910_v5/after.json，仅为保存帧诊断副本，不能把其中选定的s57当作当前实机位置。实机仍停在以下batch14的View菜单。
 
-## 最新停止点：2026-09-10 Astra batch14
+## 历史停止点：2026-09-10 Astra batch14
 
 下文batch12/a193为旧基线，不再作为启动来源。最新副本为`artifacts/luna_vlc_server_resume_20260910_batch14`，源为batch13；运行代码HEAD为`e0f919121bf237778bf52ccedfc0d4526bc11ec3`。开发主模型由Sol切为Astra，Terra仍只作旁路监督，正式模型保持`gpt-5.6-luna`；不同覆盖批次不能当性能对照。
 
@@ -19,7 +29,7 @@
 - 本批另有清单错误：call0005在r105引用属于r54的co240等旧操作，清单被拒，a202独立结算保留；仍有inventory gap，不能称已知页复用全部通过。
 - 投屏服务器8109页面HTTP 200、WebSocket 101及RFB握手均通过；App远程任务应打开`http://127.0.0.1:8109/vnc.html?autoconnect=1&resize=scale&view_only=1`，App会映射本地端口。用户已确认显示VLC。Windows手动SSH转发端口不能当远程任务浏览器的服务器目标；未重启VM、未改安全设置。
 
-本次未改框架代码。8条既有用户内容修改/删除及未跟踪OSWorld依赖链接保留。恢复时使用最新副本和新截图，不能运行只接受a200的batch14专用启动断言。
+该batch14阶段未改框架代码。8条既有用户内容修改/删除及未跟踪OSWorld依赖链接保留。恢复时使用最新副本和新截图，不能运行只接受a200的batch14专用启动断言。
 
 2026-09-10续接决定：官方Handoff返回`handoff_failed`，明确提示“分页聊天目前还不能在另一台主机上继续”；准备阶段失败，没有切换原任务。用户决定停止尝试迁移旧聊天，在服务器已保存项目中新开任务，以本文接续实验。不是Git条件问题：两端仓库根、origin、分支及bddfa39d提交已经核对一致。
 

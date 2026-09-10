@@ -1,10 +1,6 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
-2026-09-10：已知页面图改为相关详情加全局紧凑索引。compact_known_graph最多展开6个State：优先当前/pending来源、任务来源、Region路线首末目标、最近真实入边的来源和resume最近观察，再补相关邻居。其余全部State保留state_ref/page_ref/name/survey_complete/region_refs表格索引，Page名和Region名各自去重投影；索引不证明当前可见，确认到达后下一轮提供完整目录。
-
-需要路线时保留任务卡所用的全部真实Transition证据，再补最多8条相关连接（路线本身超过8条时不截断）；普通无pending且无需路线时不发送连接，pending返回保留最近真实入边。省略连接不表示不可达，Region路由仍在完整账本上计算。当前控件、任务卡、pending精确证据和纠正信息不裁剪；普通请求JSON去掉排版缩进，字符串内部空格/换行和字段值不变。
-
-同一VLC账本/任务的离线测量：页面图49633→13297字符（−73.2%），动态user_prompt108038→35395字符（−67.2%）；80个State中6个详细、74个索引，连接166→8，所有State引用保留，其他上下文内容相同。141项相关检查通过，0新增HTTP/GUI；这是字符数与离线合同验证，不是token成本、推理速度或缩短后实机准确率验收。证据在artifacts/tmp_tests/context_compaction_20260910/measurement.json。
+2026-09-10：历史上下文从“6详情+其余全局索引”改为来源/共享Region邻居和少量文字候选，主要返回具体控件/操作卡，State卡辅助定位；全局索引不再发送。context_query可按标签、功能、区块及明确scope/action补查，pending保持；当前控件/回执/纠正不裁剪。检索历史24000、主Agent动态文本96000 UTF-8字节上限，超限在付费请求前停止，不是计费token保证。名称变化按带证据的历史称呼检索，身份仍由原审核流程维护。详见[本地知识检索](knowledge_retrieval.md)。
 
 2026-09-10：主Prompt强调主体切换时仍保留的导航/工具栏应独立共享，不随主体重建；未添加应用名、坐标或专用按钮规则。当前Task跨State复用，任务卡来源集合由稳定操作的合法本地绑定提供；真实当前绑定变化且无pending/报告纠正时清除旧即时纠正与strategy，历史动作和尝试预算保留。
 

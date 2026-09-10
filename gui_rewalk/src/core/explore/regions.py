@@ -75,77 +75,67 @@ def _has_exact_operation_overlap(
     return bool(left & right)
 
 
+def _anchor_evidence(left_operations, right_operations):
+    # Repeated labels and several gestures on one control are one anchor, not
+    # several independent votes for component identity.
+    def groups(operations):
+        result = {}
+        for operation in operations:
+            key = (_key(_value(operation, "element") or _value(operation, "target")),
+                   _key(_value(operation, "scope")))
+            result.setdefault(key, []).append(operation)
+        return list(result.values())
+
+    def similarity(left, right):
+        if any(_key(_value(left, field)) != _key(_value(right, field))
+               for field in ("action", "scope", "direction")):
+            return 0.0
+        left_name, right_name = _value(left, "element"), _value(right, "element")
+        if left_name and right_name:
+            left_names = left.get("element_names", [left_name]) if isinstance(left, Mapping) else [left_name]
+            right_names = right.get("element_names", [right_name]) if isinstance(right, Mapping) else [right_name]
+            label_score = max((_text_similarity(a, b) for a in left_names for b in right_names), default=0.0)
+            return .75 * label_score + .25 * _operation_similarity(left, right)
+        return _operation_similarity(left, right)
+
+    left, right = groups(left_operations), groups(right_operations)
+    edges = sorted(((max(similarity(a, b) for a in group_a for b in group_b), i, j)
+                    for i, group_a in enumerate(left) for j, group_b in enumerate(right)), reverse=True)
+    used_left, used_right, scores = set(), set(), []
+    for value, i, j in edges:
+        if value < .6:
+            break
+        if i not in used_left and j not in used_right:
+            used_left.add(i); used_right.add(j); scores.append(value)
+    denominator = max(len(left), len(right), 1)
+    return sum(scores) / denominator, len(scores) / denominator, len(scores), len(left), len(right)
+
+
 def _candidate_recall_score(
-    *,
-    left_name: str,
-    left_summary: str,
-    left_operations: Sequence[Any],
-    right_name: str,
-    right_summary: str,
-    right_operations: Sequence[Any],
+    *, left_name: str, left_summary: str, left_operations: Sequence[Any],
+    right_name: str, right_summary: str, right_operations: Sequence[Any],
 ) -> float:
-    score = region_card_similarity(
-        left_name=left_name,
-        left_summary=left_summary,
-        left_operations=left_operations,
-        right_name=right_name,
-        right_summary=right_summary,
-        right_operations=right_operations,
-    )
-    exact_name = _key(left_name) == _key(right_name)
-    generic_main_names = {
-        "content", "content area", "main", "main area", "main content",
-        "main content area", "main view", "主要内容", "主要内容区", "主内容区",
-    }
-    if _has_exact_operation_overlap(left_operations, right_operations):
-        return score
-    if (not left_operations and not right_operations
-            and (exact_name or _text_similarity(left_name, right_name) >= 0.8)):
-        return score
-    if exact_name and _key(left_name) not in generic_main_names:
-        return score
-    # Descriptions may change language or add the surrounding view's name.
-    # Multiple distinct matching controls can recall a candidate, never merge it.
-    matched = set()
-    for operation in left_operations:
-        choices = [(_operation_similarity(operation, candidate), index)
-                   for index, candidate in enumerate(right_operations) if index not in matched]
-        if choices:
-            similarity, index = max(choices)
-            if similarity >= 0.6:
-                matched.add(index)
-    if len(matched) >= 2:
-        return score
-    return 0.0
+    _, coverage, matched, left_count, right_count = _anchor_evidence(left_operations, right_operations)
+    if left_count or right_count:
+        required = 1 if max(left_count, right_count) == 1 else 2
+        if matched < required or coverage < .5:
+            return 0.0
+    return region_card_similarity(left_name=left_name, left_summary=left_summary,
+        left_operations=left_operations, right_name=right_name,
+        right_summary=right_summary, right_operations=right_operations)
 
 
 def region_card_similarity(
-    *,
-    left_name: str,
-    left_summary: str,
-    left_operations: Sequence[Any],
-    right_name: str,
-    right_summary: str,
-    right_operations: Sequence[Any],
+    *, left_name: str, left_summary: str, left_operations: Sequence[Any],
+    right_name: str, right_summary: str, right_operations: Sequence[Any],
 ) -> float:
-    """Rank text/structure candidates without deciding Region identity."""
+    """Candidate ranking only: display names cannot dominate control evidence."""
     name_score = _text_similarity(left_name, right_name)
     summary_score = _text_similarity(left_summary, right_summary)
     if not left_operations and not right_operations:
-        return 0.75 * name_score + 0.25 * summary_score
-    operation_scores = [
-        max(
-            (_operation_similarity(left, right)
-             for right in right_operations),
-            default=0.0,
-        )
-        for left in left_operations
-    ]
-    operation_score = (
-        sum(operation_scores) / len(operation_scores)
-        if operation_scores else 0.0
-    )
-    return 0.45 * name_score + 0.10 * summary_score + 0.45 * operation_score
+        return .10 * name_score + .90 * summary_score
+    anchors, _, _, _, _ = _anchor_evidence(left_operations, right_operations)
+    return .05 * name_score + .20 * summary_score + .75 * anchors
 
 
 def shortlist_region_candidate_occurrences(
@@ -182,9 +172,22 @@ def shortlist_region_candidate_occurrences(
             neighbor_states.add(edge.source_state_id)
     current_state = ledger.states.get(state_id)
 
+    def context_summary(occurrence):
+        parent = ledger.occurrences.get(occurrence.parent_occurrence_id)
+        return " ".join(filter(None, [parent.name if parent else "",
+                                      parent.summary if parent else "", occurrence.summary]))
+
+    def candidate_tier(occurrence_id):
+        candidate = ledger.states[ledger.occurrences[occurrence_id].state_id]
+        return (0 if candidate.state_id in neighbor_states else
+                1 if prefer_same_page and current_state is not None and candidate.page_id == current_state.page_id else 2)
+
     def operation_cards(occurrence_id):
         return [{"action": operation.action, "scope": operation.scope,
                  "direction": operation.direction, "target": operation.target,
+                 "element_names": ([ledger.elements[operation.element_id].name,
+                     *(o["reported_name"] for o in ledger.elements[operation.element_id].observations if o.get("reported_name"))]
+                     if operation.element_id in ledger.elements else []),
                  "element": (ledger.elements[operation.element_id].name
                              if operation.element_id in ledger.elements else "")}
                 for operation in ledger.occurrence_operations(occurrence_id)]
@@ -206,17 +209,17 @@ def shortlist_region_candidate_occurrences(
                     occurrence.occurrence_id)
                 score = _candidate_recall_score(
                     left_name=current_occurrence.name,
-                    left_summary=current_occurrence.summary,
+                    left_summary=context_summary(current_occurrence),
                     left_operations=current_operations,
                     right_name=occurrence.name,
-                    right_summary=occurrence.summary,
+                    right_summary=context_summary(occurrence),
                     right_operations=candidate_operations,
                 )
                 if score < minimum_score:
                     continue
                 matches.append((score, candidate_region_id, occurrence_id))
         matches.sort(key=lambda item: (
-            -item[0], order.get(item[1], len(order)), item[2]))
+            candidate_tier(item[2]), -item[0], order.get(item[1], len(order)), item[2]))
         matches = matches[:max_candidates_per_region]
         matches_by_current[current_region_id] = matches
         for score, _, occurrence_id in matches:

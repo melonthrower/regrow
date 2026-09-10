@@ -413,7 +413,7 @@ def test_pending_context_exposes_history_refs_for_the_actual_return_path():
     states = {s["state_ref"]: s for s in context["已知页面图"]["states"]}
     assert states["s1"]["known_regions"][0]["region_ref"] == "r1"
     assert states["s1"]["known_regions"][0]["name"] == ledger.regions["r1"].name
-    assert states["s3"]["known_regions"] == []
+    assert "s3" not in states
     assert context["当前页面已登记内容"] == {}
 
 
@@ -446,7 +446,7 @@ def test_resume_context_recalls_last_observed_state_refs_without_live_position()
         {"region_ref": "r102", "name": "Navigation", "parent_region_ref": ""},
     ]
     assert states["s1"]["known_regions"][0]["region_ref"] == "r1"
-    assert states["s31"]["known_regions"] == []
+    assert "s31" not in states
     assert context["当前页面已登记内容"] == {}
     assert ledger.current_state_id == ""
     assert "历史引用目录，不证明当前可见" in context["状态栏"]

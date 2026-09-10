@@ -413,76 +413,11 @@ def known_graph(ledger: ExplorationLedger) -> Dict[str, Any]:
 def compact_known_graph(
     ledger: ExplorationLedger, task: Optional[Task], pending: Any,
     task_view: Mapping[str, Any], *, needs_route: bool, rediscovering: bool,
+    query: str = "",
 ) -> Dict[str, Any]:
-    """Project a small working graph plus a lossless index of known State refs."""
-    graph = known_graph(ledger)
-    selected: List[str] = []
-
-    def remember(ref: str) -> None:
-        if ref in ledger.states and ref not in selected and len(selected) < 6:
-            selected.append(ref)
-
-    remember(ledger.current_state_id)
-    if pending is not None:
-        remember(pending.source_state_id)
-    if task is not None:
-        remember(task.state_id)
-    route = task_view.get("region_route") or {}
-    route_ids = {step.get("evidence_transition_ref") for step in route.get("steps", [])}
-    if route.get("steps"):
-        remember(route["steps"][0].get("expected_target_state_ref", ""))
-        remember(route["steps"][-1].get("expected_target_state_ref", ""))
-    # The latest real incoming edge preserves return context (including Back).
-    origin = pending.source_state_id if pending is not None else ledger.current_state_id
-    incoming = next((edge for edge in reversed(ledger.transitions)
-                     if edge.target_state_id == origin), None)
-    if incoming is not None:
-        remember(incoming.source_state_id)
-    if rediscovering:
-        last = next(reversed(ledger.attempts.values()), None)
-        if last is not None:
-            remember(last.target_state_id or last.source_state_id)
-        recent_state = next((event['payload'].get('state_id') for event in reversed(ledger.events)
-                             if event['payload'].get('state_id') in ledger.states), '')
-        remember(recent_state)
-    # Preserve exact route evidence, then a bounded set of current/source neighbours.
-    edges = [edge for edge in ledger.transitions if edge.transition_id in route_ids]
-    if needs_route:
-        anchors = set(selected)
-        candidates = sorted(reversed(ledger.transitions), key=lambda edge: (
-            0 if origin in {edge.source_state_id, edge.target_state_id} else 1))
-        for edge in candidates:
-            if (edge not in edges and len(edges) < max(8, len(route_ids))
-                    and anchors.intersection({edge.source_state_id, edge.target_state_id})):
-                edges.append(edge)
-    elif pending is not None and incoming is not None:
-        edges = [incoming]
-    else:
-        edges = []
-    for edge in edges:
-        remember(edge.source_state_id)
-        remember(edge.target_state_id)
-    for ref in reversed(ledger.states):
-        remember(ref)
-    omitted = [state for state in graph['states'] if state['state_ref'] not in selected]
-    result = {
-        'states': [state for state in graph['states'] if state['state_ref'] in selected],
-        'connections': [{'from': edge.source_state_id, 'to': edge.target_state_id,
-                         'action': edge.action.get('target') or edge.action.get('kind')} for edge in edges],
-        'state_index': {
-            'columns': ['state_ref', 'page_ref', 'state_name', 'survey_complete', 'region_refs'],
-            'rows': [[state['state_ref'], state['page_ref'], state['state_name'],
-                      state['survey_complete'], [r['region_ref'] for r in state['known_regions']]]
-                     for state in omitted],
-        },
-        'pages': {page.page_id: page.name for page in ledger.pages.values()},
-        'region_names': {r['region_ref']: ledger.regions[r['region_ref']].name
-                         for state in omitted for r in state['known_regions']},
-        'instruction': 'states仅列相关页面详情；state_index是其余全部已知State的历史索引，列名见columns。'
-                       '索引不是当前可见证明；确认实际到达后下一轮可读该State完整目录。'
-                       'connections仅为相关历史连接，省略不表示不可达；执行遵循任务卡的Region路线和最新截图。',
-    }
-    return result
+    from .knowledge_retrieval import retrieve_knowledge
+    return retrieve_knowledge(ledger, task, pending, task_view, query=query,
+                              needs_route=needs_route, rediscovering=rediscovering)
 
 
 def recent_actions(
@@ -826,6 +761,7 @@ def build_agent_context(
     pending_report_correction: Optional[Mapping[str, Any]] = None,
     rediscovering: bool = False,
     exploration_goal: str = "",
+    context_query: str = "",
 ) -> Dict[str, Any]:
     pending = ledger.attempts.get(pending_attempt_id)
     needs_route = bool(
@@ -838,7 +774,7 @@ def build_agent_context(
     )
     task_view = build_task_view(ledger, task, rediscovering=rediscovering)
     graph = compact_known_graph(ledger, task, pending, task_view,
-                                needs_route=needs_route, rediscovering=rediscovering)
+                                needs_route=needs_route, rediscovering=rediscovering, query=context_query)
     status_bar = render_status_bar(
         ledger,
         task,

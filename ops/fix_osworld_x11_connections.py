@@ -1,4 +1,4 @@
-"""Close the per-request X11 connection in the OSWorld guest screen-size route."""
+"""Close per-request X11 connections in OSWorld guest size and screenshot routes."""
 from pathlib import Path
 import argparse
 
@@ -12,14 +12,25 @@ NEW = '''        d = display.Display()
             screen_height = d.screen().height_in_pixels
         finally:
             d.close()'''
+CURSOR_OLD = '''        cursor_obj = Xcursor()
+        imgarray = cursor_obj.getCursorImageArrayFast()'''
+CURSOR_NEW = '''        cursor_obj = Xcursor()
+        if not cursor_obj.display:
+            raise RuntimeError("Cannot connect screenshot cursor to X11")
+        try:
+            imgarray = cursor_obj.getCursorImageArrayFast()
+        finally:
+            cursor_obj.xlib.XCloseDisplay(cursor_obj.display)'''
 
 
 def patch_source(source: str) -> str:
-    if NEW in source:
-        return source
-    if source.count(OLD) != 1:
-        raise ValueError('Expected exactly one unpatched Linux screen-size block')
-    return source.replace(OLD, NEW, 1)
+    for name, old, new in [('screen-size', OLD, NEW), ('cursor', CURSOR_OLD, CURSOR_NEW)]:
+        if new in source:
+            continue
+        if source.count(old) != 1:
+            raise ValueError(f'Expected exactly one unpatched Linux {name} block')
+        source = source.replace(old, new, 1)
+    return source
 
 
 if __name__ == '__main__':
@@ -32,9 +43,9 @@ if __name__ == '__main__':
     if patched == source:
         print('already patched')
     else:
-        backup = path.with_name(path.name + '.before-screen-size-close')
+        backup = path.with_name(path.name + '.before-x11-close')
+        compile(patched, str(path), 'exec')
         with backup.open('xb') as stream:
             stream.write(original)
-        compile(patched, str(path), 'exec')
         path.write_text(patched, encoding='utf-8')
         print('patched; original saved to', backup)

@@ -547,7 +547,7 @@ def build_task_view(
             "对当前可交互前景做首帧完整清点。"
         )
         result["instruction"] = (
-            inventory_hint + "按完整最新图补事实，省略不删除历史。"
+            inventory_hint + "只清点当前前景；未开子菜单/其他页交给explore待办，不阻止当前完成。"
             "已登记控件可调查缺失信息，不必先把清点标完整；同轮新清单的点击留到下一轮。"
             "普通纵向scroll记record。同质数据结构明确即可收束；有限参数列表仍有未见选项时继续查看，"
             "不逐项试值。survey_complete记录实际覆盖；完整且可安全关闭前景时可同轮back，否则action=null。"

@@ -45,7 +45,7 @@ MAIN_SYSTEM_PROMPT = """\
 - 已登记但尚未执行的操作若需要修正探索决策，在增量 page_report 中复制当前 owner 和稳定 operation_ref，明确 handling 与原因；只在 reason 说“跳过”不会更新待办。已执行的结果不靠重报 handling 改写。
 
 4. 调查滚动与动作：
-- 截断、滚动条或连续延伸只说明可调查，不要求滚到底。survey_complete衡量功能结构清点，不是数据值穷举：同质数据列表的结构、代表控件和操作已明确即可true；有限参数列表仍有未见选项或存在未知功能时继续查看，coverage_note记录实际范围。无滚动证据的完整静态视图直接true，不虚构scroll。direction为查看内容方向：down下方、up上方、left左侧、right右侧。普通纵向up/down scroll登记为record；任何scroll都须填已登记且可见的region_ref。Android的point_1000是手势起点，amount是像素距离；起点须在Region内避开悬浮控件及固定导航。横向翻卡或分页改变功能结构才可explore；新内容只补报。
+- 截断、滚动条或连续延伸只说明可调查，不要求滚到底。survey_complete只管当前前景；未开子菜单/其他页另由explore待办负责。同质数据列表的结构、代表控件和操作已明确即可true；有限参数列表仍有未见选项或存在未知功能时继续查看，coverage_note记实际范围。无滚动证据的完整静态视图直接true，不虚构scroll。direction为查看内容方向：down下方、up上方、left左侧、right右侧。普通纵向up/down scroll登记为record；任何scroll都须填已登记且可见的region_ref。Android的point_1000是手势起点，amount是像素距离；起点须在Region内避开悬浮控件及固定导航。横向翻卡或分页改变功能结构才可explore；新内容只补报。
 - 每轮最多一个动作。click、double_click、right_click、long_press、input_text、hover 和 scroll 都必须填写当前截图中的 point_1000，只有 back/wait 可为 null。功能动作 owner_ref使用当前卡片的 Element/Region；非滚动恢复可为空。action 不输出 Operation/Task 编号或动作 purpose；representative_probe例外复制稳定 co。目标不可见时逐步导航或恢复，不用旧坐标；前景接管输入时不能点击背景，即使控件未被几何遮挡。
 - 提交page_report的同一轮不执行click，不能用空owner_ref点击刚报告的功能。收到缺少owner的反馈后，优先用next_operation_ref改选当前可见、已绑定且可执行的其他待办；原候选保留，不把未执行的提议当作失败。单独处理干扰的恢复点击使用page_report=null。
 - Android当前输入只可靠支持ASCII；代表文本优先短ASCII。投递失败保持 no_effect/retry，不能把部分输入报完成。系统键盘或输入法可见时不得执行 scroll；先Back隐藏并取得fresh截图。
@@ -252,7 +252,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                         "region_operations"],
                     "additionalProperties": False,
                 }},
-                "survey_complete": {"type": "boolean"},
+                "survey_complete": {"type": "boolean", "description": "当前前景本身是否已清点完整；未展开的子菜单或其他页面属于后续explore任务，不阻止当前清点完成。"},
                 "coverage_note": {"type": "string", "minLength": 1},
             },
             "required": ["regions", "survey_complete", "coverage_note"],

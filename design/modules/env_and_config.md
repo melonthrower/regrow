@@ -1,10 +1,12 @@
 # 环境、VLM 与应用生命周期
 
-## OSWorld X11 屏幕尺寸连接释放
+## OSWorld X11 请求连接释放
 
-专用VM的原生服务get_screen_size在每次Linux请求中创建Xlib Display但未close。实跑worker累积237个socket，Xorg达到客户端上限，xrefresh无法连接。`ops/fix_osworld_screen_size_display.py <guest-server/main.py>`只给该尺寸读取块补finally close，先备份原文件，已应用时不重复修改，未匹配预期源块时拒绝。该工具不修改GUI数据，也不重启VM/应用。
+`ops/fix_osworld_x11_connections.py <guest-server/main.py>`为Linux尺寸和截图光标两条路径释放每次请求创建的连接：get_screen_size使用finally Display.close，capture_screen_with_cursor在复制光标像素后finally XCloseDisplay。空光标连接不进入本地X11调用。工具先验证目标代码块、编译补丁并备份原文件，已修复块不重复修改；未匹配时拒绝。
 
-2026-09-10在当前guest应用后，Werkzeug自动重新加载worker（1709→9979），保留VLC PID5630。20次连续screen_size真实请求，worker socket数7→7，尺寸均1280×800，xrefresh返回0；证据x11_screen_size_validation.json。这是当前VM服务修复，不表示其他OSWorld镜像自动修复；其它未用端点的Display生命周期未在此任务改动。
+2026-09-10首次仅修复尺寸接口，20次尺寸请求7→7 socket，但未覆盖截图路径；之后截图中的Xcursor对象再次累计235个连接而达到Xorg上限。工具已从原尺寸专用脚本更名并补齐截图释放，当前worker15102在20次截图+20次尺寸联合验证中socket7→7，20张PNG均有效，VLC PID5630和暂停现场保留。证据x11_cursor_and_size_validation.json。两次均由Werkzeug自动重载worker，未重启VM、VLC或整个systemd服务组。
+
+这是当前guest的修复工具，不代表其他OSWorld镜像自动修复；其它未用端点的连接生命周期及完整内存使用未在此任务验证。
 
 ## 当前 observation
 

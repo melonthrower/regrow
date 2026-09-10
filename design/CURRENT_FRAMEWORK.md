@@ -1,6 +1,6 @@
 # GUI-ReWalk 当前框架索引
 
-2026-09-10：完整清点可同轮提出安全无owner/operation_ref的Back，模型适配器保留该动作；其余完整清单附带动作仍沿原过滤。清单先入账/审核，再执行并于下一帧验证返回，不把模型提议当实际投递。专用OSWorld服务的screen_size X11连接泄漏已用ops/fix_osworld_screen_size_display.py修复，应用窗口保留；新环境须独立应用/核验。
+2026-09-10：完整清点可同轮提出安全无owner/operation_ref的Back，模型适配器保留该动作；其余完整清单附带动作仍沿原过滤。清单先入账/审核，再执行并于下一帧验证返回，不把模型提议当实际投递。专用OSWorld服务的尺寸与截图光标X11连接泄漏已用ops/fix_osworld_x11_connections.py修复，应用窗口保留；新环境须独立应用/核验。
 
 失败操作与无owner Back交替不再绕过近重复检查：相同来源、操作、参数及近点的no_effect/uncertain在有/无Task下均拒绝原样重试，实际其他操作或实质修正仍允许。VLC全应用继续实跑，媒体加载/目录操作出现的问题如实记录，不把粗粒度目录视作完整验收。
 

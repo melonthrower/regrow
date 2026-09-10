@@ -380,6 +380,7 @@ def test_main_prompt_distinguishes_functions_data_and_parameters():
     assert "无滚动证据的完整静态视图直接true，不虚构scroll" in MAIN_SYSTEM_PROMPT
     assert "不要求滚到底" in MAIN_SYSTEM_PROMPT
     assert "同质数据列表的结构、代表控件和操作已明确即可true" in MAIN_SYSTEM_PROMPT
+    assert "未开子菜单/其他页另由explore待办负责" in MAIN_SYSTEM_PROMPT
     assert "有限参数列表仍有未见选项或存在未知功能时继续查看" in MAIN_SYSTEM_PROMPT
     assert "清点完整且可安全关闭前景时，可同轮报告并用无owner的back返回" in MAIN_SYSTEM_PROMPT
     assert "page_report.survey_complete=true 时 action 必须为 null" not in MAIN_SYSTEM_PROMPT

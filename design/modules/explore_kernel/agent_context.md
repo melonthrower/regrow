@@ -1,5 +1,7 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+survey_complete只管当前前景自身的清点；未开子菜单/其他页面留作后续explore任务，不因它们尚未完成而反复清点当前菜单。当前列表的截断或未见选项仍需调查，重启定位仍允许先部分确认。
+
 完整清点且可安全关闭前景时，主Prompt与survey卡允许同轮page_report和无owner的Back。QwenExplorerAgent.decide（API/Luna共用的适配层）不再清空这种Back；仍清空完整清单附带的click、wait、带owner或operation_ref等其他动作，原始raw回复不修改。Runtime按原路径先接受清单/审核，再执行Back、保存新Attempt并在下一帧结算。实际动作须能追溯至该清点主回复，且中间没有新主决策，才算合并生效；单看模型提出Back不算。
 
 动作审计的last_call可能是清点后的Region/Operation审核：需向前定位最近主调用，确认中间没有新主决策，再对照report+Back；不能要求last_call字面等于主回复ID。运行时提供共用ReportCorrections预算时，适配层原样抛出解析异常，保留PAGE_REPORT_INVALID及具体字段，不再包装成丢失字段信息的ValueError；独立调用的原两轮格式重答保持。

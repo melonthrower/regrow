@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-10：VLC全应用实跑仍partial。旧root xrefresh采样在Simple/All切换后再次留下混合内容，历史s65/s67及关联成功回执不得当可信覆盖。独立诊断显示等待3秒/root刷新未恢复，active-client Expose恢复正确内容；第二次往返最终PNG与起始相同。仅batch10实验取图包装采用此前景重绘，通用环境默认不变；Luna续跑已恢复Native并实际展开Force window style三项菜单、合并Back。旧raw保留，未新增采集。
+
 2026-09-10：完整清点可同轮提出安全无owner/operation_ref的Back，模型适配器保留该动作；其余完整清单附带动作仍沿原过滤。清单先入账/审核，再执行并于下一帧验证返回，不把模型提议当实际投递。专用OSWorld服务的尺寸与截图光标X11连接泄漏已用ops/fix_osworld_x11_connections.py修复，应用窗口保留；新环境须独立应用/核验。
 
 失败操作与无owner Back交替不再绕过近重复检查：相同来源、操作、参数及近点的no_effect/uncertain在有/无Task下均拒绝原样重试，实际其他操作或实质修正仍允许。VLC全应用继续实跑，媒体加载/目录操作出现的问题如实记录，不把粗粒度目录视作完整验收。

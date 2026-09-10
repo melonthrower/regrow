@@ -1,5 +1,11 @@
 # 环境、VLM 与应用生命周期
 
+## 专用VLC实验的前景重绘
+
+2026-09-10 full batch8/9再次出现Simple标题/选中状态和旧Advanced内容混合。root xrefresh未使实际客户窗口完整重绘；独立All→Simple诊断中，等待3秒和root刷新后仍见同一旧内容。对`_NET_ACTIVE_WINDOW`指向的X11客户窗口执行`clear_area(exposures=True)`、同步、关闭Display后等待0.5秒，正确Simple内容恢复；又一次往返最终PNG与起始相同。证据位于artifacts/traversal_goal_20260909/preferences_simple_timing_probe、preferences_client_expose_probe和preferences_client_repaint_validation。
+
+此措施仅进入run_vlc_full_live_batch10.py的AttachedDesktop实验采样准备，没有修改DesktopGUIGenEnv默认、应用设置、通用Prompt或图片像素。4次操作员模式点击单独记录、0模型调用、不计遍历。Luna随后真实恢复Native并打开Force window style菜单，保存后图保留三个菜单项；其他前景和长时稳定性仍须实际验证。它和下述X11连接泄漏修复是不同问题，不能用连接数量稳定证明图像内容已正确。
+
 ## OSWorld X11 请求连接释放
 
 `ops/fix_osworld_x11_connections.py <guest-server/main.py>`为Linux尺寸和截图光标两条路径释放每次请求创建的连接：get_screen_size使用finally Display.close，capture_screen_with_cursor在复制光标像素后finally XCloseDisplay。空光标连接不进入本地X11调用。工具先验证目标代码块、编译补丁并备份原文件，已修复块不重复修改；未匹配时拒绝。

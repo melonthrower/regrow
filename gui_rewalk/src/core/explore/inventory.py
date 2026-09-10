@@ -225,6 +225,14 @@ def _ensure_operation_task(
     state_id: str,
 ) -> None:
     task = ledger.operation_task(operation.operation_id)
+    if task is not None and task.operation_id != operation.operation_id:
+        # A new local observation is not a new goal or a result for the old one.
+        if task.status == "deferred" and operation.status == "pending":
+            task.operation_id = operation.operation_id
+            task.state_id = state_id
+            task.status = "pending"
+            task.reason = operation.reason
+        return
     if operation.status in {"recorded", "verified", "failed", "cancelled"}:
         if task is not None and task.status not in {"done", "failed", "cancelled"}:
             task.status = "done"

@@ -166,15 +166,15 @@ def logical_task_count(ledger: ExplorationLedger) -> int:
 def _suppress_verified_canonical_siblings(
     ledger: ExplorationLedger,
 ) -> None:
-    for task in ledger.tasks.values():
-        if (task.kind != "explore_operation"
-                or task.status not in {"pending", "active", "deferred"}
-                or not task.operation_id):
+    for operation in ledger.operations.values():
+        task = ledger.operation_task(operation.operation_id)
+        if (task is None
+                or task.status not in {"pending", "active", "deferred", "done"}
+                or operation.status not in {"pending", "active", "deferred"}):
             continue
-        operation = ledger.operations.get(task.operation_id)
         identity = ledger.canonical_operations.get(
-            operation.canonical_operation_id if operation else "")
-        if operation is None or identity is None:
+            operation.canonical_operation_id)
+        if identity is None:
             continue
         if (identity.representative_operation_ids
                 and (identity.representative_result != "same"
@@ -287,9 +287,21 @@ def task_source_states(ledger: ExplorationLedger, task: Task) -> Set[str]:
     if task.kind != "explore_operation" or not task.operation_id:
         return {task.state_id} if task.state_id else set()
     operation = ledger.operations.get(task.operation_id)
+    identity = ledger.canonical_operations.get(
+        operation.canonical_operation_id if operation else "")
+    bindings = ([ledger.operations[ref] for ref in identity.operation_ids
+                 if ref in ledger.operations
+                 and ledger.operations[ref].canonical_operation_id == identity.canonical_operation_id
+                 and ledger.operations[ref].region_id == identity.region_id
+                 and ledger.operations[ref].action == identity.action
+                 and ledger.operations[ref].scope == identity.scope
+                 and ledger.operations[ref].direction == identity.direction]
+                if identity is not None and not identity.representative_operation_ids
+                else [operation] if operation is not None else [])
     states = {
         ledger.occurrences[item].state_id
-        for item in (operation.source_occurrence_ids if operation else [])
+        for binding in bindings
+        for item in binding.source_occurrence_ids
         if item in ledger.occurrences
     }
     return states or ({task.state_id} if task.state_id else set())
@@ -344,6 +356,7 @@ class TaskScheduler:
         return selected
 
     def choose(self, ledger: ExplorationLedger, *, automatic_operation_selection: bool = True) -> Optional[Task]:
+        ledger.coalesce_operation_tasks()
         _reconcile_terminal_operation_tasks(ledger)
         _suppress_verified_canonical_siblings(ledger)
         held = ledger.current_task()

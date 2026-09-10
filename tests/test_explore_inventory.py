@@ -628,7 +628,7 @@ def test_vertical_region_scroll_is_recorded_without_duplicate_operation_task():
         task, rediscovering=getattr(runtime, "resume_region_rediscovery_required", False))["instruction"]
     assert "同质数据结构明确即可收束" in build_task_view(runtime.ledger,
         task, rediscovering=getattr(runtime, "resume_region_rediscovery_required", False))["instruction"]
-    assert "true时action=null" in build_task_view(runtime.ledger,
+    assert "完整且可安全关闭前景时可同轮back" in build_task_view(runtime.ledger,
         task, rediscovering=getattr(runtime, "resume_region_rediscovery_required", False))["instruction"]
 
 

@@ -194,6 +194,7 @@ class ExplorationRuntime:
         except (OSError, TypeError, ValueError) as exc:
             self.resume_error = f"resume ledger unavailable: {type(exc).__name__}"
             return False
+        candidate.coalesce_operation_tasks()
         prepare_resume_region_rediscovery(candidate)
         candidate.event(
             "resume_started",
@@ -218,11 +219,19 @@ class ExplorationRuntime:
     def _context(self, task: Optional[Task], system_scope: str) -> Dict[str, Any]:
         task_id = task.task_id if task is not None else ""
         last_task_id = getattr(self, "last_context_task_id", None)
-        if (last_task_id not in {None, ""} and task_id != last_task_id
+        binding = current_operation_binding(self.ledger, task.operation_id) if task and task.operation_id else None
+        binding_id = binding.operation_id if binding is not None else ""
+        last_binding_id = getattr(self, "last_context_operation_id", None)
+        binding_changed = bool(last_binding_id and binding_id and last_binding_id != binding_id)
+        if (last_task_id not in {None, ""} and (task_id != last_task_id or binding_changed)
+                and not self.pending_attempt_id
                 and not self._report_budget().count):
             self.correction = ""
             self._clear_action_rejections()
+            if binding_changed and task is not None:
+                task.strategy = ""
         self.last_context_task_id = task_id
+        self.last_context_operation_id = binding_id
         return build_agent_context(
             self.ledger, task, system_scope,
             app_name=self.app_name,

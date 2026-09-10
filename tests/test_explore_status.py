@@ -262,15 +262,17 @@ def test_current_binding_context_drops_any_previous_task_correction():
     runtime.rejection_issue = ""
     runtime.rejection_streak = 0
     runtime.last_context_task_id = held.task_id
+    runtime.last_context_operation_id = "o1"
 
     task = TaskScheduler().choose(ledger)
     context = runtime._context(task, "target")
     serialized = json.dumps(context, ensure_ascii=False)
 
-    assert task.task_id == "t-current"
+    assert task.task_id == held.task_id
     assert "必须修正" not in context["状态栏"]
-    assert "上一任务" not in serialized
-    assert "旧任务恢复按钮" not in serialized
+    assert runtime.correction == ""
+    assert task.strategy == ""
+    assert ledger.attempts["a-old"].source_state_id == "s1"
     assert context["当前页面已登记内容"]["state_ref"] == "s2"
     assert any(
         item["state_ref"] == "s1"

@@ -223,12 +223,57 @@ class ExplorationLedger:
         return variant
 
     def operation_task(self, operation_id: str) -> Optional[Task]:
-        return next(
+        exact = next(
             (task for task in self.tasks.values()
              if task.kind == "explore_operation"
              and task.operation_id == operation_id),
             None,
         )
+        if exact is not None:
+            return exact
+        operation = self.operations.get(operation_id)
+        identity = self.canonical_operations.get(
+            operation.canonical_operation_id if operation else "")
+        if (identity is None or identity.region_id != operation.region_id
+                or identity.representative_operation_ids):
+            return None
+        return next((task for task in self.tasks.values()
+                     if task.kind == "explore_operation"
+                     and task.operation_id in identity.operation_ids), None)
+
+    def coalesce_operation_tasks(self) -> None:
+        """Share a goal after identity is known; keep action evidence local."""
+        groups: Dict[str, List[Task]] = {}
+        for task in self.tasks.values():
+            operation = self.operations.get(task.operation_id)
+            identity = self.canonical_operations.get(
+                operation.canonical_operation_id if operation else "")
+            if (task.kind == "explore_operation" and identity is not None
+                    and identity.region_id == operation.region_id
+                    and not identity.representative_operation_ids):
+                groups.setdefault(identity.canonical_operation_id, []).append(task)
+        priority = {"active": 0, "pending": 1, "deferred": 2,
+                    "done": 3, "failed": 4, "cancelled": 5}
+        for canonical_id, tasks in groups.items():
+            if len(tasks) < 2:
+                continue
+            kept = min(tasks, key=lambda task: (
+                0 if task.task_id == self.current_task_id and task.status == "active" else 1,
+                priority[task.status], task.created_seq))
+            removed = {task.task_id for task in tasks if task is not kept}
+            kept.attempt_count = sum(task.attempt_count for task in tasks)
+            kept.created_seq = min(task.created_seq for task in tasks)
+            kept.reason = kept.reason or next((task.reason for task in tasks if task.reason), "")
+            for record in [*self.attempts.values(), *self.history]:
+                if record.task_id in removed:
+                    record.task_id = kept.task_id
+            if self.current_task_id in removed:
+                self.current_task_id = kept.task_id
+            for task_id in removed:
+                del self.tasks[task_id]
+            self.event("operation_tasks_coalesced", canonical_operation_ref=canonical_id,
+                       task_ref=kept.task_id, merged_task_refs=sorted(removed),
+                       reason="Reviewed shared operation; local bindings and action evidence retained.")
 
     def representative_probe_identity(
         self,

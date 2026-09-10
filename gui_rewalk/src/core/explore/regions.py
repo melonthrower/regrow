@@ -42,6 +42,9 @@ def _operation_similarity(left: Any, right: Any) -> float:
     left_target = _value(left, "target")
     right_target = _value(right, "target")
     similarity = _text_similarity(left_target, right_target)
+    left_element, right_element = _value(left, "element"), _value(right, "element")
+    if left_element and right_element:
+        similarity = max(similarity, _text_similarity(left_element, right_element))
     left_tokens = _text_tokens(left_target)
     right_tokens = _text_tokens(right_target)
     if (left_tokens and right_tokens and left_tokens[0] != right_tokens[0]
@@ -100,6 +103,18 @@ def _candidate_recall_score(
             and (exact_name or _text_similarity(left_name, right_name) >= 0.8)):
         return score
     if exact_name and _key(left_name) not in generic_main_names:
+        return score
+    # Descriptions may change language or add the surrounding view's name.
+    # Multiple distinct matching controls can recall a candidate, never merge it.
+    matched = set()
+    for operation in left_operations:
+        choices = [(_operation_similarity(operation, candidate), index)
+                   for index, candidate in enumerate(right_operations) if index not in matched]
+        if choices:
+            similarity, index = max(choices)
+            if similarity >= 0.6:
+                matched.add(index)
+    if len(matched) >= 2:
         return score
     return 0.0
 
@@ -167,11 +182,18 @@ def shortlist_region_candidate_occurrences(
             neighbor_states.add(edge.source_state_id)
     current_state = ledger.states.get(state_id)
 
+    def operation_cards(occurrence_id):
+        return [{"action": operation.action, "scope": operation.scope,
+                 "direction": operation.direction, "target": operation.target,
+                 "element": (ledger.elements[operation.element_id].name
+                             if operation.element_id in ledger.elements else "")}
+                for operation in ledger.occurrence_operations(occurrence_id)]
+
     matches_by_current: Dict[str, List[Tuple[float, str, str]]] = {}
     state_scores: Dict[str, float] = {}
     state_tiers: Dict[str, int] = {}
     for current_region_id, current_occurrence in current_occurrences.items():
-        current_operations = ledger.occurrence_operations(
+        current_operations = operation_cards(
             current_occurrence.occurrence_id)
         matches: List[Tuple[float, str, str]] = []
         for candidate_region_id in ordered_region_ids:
@@ -180,7 +202,7 @@ def shortlist_region_candidate_occurrences(
                 occurrence = ledger.occurrences[occurrence_id]
                 if occurrence.state_id == state_id:
                     continue
-                candidate_operations = ledger.occurrence_operations(
+                candidate_operations = operation_cards(
                     occurrence.occurrence_id)
                 score = _candidate_recall_score(
                     left_name=current_occurrence.name,
@@ -495,8 +517,8 @@ def merge_region_identity(
     """Apply a VLM-confirmed many-current-to-one-known Region mapping.
 
     Region identity does not imply operation identity.  Explicitly paired local
-    Operations share one Region-level canonical Operation.  ``identity`` keeps
-    each Variant's task and result local; ``result`` additionally reuses a
+    Operations share one Region-level canonical Operation and exploration goal.
+    ``identity`` keeps each Variant's binding and result local; ``result`` additionally reuses a
     verified known result when full screenshot context makes divergence
     impossible.
     """
@@ -668,6 +690,7 @@ def merge_region_identity(
         reason=reason,
     )
     staged.validate_region_parentage()
+    staged.coalesce_operation_tasks()
     return staged
 
 
@@ -722,6 +745,7 @@ def merge_operation_identity(
         canonical_operation_id=current.canonical_operation_id,
         reason=reason,
     )
+    staged.coalesce_operation_tasks()
     return staged
 
 

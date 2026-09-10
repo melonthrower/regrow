@@ -235,6 +235,28 @@ def test_region_shortlist_does_not_filter_candidates_by_operation_word():
     ) == [("r1", "ro1")]
 
 
+def test_region_recall_uses_control_labels_when_context_wording_changes():
+    ledger = ExplorationLedger()
+    ledger.pages["p1"] = Page("p1", "Editor", "document editor", ["s1", "s2"])
+    for index, name in [(1, "Document menu"), (2, "Document menu in alternate view")]:
+        state_id, region_id, occurrence_id = f"s{index}", f"r{index}", f"ro{index}"
+        ledger.states[state_id] = PageState(state_id, "p1", name, name, f"{state_id}.png", [occurrence_id])
+        ledger.regions[region_id] = Region(region_id, name, name, occurrence_ids=[occurrence_id])
+        ledger.occurrences[occurrence_id] = RegionOccurrence(occurrence_id, region_id, state_id, name, name)
+        for slot, label in enumerate(["Properties", "Export", "Print"]):
+            operation_id, element_id = f"o{index}-{slot}", f"el{index}-{slot}"
+            target = f"菜单中的{label}入口" if index == 1 else f"{label} entry in document menu"
+            ledger.elements[element_id] = Element(element_id, region_id, "", label, [operation_id], [occurrence_id])
+            ledger.operations[operation_id] = Operation(operation_id, region_id, "click", target, "pending",
+                source_occurrence_ids=[occurrence_id], element_id=element_id)
+            ledger.regions[region_id].operation_ids.append(operation_id)
+            ledger.regions[region_id].element_ids.append(element_id)
+    assert shortlist_region_candidate_occurrences(
+        ledger, state_id="s2", current_region_ids=["r2"]) == [("r1", "ro1")]
+    # Recall supplies evidence to the reviewer; it does not merge identities.
+    assert set(ledger.regions) == {"r1", "r2"}
+
+
 def test_confirmed_region_does_not_infer_unreviewed_operation_identity():
     ledger = ExplorationLedger()
     ledger.regions["r1"] = Region(

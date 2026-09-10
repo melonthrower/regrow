@@ -1,5 +1,11 @@
 # 内部 Operation Task 与探索焦点
 
+2026-09-10：普通CanonicalOperation现在共用一个探索Task。operation_task优先解析本地记录，再查询同一稳定身份的任务；新State只增加本地绑定，record观察不会关闭另一来源的未完成目标，新的可用绑定可继续原deferred任务。显式代表试验保留各成员的独立试验任务。
+
+身份合并、调度和resume会收敛旧重复Task：保留当前active目标优先，合计尝试计数，改写工作账本中Attempt/History的Task引用并记录operation_tasks_coalesced映射；实际owner、操作、坐标、来源/结果State、前后图及结果不改。原始日志及源checkpoint不改。task_source_states取同一稳定操作的合法来源集合，当前执行仍用当前Variant的真实owner；已验证兄弟的其他本地绑定只记recorded，不伪造verified结果。
+
+同一Task切换实际本地绑定后，可清除旧绑定的即时纠正和执行思路；有pending或共享报告纠正预算时不清除，不重置Task尝试预算。旧图粗区块的自动拆分和语义重归属未因此解决。
+
 2026-09-09：显式exploration_goal下不再自动派发旧Operation待办或替换焦点；保留已选活动任务和必要survey，其余由主Agent按范围用next_operation_ref或实际owner动作选择。无Task时可用当前唯一recorded/verified绑定恢复，仍保留绑定与近重复检查。无动作、无新事实的范围决策以scope_idle/partial结束，不冒充全应用完成。无exploration_goal时沿用原自动调度。
 
 2026-09-09：完成当前State清点且没有未结算Attempt时，若active操作无当前binding、无ready的Region路线，
@@ -40,7 +46,7 @@ Page State -> Region -> RegionVariant -> Element/Region -> local Operation
 ```
 
 ElementOperation 的 owner 是具体 Element；RegionOperation 的 owner 是 Region 整体。每个可探索
-local Operation 仍派生一个内部 Task，用于来源 State、尝试预算、失败证据和 resume。Task 不是
+local Operation保留各自的来源与结果；同一普通CanonicalOperation共用一个内部Task，以其中一个本地Operation为稳定身份锚，执行时解析当前绑定。Task用于尝试预算、失败证据和resume；显式代表试验例外。Task不是
 模型协议，也不再由主 Agent提交完成/延期/失败。
 
 `Semantic Exploration Focus` 替代模型看到的长期 Task 卡：它从当前内部 Task、Page/Region 和

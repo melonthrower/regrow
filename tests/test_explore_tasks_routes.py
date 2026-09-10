@@ -592,18 +592,21 @@ def test_unseen_variant_does_not_reuse_conflicting_canonical_effects():
 
 
 def test_active_task_uses_current_canonical_binding_without_route():
+    from gui_rewalk.src.core.explore.status import current_operation_binding
     ledger, held = _ledger_with_current_canonical_binding()
     scheduler = TaskScheduler()
 
     task = scheduler.choose(ledger)
 
-    assert task.operation_id == "o2"
-    assert held.status == "pending"
-    assert ledger.current_task_id == "t-current"
+    assert task is held
+    assert current_operation_binding(ledger, task.operation_id).operation_id == "o2"
+    assert ledger.current_task_id == held.task_id
+    assert "t-current" not in ledger.tasks
     action = parse_turn(_turn(
         screen={**_known_screen(), "state_ref": "s2", "state_name": "运行状态"},
         action={
             "kind": "click", "purpose": "execute", "target": "开始按钮",
+            "owner_ref": "el2",
             "point_1000": [500, 700], "text": "", "direction": "",
             "amount": 650, "operation_ref": "o2",
         },
@@ -640,7 +643,7 @@ def test_active_task_uses_current_canonical_binding_without_route():
     assert runtime._validate_action(task, action) == ""
     runtime._execute(task=task, action=action, screenshot=_png("white"))
     attempt = runtime.ledger.attempts[runtime.pending_attempt_id]
-    assert attempt.task_id == "t-current"
+    assert attempt.task_id == held.task_id
     assert attempt.source_state_id == "s2"
     assert attempt.action["operation_ref"] == "o2"
 
@@ -651,10 +654,9 @@ def test_active_task_uses_current_canonical_binding_without_route():
             },
             previous={
                 "attempt_ref": attempt.attempt_id,
-                "outcome": "success",
-                "task_result": "completed",
-                "visible_result": "菜单已打开。",
-                "corrected_target": "",
+                "element_actions": [{"element_ref": "el2", "action": "click", "completed": True}],
+                "region_actions": [], "function_info": [], "region_effects": [],
+                "parameter_info": {"status": "none", "summary": "无参数"},
                 "reason": "前后图确认当前本地菜单按钮已执行。",
             },
         ),

@@ -315,7 +315,7 @@ def build_user_prompt(context: Dict[str, Any], *, correction: str = "") -> str:
         payload["上轮格式或合同错误"] = correction
     return (
         "图片顺序已在输入中说明。请依据最新截图和以下框架记录继续当前探索。\n"
-        + json.dumps(payload, ensure_ascii=False, indent=2)
+        + json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     )
 
 

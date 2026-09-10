@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-10：主Agent的已知页面图只展开相关State详情，其余保留全局紧凑索引；连接保留实际Region路线证据与有限邻居。完整账本和路由计算不变，当前控件/pending证据不裁剪，动态JSON去掉缩进。同一VLC请求离线字符数减少67.2%，尚未验证实机行为或token降幅，详见agent_context。
+
 2026-09-10：主回复新增可选region_refinement分区修正提议。已确认位置且无pending时，可把旧粗区块的具体控件摘成共享子Region；既有Region/Operation角色按需审核，原子更新工作图，保留原始动作/局部结果及预算。普通轮不新增调用，不设独立工具服务。保存VLC案例两来源各8个菜单控件修正通过，尚未实机连续验收；详见[分区修正](modules/explore_kernel/region_refinement.md)。
 
 2026-09-10：普通共享CanonicalOperation只保留一个探索Task，各State仍保留独立控件绑定和实际结果；身份合并及resume收敛旧重复Task并保存引用映射。Region召回用多个控件名称补足描述文字变化，但仍需原视觉审核。离线真实账本91→80开放任务，187次实际动作字段不变；实跑短批20HTTP/6GUI，菜单身份复用有正例，旧粗区块/顶部栏的自动重分配及整体提速仍未完成。详见operation_tasks、region_identity和本月记录。

@@ -30,9 +30,14 @@ data/
 - 所有一次性产物统一进入 `artifacts/`，该目录除 `artifacts/README.md` 外不进 git。
 - 运行图与截图进入 `artifacts/runs/`；日志进入 `artifacts/logs/`；诊断 HTML/JSON/PNG
   进入 `artifacts/diagnostics/`；压缩包进入 `artifacts/archives/`；短期测试与基线进入
-  `artifacts/scratch/`。不要再在仓库根目录创建 `result_*`、`logs_*` 或 `_scratch/`。
+  `artifacts/tmp_tests/<唯一任务或运行名>/`，脚本、pytest临时目录和输出放在同一处；
+  `artifacts/scratch/`只保留历史材料。不要再在仓库根目录创建临时测试目录、
+  `result_*`、`logs_*` 或 `_scratch/`。
 - `data/`、`collections/`、`research/`、`issues/` 是持久数据或证据，不按临时文件清理。
 - 正式工具进 `tools/`，离线测试进 `tests/`。
+- 过时的设计与实施方案统一归档到`design/archive/<主题或日期>/`；当前合同仍在
+  `design/CURRENT_FRAMEWORK.md`和`design/modules/`，变更历史仍在`design/changelog/`。
+- 真实遍历的请求、回复、截图和checkpoint不是临时测试；保留对应运行目录与证据引用。
 
 ## 3. 容器开关纪律 (防孤儿)
 

@@ -36,6 +36,8 @@ OmniParser/
 
 # ── 调试 / 探针 / 临时脚本 ──────────────────────────────────
 _*.py
+!gui_rewalk/src/core/explore/__init__.py
+!tests/__init__.py
 !gui_rewalk/src/core/visual_traversal/__init__.py
 !gui_rewalk/src/core/visual_traversal/grounding/__init__.py
 !gui_rewalk/src/core/visual_traversal/grounding/region/__init__.py
@@ -122,6 +124,9 @@ _*.js
 !/design/modules/**
 !/design/changelog/
 !/design/changelog/**
+!/design/archive/
+!/design/archive/**
+!/design/SERVER_HANDOFF.md
 
 # Local operational notes are evidence/logs, not framework source.
 /ops/*_log.md

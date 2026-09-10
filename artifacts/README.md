@@ -1,15 +1,18 @@
 # Runtime artifacts
 
 This directory is the single boundary for generated runtime material. Source
-code, maintained tests, canonical datasets, credentials, and research evidence
-do not belong here.
+code, maintained tests, canonical datasets, and credentials do not belong here.
+Raw traversal evidence may live with its run here; it is not disposable merely
+because it is under `artifacts/`.
 
 - `runs/`: visual traversal runs. New runs default to `artifacts/runs/<date>/<app>`.
 - `logs/`: runtime logs and monitor output.
 - `diagnostics/`: generated screenshots, HTML dumps, JSON reports, and similar
   inspection output.
 - `archives/`: runtime or deployment archives retained without unpacking.
-- `scratch/`: disposable probes and test temporary files.
+- `tmp_tests/<unique-task-or-run>/`: disposable test scripts, probes, temporary
+  fixtures, and outputs. Point pytest `--basetemp` inside the unique run folder.
+- `scratch/`: historical scratch material; new temporary tests use `tmp_tests/`.
 
 Pre-existing root outputs were moved without rewriting their contents to the
 matching `*/legacy/<original-basename>` directory. Historical commands and

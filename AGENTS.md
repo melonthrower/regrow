@@ -133,9 +133,32 @@ state at handoff.
 
 ## Remote evidence transfer safety
 
+For the prepared personal-server workspace or an SSH/Handoff continuation, read
+`design/SERVER_HANDOFF.md` for the environment, current stopped runs, and evidence
+boundaries before resuming GUI work.
+
 Never recursively download an entire remote run root with `scp -r`. Remote
 `repo/` directories may contain `OSWorld` symbolic links, and recursive SCP
 dereferences those links. Use `ops/pull_remote_run_evidence.ps1`, which transfers
 only `results/` and root-level run logs/status files, refuses symbolic links and
 oversized evidence, and never downloads `repo/`, `OSWorld/`, or deployment
 archives.
+
+## Test files and historical designs
+
+- Maintained automated tests belong in `tests/`.
+- Put disposable test scripts, saved-frame probes, pytest temporary directories,
+  and their outputs together in `artifacts/tmp_tests/<unique-task-or-run>/`.
+  Set pytest `--basetemp` inside that run directory; parallel runs must use
+  different directories. Do not create test directories at the repository root.
+- Store superseded design documents and implementation plans in
+  `design/archive/<topic-or-date>/`. Its contents are historical context, not
+  current instructions. Keep current contracts in `design/CURRENT_FRAMEWORK.md`
+  and `design/modules/`; monthly change logs remain in `design/changelog/`.
+- Real traversal requests, replies, screenshots, checkpoints, and collected
+  trajectories are research evidence, not disposable test output. Keep each run
+  together under the runtime/data boundary; do not delete it merely because it
+  is old or contains duplicate screenshots.
+- Before cleanup, verify ownership, references, resolved paths, and that the
+  producing process has stopped. Delete only confirmed disposable material;
+  never follow dependency links such as `OSWorld` or a shared `artifacts` link.

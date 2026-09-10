@@ -2,6 +2,19 @@
 
 当前目标：先完成GUI功能遍历、Region/控件/操作共享和结果核对，再做指令生成与轨迹采集。不要用预算结束、目录数量或局部图声称全应用完成。Terra仅作开发旁路监督，正式框架仍用Luna。
 
+## 最新停止点：2026-09-10 Astra batch14
+
+下文batch12/a193为旧基线，不再作为启动来源。最新副本为`artifacts/luna_vlc_server_resume_20260910_batch14`，源为batch13；运行代码HEAD为`e0f919121bf237778bf52ccedfc0d4526bc11ec3`。开发主模型由Sol切为Astra，Terra仍只作旁路监督，正式模型保持`gpt-5.6-luna`；不同覆盖批次不能当性能对照。
+
+- batch13的a200已有真实click及after，原成功候选因`r106 updated`与前后前景集合不符而未提交。batch14第1次回复去掉该错误变化后按既有pending机制结算a200→s80，没有重放点击；a201关闭Help→s57，a202打开View→s79均已结算。源batch13五份关键文件SHA256核对不变。
+- 用户质疑旧任务12次失败时根任务写STOP。最终`supervised_stop / supervisor STOP before dispatch`，7次实际HTTP（6主Agent、1Element身份审核）、2次新GUI，累计202动作、pending为空。第7次回复拟hover Add Interface，但未投递，不能算新动作或覆盖。当前画面为Playlist上的View菜单。证据在该批`supervisor/final_audit.json`。
+- t86/o238/co237目标是旧主播放器Tools，实际Operation尝试数为0；Task名下12次为9次route/恢复和3次其他已绑定动作（View→Playlist、Video Effects页签、Close）。账本结果11 success、1 no_effect，且a185的success标签与其可见结果文本仍矛盾。导航计入Task预算是现有防循环合同，不是12次Tools点击失败；框架“当前操作已执行12次”的提示不准确。旧记录保留，不清零预算或改成成功。
+- 直接阻塞：Tools分别归r53/co237、r86/co421、r106/co548；Playlist的o551已经在a119/a168两次成功打开Tools，但没有与旧任务共享身份。主任务要求返回旧来源，期间交替探索/重访其他菜单并把返回计入旧焦点，形成不必要绕行。这不是工具菜单有12次功能失败，也不能以这段动作数量称有效新增覆盖。下一步先修正当前控件归属/身份复用链，不继续无纠正的付费绕行、不按名称整体合并不同主体Region。
+- 本批另有清单错误：call0005在r105引用属于r54的co240等旧操作，清单被拒，a202独立结算保留；仍有inventory gap，不能称已知页复用全部通过。
+- 投屏服务器8109页面HTTP 200、WebSocket 101及RFB握手均通过；App远程任务应打开`http://127.0.0.1:8109/vnc.html?autoconnect=1&resize=scale&view_only=1`，App会映射本地端口。用户已确认显示VLC。Windows手动SSH转发端口不能当远程任务浏览器的服务器目标；未重启VM、未改安全设置。
+
+本次未改框架代码。8条既有用户内容修改/删除及未跟踪OSWorld依赖链接保留。恢复时使用最新副本和新截图，不能运行只接受a200的batch14专用启动断言。
+
 2026-09-10续接决定：官方Handoff返回`handoff_failed`，明确提示“分页聊天目前还不能在另一台主机上继续”；准备阶段失败，没有切换原任务。用户决定停止尝试迁移旧聊天，在服务器已保存项目中新开任务，以本文接续实验。不是Git条件问题：两端仓库根、origin、分支及bddfa39d提交已经核对一致。
 
 ## 实验目标与约定

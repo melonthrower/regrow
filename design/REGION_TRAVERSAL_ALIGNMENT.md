@@ -48,6 +48,8 @@ Gmail 场景是简化示例，不假定产品固定布局，也不是应用专�
 
 ### 2026-09-09 用户明确的层级探索目标（尚未完整实现）
 
+详细例证及用户七步原话见[VLC探索组织例子](VLC_EXPLORATION_EXAMPLE.md)。新对话先用该例子核对“分区/控件与功能/必要探索/关系/共享/实机采集”的理解；不要把例子当成VLC特例规则或已完成验收。
+
 - 先识别当前可交互前景。以VLC为例，Simple Preferences是前景容器，可组织为分类导航、设置内容及底部设置/提交区；
   Interface Settings下再组织Look and feel、Playlist and Instances、Privacy / Network Interaction等功能子区。
   这些是用户给出的界面解释目标，实际归属和边界要用当前截图、滚动及切换结果验证，不编码应用名或标题规则。

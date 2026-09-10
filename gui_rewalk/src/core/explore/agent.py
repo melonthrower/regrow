@@ -314,6 +314,17 @@ class QwenExplorerAgent:
             return dict(properties)
         return result
 
+    def review_region_refinement(
+        self, *, payload: Dict[str, Any], screenshots: Sequence[bytes],
+    ) -> Dict[str, Any]:
+        from .region_refinement import REVIEW_PROMPT, REVIEW_SCHEMA
+        return self._call(
+            role="modular_region_identity",
+            system_prompt=REVIEW_PROMPT + schema_instruction(REVIEW_SCHEMA),
+            user_prompt="输入：\n" + json.dumps(payload, ensure_ascii=False, indent=2),
+            screenshots=screenshots, response_schema=REVIEW_SCHEMA,
+        )
+
     def review_operation_identities(
         self,
         *,

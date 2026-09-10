@@ -6,6 +6,21 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 
+REFINEMENT_SCHEMA = {
+    'description': '可选的观察工具，普通轮null。新证据证明旧区块过粗时，从分区修正候选卡引用occurrence_ref及完整具体element_refs，提取同一独立功能组件；必须含当前State，首项为跨State身份基准。原区块保留为父容器，其余内容不动，历史证据不改。仅已确认当前位置且无pending可用，screen可为null沿用位置，若填写必须known且与当前位置一致；同轮action/page_report/previous_action=null，next_operation_ref为空。不能因名称相似强拆或借修正重置预算。历史目录不证明当前可交互。',
+    'type': ['object', 'null'],
+    'properties': {
+        'name': {'type': 'string'}, 'summary': {'type': 'string'},
+        'reason': {'type': 'string'},
+        'sources': {'type': 'array', 'items': {
+            'type': 'object', 'properties': {
+                'occurrence_ref': {'type': 'string'},
+                'element_refs': {'type': 'array', 'items': {'type': 'string'}},
+            }, 'required': ['occurrence_ref', 'element_refs'], 'additionalProperties': False,
+        }},
+    }, 'required': ['name', 'summary', 'reason', 'sources'], 'additionalProperties': False,
+}
+
 APP_SCOPES = frozenset({"target_app", "external_app", "uncertain"})
 SCREEN_IDENTITIES = frozenset({
     "new_page", "new_state", "known", "uncertain",
@@ -185,6 +200,7 @@ class AgentTurn:
     reason: str
     representative_probe: Optional[RepresentativeProbe] = None
     next_operation_ref: str = ""
+    region_refinement: Optional[Dict[str, Any]] = None
 
 
 def _parse_screen(raw: Any) -> Optional[ScreenReport]:
@@ -605,6 +621,7 @@ def parse_turn(
         next_operation_ref=_text(raw.get("next_operation_ref"), limit=40),
         representative_probe=_parse_representative_probe(
             raw.get("representative_probe")),
+        region_refinement=raw.get("region_refinement"),
     )
     if has_pending_action != (turn.previous_action is not None):
         expected = "an object" if has_pending_action else "null"
@@ -623,10 +640,18 @@ def parse_turn(
         )
     if turn.current_task_result and turn.action is not None:
         raise ValueError("current_task_result requires action=null")
-    if turn.app_scope == "target_app" and turn.screen is None:
+    if turn.app_scope == "target_app" and turn.screen is None and turn.region_refinement is None:
         raise ValueError("target_app requires a screen report")
     if turn.app_scope != "target_app" and turn.page_report is not None:
         raise ValueError("non-target screen cannot submit page_report")
+    if turn.region_refinement is not None:
+        if (not isinstance(turn.region_refinement, dict)
+                or turn.app_scope != "target_app"
+                or (turn.screen is not None and turn.screen.identity != "known")
+                or has_pending_action or turn.action is not None
+                or turn.page_report is not None or turn.next_operation_ref
+                or turn.representative_probe is not None or turn.current_task_result):
+            raise ValueError("region_refinement is an observation-only tool: known target screen, no pending/action/page_report/task switch")
     return turn
 
 

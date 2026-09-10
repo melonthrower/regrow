@@ -1100,7 +1100,7 @@ class ExplorationRuntime:
         if task.kind == "explore_operation":
             limit = MAX_OPERATION_ATTEMPTS
             event_kind = "operation_attempt_budget_exhausted"
-            subject = "当前操作"
+            subject = "当前操作探索任务（包含导航和其他准备动作）"
         elif task.kind == "survey_page":
             limit = MAX_SURVEY_ATTEMPTS
             event_kind = "survey_attempt_budget_exhausted"
@@ -1124,6 +1124,32 @@ class ExplorationRuntime:
                if task.operation_id else {}),
         )
         return True
+
+    def _apply_region_refinement(self, turn: AgentTurn, *, screenshot: bytes, frame_ref: str) -> None:
+        from .region_refinement import refine_regions
+        if (self.pending_attempt_id or turn.previous_action is not None
+                or turn.action is not None or turn.page_report is not None
+                or turn.next_operation_ref or turn.current_task_result
+                or turn.representative_probe is not None
+                or not self.ledger.current_state_id
+                or (turn.screen is None and self.confirmed_state_id != self.ledger.current_state_id)
+                or (turn.screen is not None and (
+                    turn.screen.identity != "known"
+                    or turn.screen.state_ref != self.ledger.current_state_id
+                    or turn.screen.page_ref != self.ledger.current_page_id))
+                or self.resume_region_rediscovery_required):
+            raise ValueError("region_refinement requires settled, confirmed current location and no other action/report")
+        self.ledger = refine_regions(
+            self.ledger, turn.region_refinement, agent=self.agent,
+            current_state_id=self.ledger.current_state_id,
+            screenshot=screenshot, screenshot_ref=frame_ref,
+            read_screenshot=lambda ref: (self.artifacts.root / ref).read_bytes(),
+            corrections=self._report_budget(),
+        )
+        self._flush_report_corrections()
+        self._report_budget().reset()
+        self.correction = "分区修正已提交，控件归属与已确认共享身份已更新；未执行GUI，使用当前绑定继续。"
+        self.last_context_task_id = None
 
     def _clear_action_rejections(self) -> None:
         self.rejection_task_id = ""
@@ -1666,7 +1692,8 @@ class ExplorationRuntime:
                             "恢复动作，或继续目标 Operation。"
                         )
                 return ""
-            operation = self.ledger.operations.get(task.operation_id)
+            operation = (current_operation_binding(self.ledger, task.operation_id)
+                         or self.ledger.operations.get(task.operation_id))
             source_states = {
                 self.ledger.occurrences[oid].state_id
                 for oid in (operation.source_occurrence_ids if operation else [])
@@ -1963,7 +1990,8 @@ class ExplorationRuntime:
                 )
                 self.artifacts.checkpoint(self.ledger)
                 continue
-            if turn.app_scope != "target_app" or turn.screen is None:
+            if (turn.app_scope != "target_app"
+                    or (turn.screen is None and turn.region_refinement is None)):
                 self.correction = (
                     "当前系统归属不能直接证明目标应用；请根据截图明确 target_app 或 "
                     "external_app。uncertain 不能登记页面或执行动作。"
@@ -2001,6 +2029,18 @@ class ExplorationRuntime:
                     "恢复到来源状态；输入动作只有在目标字段获得真实编辑焦点"
                     "后才能重试。"
                 )
+                self.artifacts.checkpoint(self.ledger)
+                observation = self.env._get_obs() or observation
+                continue
+
+            if turn.region_refinement is not None:
+                try:
+                    self._apply_region_refinement(turn, screenshot=screenshot, frame_ref=frame_ref)
+                except (OSError, TypeError, ValueError) as exc:
+                    self.ledger.event("region_refinement_rejected", proposal=turn.region_refinement,
+                                      reason=str(exc), screenshot_ref=frame_ref)
+                    self._reject_observation_report(self.ledger, turn, task, exc,
+                                                    screenshot=screenshot, frame_ref=frame_ref)
                 self.artifacts.checkpoint(self.ledger)
                 observation = self.env._get_obs() or observation
                 continue

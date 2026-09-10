@@ -861,6 +861,9 @@ def build_agent_context(
         attempt = ledger.attempts.get(pending_attempt_id)
         if attempt is not None and attempt.agent_reason:
             context["动作前说明（含预测，不是已验证事实）"] = attempt.agent_reason
+    if not pending_attempt_id and not rediscovering:
+        from .region_refinement import refinement_context
+        context["分区修正候选"] = refinement_context(ledger, task)
     return context
 
 

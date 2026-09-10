@@ -1,5 +1,7 @@
 # 运行与产物
 
+2026-09-10：可选region_refinement在已确认位置、无pending的观察轮处理；screen可省略沿用confirmed位置，若提供须与当前已知Page/State一致。不与普通清单、GUI动作或任务切换混用。原子修正通过后checkpoint并刷新上下文；拒绝沿共享报告纠正预算，原图不部分修改。新增region_refinement_applied/rejected事件记录候选、映射、证据及失败；无新GUI覆盖。详见[分区修正](region_refinement.md)。
+
 2026-09-09：显式exploration_goal下不再自动派发旧Operation待办或替换焦点；保留已选活动任务和必要survey，其余由主Agent按范围用next_operation_ref或实际owner动作选择。无Task时可用当前唯一recorded/verified绑定恢复，仍保留绑定与近重复检查。无动作、无新事实的范围决策以scope_idle/partial结束，不冒充全应用完成。无exploration_goal时沿用原自动调度。
 
 2026-09-09：删除survey必须完成后才能调查已登记控件的旧门禁。清单首次取得ref后，可用当前合法owner继续点击等调查；动作仍逐次结算，不提前完成survey。同轮清单的候选点击仍留到下一轮。有限参数列表继续观察未见选项，同质数据可以按功能结构收束。

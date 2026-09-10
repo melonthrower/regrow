@@ -46,6 +46,7 @@ GUI action 生成/投递之前，不会重复已执行动作，也不扩展为�
 | 当前是否仍在目标应用、属于哪个页面状态 | `scope.py`、`location.py` | [位置与页面状态](explore_kernel/location.md) |
 | 当前页面是否完整登记了区块和操作 | `inventory.py` | [页面清点](explore_kernel/page_inventory.md) |
 | 不同页面中的区块是否为同一稳定组件 | `region_review.py` 组织审核、`agent.py` 调用模型、`regions.py` 合并身份 | [区块身份](explore_kernel/region_identity.md) |
+| 新证据表明旧区块过粗，如何摘出已有控件并保留任务/证据 | `region_refinement.py`、`runtime.py` | [显式分区修正](explore_kernel/region_refinement.md) |
 | 代表项如何登记、下一项做什么、延期和完成如何保存 | `tasks.py` | [操作任务](explore_kernel/operation_tasks.md) |
 | 一个动作是否执行、产生什么真实连接 | `actions.py`、`runtime.py` | [动作与连接](explore_kernel/action_transition.md) |
 | pending报告不合法时如何精确纠正且避免模型死锁 | `settlement.py`、`runtime.py` | [Pending报告纠正](explore_kernel/pending_report_correction_design.md) |

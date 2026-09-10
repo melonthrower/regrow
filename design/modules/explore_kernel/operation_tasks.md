@@ -1,5 +1,7 @@
 # 内部 Operation Task 与探索焦点
 
+2026-09-10：显式分区修正通过后，选中控件/local Operation保持ID，已审核配对沿用CanonicalOperation及Task收敛；不清零尝试或伪造本地成功。任务预算包括导航及其他准备动作，耗尽提示明确指“操作探索任务”，不是目标控件执行次数。当前共享绑定存在时，缺owner校验使用它的来源及控件引用，不再只看Task最初来源。
+
 2026-09-10：普通CanonicalOperation现在共用一个探索Task。operation_task优先解析本地记录，再查询同一稳定身份的任务；新State只增加本地绑定，record观察不会关闭另一来源的未完成目标，新的可用绑定可继续原deferred任务。显式代表试验保留各成员的独立试验任务。
 
 身份合并、调度和resume会收敛旧重复Task：保留当前active目标优先，合计尝试计数，改写工作账本中Attempt/History的Task引用并记录operation_tasks_coalesced映射；实际owner、操作、坐标、来源/结果State、前后图及结果不改。原始日志及源checkpoint不改。task_source_states取同一稳定操作的合法来源集合，当前执行仍用当前Variant的真实owner；已验证兄弟的其他本地绑定只记recorded，不伪造verified结果。

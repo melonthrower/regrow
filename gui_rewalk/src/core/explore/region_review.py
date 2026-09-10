@@ -560,8 +560,8 @@ def _review_operation_identity_candidates(
                     decision.get("current_region_ref") or ""),
                 "known_region_ref": str(
                     decision.get("known_region_ref") or ""),
-                "current_page": page.name if page is not None else "",
-                "current_state": state.name if state is not None else "",
+                "current_page": current_operation.get("source_page", page.name if page is not None else ""),
+                "current_state": current_operation.get("source_state", state.name if state is not None else ""),
                 "known_page": str(known_region.get("page") or ""),
                 "known_state": str(known_region.get("state") or ""),
                 "known_image": str(known_region.get("image") or ""),

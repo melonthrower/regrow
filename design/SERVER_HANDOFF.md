@@ -2,6 +2,10 @@
 
 当前目标：先完成GUI功能遍历、Region/控件/操作共享和结果核对，再做指令生成与轨迹采集。不要用预算结束、目录数量或局部图声称全应用完成。Terra仅作开发旁路监督，正式框架仍用Luna。
 
+## 分区修正实现与最新实机停止点
+
+2026-09-10已新增region_refinement可选提议，当前分区可根据明确控件/来源证据修正，详见modules/explore_kernel/region_refinement.md。保存帧验证v5已通过，源batch14未改：s57/r106和s24/r53各8个菜单入口提取共享，Task325→317，202次原动作除Task别名映射外不变。合计6HTTP/0GUI（含接口失败/纠正试验），并非新实机覆盖；r86尚未细化。修正输出在artifacts/traversal_goal_20260909/region_refinement_saved_frame_20260910_v5/after.json，仅为保存帧诊断副本，不能把其中选定的s57当作当前实机位置。实机仍停在以下batch14的View菜单。
+
 ## 最新停止点：2026-09-10 Astra batch14
 
 下文batch12/a193为旧基线，不再作为启动来源。最新副本为`artifacts/luna_vlc_server_resume_20260910_batch14`，源为batch13；运行代码HEAD为`e0f919121bf237778bf52ccedfc0d4526bc11ec3`。开发主模型由Sol切为Astra，Terra仍只作旁路监督，正式模型保持`gpt-5.6-luna`；不同覆盖批次不能当性能对照。

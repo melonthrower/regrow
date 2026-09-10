@@ -2,13 +2,27 @@
 
 当前目标：先完成GUI功能遍历、Region/控件/操作共享和结果核对，再做指令生成与轨迹采集。不要用预算结束、目录数量或局部图声称全应用完成。Terra仅作开发旁路监督，正式框架仍用Luna。
 
+2026-09-10续接决定：官方Handoff返回`handoff_failed`，明确提示“分页聊天目前还不能在另一台主机上继续”；准备阶段失败，没有切换原任务。用户决定停止尝试迁移旧聊天，在服务器已保存项目中新开任务，以本文接续实验。不是Git条件问题：两端仓库根、origin、分支及bddfa39d提交已经核对一致。
+
+## 实验目标与约定
+
+方法链是：实机探索不同功能页面/交互表面 → 按Region组织控件、功能、参数及真实跳转 → 保存并核对功能图 → 围绕共同用户目标重组复杂指令 → Agent按图到达Region、根据实时界面执行并采集轨迹。
+
+- 先判断可交互前景，再登记容器、Region/子Region、具体控件与功能。独立开关可各自表达一个功能；互斥模式可表达一个功能的不同参数，并记录各模式的条件子功能。
+- 有限下拉列表需确认必要值域，滚动补齐尚不可见内容；总控或模式可能改变子功能可用性时，做必要且可恢复的对照。语义明确的普通控件可只登记，不逐项点击，也不穷举文件/媒体实例或参数组合。
+- 顶部导航、底栏等在内容切换时仍出现的区块应复用身份。当前可见的目标Region可以直接使用，不为两个同屏区块虚构因果边，也不因没有边强制绕路。
+- 功能、参数和条件含义允许用简洁自然语言；ID、层级、当前执行绑定和证据来源须明确。历史观察不是当前值，互斥/条件的文字记录不等于已实现完整程序约束。
+- 不按VLC/Writer应用名、按钮文字或坐标给正式框架加特例。普通实现错误直接最小修复；新增原则或合同先给截图/事件证据及最小建议。跨应用截图对照用于检查泛化，不向模型注入标准答案。
+- Terra是开发监督者，旁路查看真实输入/回复和动作前后图；正式框架只用Luna及其既有审核角色。正常调用不等逐次批准，问题沿既有STOP/retry机制暂停，没有有效纠正不原样重复付费请求。
+
 ## 工作副本与环境
 
-- 已还原主工作副本：`/data/shenghonghui/projects/GUI-ReWalk`；原服务器`GUI-ReWalk-mobile`和Windows副本保留。项目文件已迁移不代表当前Codex对话已Handoff。
+- 已还原主工作副本：`/data/shenghonghui/projects/GUI-ReWalk`；在App远程项目`GUI-ReWalk`中直接使用该目录继续。原服务器`GUI-ReWalk-mobile`和Windows副本保留。不要把新任务当作原对话完整迁移。
 - 分支：`codex/modular-explore-kernel-v2`。迁移清单记录准确HEAD、原有未提交修改和文件摘要；不要把迁移当成干净工作树。
 - Python：`/data/shenghonghui/miniconda3/envs/guiwalk/bin/python`。OSWorld依赖及原种子盘已在服务器，不复制Windows环境。
 - 离线测试Python：`/data/shenghonghui/.local/share/gui-rewalk-test-env/bin/python`，独立venv复用guiwalk已有依赖，安装pytest 8.4.2。四组共享任务/Region/路由/状态测试75通过；有原环境requests依赖版本警告，未做无关升级。
 - 当前VLC独立VM控制端口5006、查看器8109；Writer控制5007、查看器8111。Windows的15006/18006、15007/18007是SSH转发端口，服务器上直接用前述原生端口。
+- VLC容器`cc30740b4f62ca14dc91ac9393d8217d8ebd7ae314504f8b159d009919f4c73f`；Writer容器`2bbb5efba7c356532d30c0d038f128eeb271213d47098b504b687f86df50eb31`。这是最近核验身份，续跑前仍核对实际状态和新鲜截图。
 - 两台VM均从只读`System_seeded_v2.qcow2`启动，写层独立。VLC有额外生成的多轨媒体；Writer已打开种子项目文档的测试副本。不要重启、清空或互相抢占它们。
 - 不运行`ops/run_desktop_queue_traverse.sh`的旧共享种子盘清理逻辑；其退出清理可能误伤并行容器。只按已确认的专属容器ID管理。
 
@@ -16,10 +30,24 @@
 
 最近提交`db8beaec`：普通CanonicalOperation共用一个Task，保留当前State本地绑定；身份合并和resume收敛旧重复Task，留Task引用映射，实际动作字段不改。多个控件名称相似可召回描述不同的Region候选，最终仍由视觉审核决定。主Prompt强调持久导航/工具栏独立共享，没有应用特例。
 
+这次不是只改Prompt：`ledger.py::operation_task/coalesce_operation_tasks`负责共享与旧Task收敛；`tasks.py::task_source_states`使用同一共享操作的有效本地来源；`inventory.py`复用任务而不把record别名虚报为目标完成；`regions.py`补候选召回并在身份确认后收敛；`runtime.py`处理resume和切换绑定后的即时纠正上下文。显式代表实验成员仍保留各自Task，未执行别名不能写成已执行成功。
+
+前序已接线的记录能力包括RegionOccurrence父子归属、带State/截图来源的Element观察、功能目录与层级导出、返回已知页的复用，以及部分清点报告合并Back。这些局部能力不等于任意旧粗区块已经能自动重新分区或完整迁移控件归属。
+
 - 聚焦两组检查分别161和165通过，存在重叠；没有运行全框架门禁。
 - 零模型/GUI回放：源full11开放Task91→80，总Task336→298，187次动作除Task引用外字段不变；旧Tools菜单候选从空变为r64。
 - 修复后实跑`artifacts/luna_vlc_shared_fix_20260910_batch12`：20HTTP/6GUI、pending空、partial。Video菜单有共享成功正例，但旧粗区块/顶部栏没有完整自动重归属，仍发生菜单重访；没有证据宣称总体提速。
 - 当前其他停止点：VLC full11为20HTTP/7GUI；Writer parallel batch3为17HTTP/5GUI，前两批2+1HTTP，总20HTTP；Writer停在Properties。所有新批都已停止，不应把容器仍存活当作模型仍在运行。
+
+调用拆分：full11为16主探索、3区块身份、1操作身份调用；batch12为14主探索、3区块身份、3操作身份调用。HTTP请求耗时相加分别319.4秒和354.5秒，不含所有GUI/调度间隔，也不是公平的同覆盖对照。Writer batch3有18条调用包装记录但只有17个实际HTTP，最后一次在发出前被预算拦截，不能计费调用算18。
+
+batch12原status中的HEAD仍为提交前的8816e188，实际运行含当时工作区补丁，后来保存为db8beaec；核对`source_manifest.json`与`source_patch.diff`，不能只凭status HEAD判断跑的是旧代码。bddfa39d是后续目录清理、打包补漏和交接说明提交，不是新一轮遍历算法。
+
+最近环境修复也有边界：`ops/fix_osworld_x11_connections.py`修正OSWorld尺寸/截图路径的X11连接释放，真实20次截图+20次尺寸请求socket保持7→7。VLC另有Qt混合渲染，当前仅实验取图包装对active client发Expose并等待0.5秒；通用环境默认没有改。历史s65/s67等混合画面及关联成功回执保留为不可信覆盖，不在旧raw上改成正确结果。
+
+已有采集试点：按GLOBAL_TODO与`artifacts/traversal_goal_20260909/sft_pilot_17/manifest.json`，桌面Clock/Android Clock及Android条件任务共4个episode、17条不同动作样本；这是开发接线，不是正式benchmark成绩。当前暂停新增采集。Qwen3-VL训练、checkpoint重载与AndroidWorld/OSWorld正式评测均未完成。
+
+论文待办仍以GLOBAL_TODO为准：E1为Base/−Region/Full的数据与训练评测；E2为同覆盖下的表示、探索效率及身份错误对照；E3为共同目标、参数/前置与分支的指令生成对照；E4为无图/State图/Region图的实时采集对照。不要在恢复遍历前重新设计实验矩阵。
 
 ## 继续修复的顺序
 
@@ -32,13 +60,34 @@
 
 截图解释在`artifacts/traversal_goal_20260909/VLC_PENDING_WITH_SCREENSHOTS.md`，完整原始请求、回复与动作图在对应批次目录。旧文档中的Windows绝对路径是原出处；服务器以同名相对路径取文件。原始图片和模型记录不改写。
 
+## 下一批需要验证什么
+
+| 检查 | 真实例子与通过证据 | 当前边界 |
+| --- | --- | --- |
+| 共享任务确实复用 | 不同State中进入同一已确认菜单/共享控件后，使用同CanonicalOperation及同Task；从当前owner执行，预算不重置，别名不虚报成功 | 6个新增离线用例已通过；batch12菜单身份有正例，长链路待验证 |
+| 共享区块归属正确 | 播放器主体与Playlist主体不同，但顶部菜单可独立共享；Effects各页共用的标签栏不复制同一控件任务 | 旧r53/r106等粗区块尚未完整自动重归属；不能整体误合并不同主体。若需要新增重分区机制，先给具体证据与最小建议 |
+| 已知返回不浪费调用 | 关闭菜单或回已知页后，在预期画面与当前绑定一致时复用目录，只有新内容/异常落点才补观察 | 已有局部返回正例，完整续跑仍有返航/菜单重访；按每个HTTP角色和实际动作核对 |
+| 条件与值域有据可查 | Enable video关/开及恢复有a28/a29证据；不要重做已确认对照。Audio/均衡器同名Enable须各自核对，不套用Video结果 | 有文字/证据关系不等于所有条件已程序化验证；下拉完成以实际可见选项为据 |
+| 前景变化不被旧State否认 | Writer关首次使用横幅后应记录真实消失；不要求模型撤销正确disappeared来迎合旧State | 这是实际未解决图质量问题；首次仅清点Tip便complete也需保留失败，不能当完整遍历 |
+
+优先从VLC batch12恢复，Writer用于独立交叉验证，不让两个runner争用同一VM。新批先沿用不超过20次实际HTTP、8次GUI的已有短批上限；主探索与审核角色都计HTTP。记录新增独立功能、重复访问/纠正、耗时和tokens，缺usage不填零。短批结束不是全图完成，尚无可靠“剩余几小时”的估计。
+
+先做最小必要验证，不机械重跑已有161/165/75项通过的检查；只有变更影响的合同需要再测。先在源账本副本验证Task/引用不破坏，再做原生Luna实跑；不把离线回放或人工点过的动作记为Luna自主覆盖。
+
+## 新服务器任务的第一轮
+
+1. 读本文，再按`CURRENT_FRAMEWORK.md`定位共享任务/身份模块；实验阶段读`ICLR2027_EXPERIMENT_PLAN.md`与`GLOBAL_TODO.md`，不要重新全仓库审查。
+2. 确认cwd为保存的服务器项目；记录git status，保护8条实际内容修改/删除。旧Windows另有两个仅状态/EOL差异标记，不能一并当成本轮修改提交。
+3. 核对VLC/Writer容器与新鲜截图、源batch12的pending为空。原runner在`artifacts/traversal_goal_20260909/run_vlc_shared_fix_live_batch12.py`，仅在新实验脚本中改服务器端口5006、ROOT取当前工作区、SOURCE指batch12、OUT用唯一目录；不要覆盖源批次。新服务器项目目前只验过离线测试和截图端点，尚未在此工作副本直接启动Luna循环。
+4. 用户已授权Terra旁路监督Luna输入/输出和GUI证据；按现有STOP/retry协议接上后，优先验证上表最前面的当前阻塞。不要把恢复全部历史坏图、穷举参数或做采集当成续跑前置条件。
+
 ## 跨设备续接
 
-Windows和Mac都通过App的SSH连接同一个服务器账号，并保存本Git仓库为远程Project；对当前对话做一次官方Handoff，之后直接打开服务器上的同一对话继续。Handoff会使用工作树，最终cwd以App显示为准；忽略的实验数据需要独立同步/连接，不能假定Git会携带。
+Windows和Mac都通过App的SSH连接同一个服务器账号、同一Codex数据目录，并保存本Git仓库为远程Project。以后打开同一个服务器任务续聊即可，不需要在Windows和Mac之间反复Handoff。仅保存相同项目不会把各自新建的聊天合并；本地旧聊天也不会自动出现为新远程聊天的历史。Mac端仍需实际验证。
 
-不要复制Codex SQLite/session数据库伪造同步，也不要把个人认证文件提交到Git。当前对话不能在运行中自行迁移；项目准备后由用户在对话底部选择目标主机执行Hand off。
+本次官方Handoff因分页聊天不支持而停止，后续用新任务加本文续接，不再排查底部按钮。旧对话原始文件仍在Windows；可读文字导出在本地`artifacts/tmp_tests/codex_history_audit_20260910/dialogue.md`，未当作Codex历史导入服务器。不要复制SQLite/session数据库伪造同步，也不要把个人认证文件提交到Git。
 
-Handoff后的工作树如果缺少忽略的依赖或实验证据，在该工作树内运行：
+优先直接使用已准备好的项目。若以后另建工作树，缺少忽略的依赖或实验证据，在该工作树内运行：
 
 ```sh
 python3 /data/shenghonghui/codex_runs/workspace_migration_20260910/setup_worktree.py "$PWD"
@@ -46,7 +95,7 @@ python3 /data/shenghonghui/codex_runs/workspace_migration_20260910/setup_worktre
 
 该脚本只连接本账号现有的OSWorld、原始artifacts和服务器已有的私有配置；遇到已有不同目标的路径就停止，不覆盖。不要把共享artifacts当工作树缓存清空。
 
-服务器Codex CLI 0.153.4已在登录shell的PATH中，使用服务器已有登录。Windows/Mac仍需在App连接同一SSH主机并保存本仓库为远程Project；当前任务最终是否迁移以App显示的位置为准。
+服务器Codex CLI 0.153.4已在登录shell的PATH中，使用服务器已有登录。Windows/Mac都需在App连接同一SSH主机并保存本仓库为远程Project；新任务启动后，结合App运行位置与实际cwd确认是在服务器执行。
 
 ## 目录和清理
 
@@ -56,3 +105,4 @@ python3 /data/shenghonghui/codex_runs/workspace_migration_20260910/setup_worktre
 - Windows本轮清掉314个旧测试目录、57721文件，约88.6MiB；仅一个无权限的`.pytest_cache`保留。7份旧实施/启动材料归档；搬移时哈希不变，提交时仅把V3方案三处Markdown双空格换行改为反斜杠换行；真实VLC/Writer批次证据保留。
 - 现有实验runner中的15006/15007只适用于Windows转发；在服务器上继续时使用5006/5007，工作树根从当前cwd取得，不能从共享artifacts脚本的真实路径推导回主仓库。新运行用唯一输出目录并保留STOP/retry监督。
 - 本轮只进行了环境/离线测试和控制端截图读取，没有在迁移期间新增付费模型调用或GUI动作。测试通过不是VLC/Writer全图验收。
+- 新项目的OSWorld实际链接经旧仓库指向`/data/shenghonghui/gui-rewalk-deploy/OSWorld`，不能删除这条依赖链。旧`GUI-ReWalk-mobile`尚有47条dirty且有进程使用；`codex_runs`有32个批次，不能整体当垃圾清理。本次目录核查未删除服务器文件。

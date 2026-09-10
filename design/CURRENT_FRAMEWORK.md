@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-10：完整清点可同轮提出安全无owner/operation_ref的Back，模型适配器保留该动作；其余完整清单附带动作仍沿原过滤。清单先入账/审核，再执行并于下一帧验证返回，不把模型提议当实际投递。专用OSWorld服务的screen_size X11连接泄漏已用ops/fix_osworld_screen_size_display.py修复，应用窗口保留；新环境须独立应用/核验。
+
 2026-09-10：正常返回已知页面复用既有目录，待结算任务卡明确位置/绑定/路线来自动作前，最新图确认后使用已有目标来源引用；本轮缺引用可先结算，再读账本，不重报来取得编号。不再附加整页候选表。探查保留必要值域及模式/总控的可用性前置条件对照；详见agent_context与page_inventory。
 
 Subtitles实跑两次返回均不重报、不加身份审核；第二批20HTTP/6GUI后因参数类别被误登记为可点击owner而监督暂停。总控联动未验，不能称该页完整通过；现场已取消颜色弹窗且未保存。证据见artifacts/traversal_goal_20260909/subtitles_result_20260910/RESULT.md。
@@ -293,10 +295,10 @@ Codex CLI 结构化多模态调用器，可用 `--explore-model gpt-5.6-luna` �
 搜索、筛选、排序和视图切换按是否显露未知功能结构判断，不按控件类别一律跳过。
 该边界复用现有 `explore/record/defer`，不增加页面或任务类型；本轮 action=null 不代表后续无需探索。
 survey scroll 必须有最新截图中的截断、滚动条、连续内容延伸或部分相邻内容证据；完整静态视图直接完成首帧清点，不用动作试探未知隐藏交互。
-清点报告标记 `survey_complete=true` 时同轮 `action=null`；首份不完整清单可先 action=null 取得 ref，后续调查滚动必须绑定当前 Region owner，
+清点报告标记 `survey_complete=true` 且可安全关闭当前前景时，可同轮提出无owner/operation_ref的Back；首份不完整清单可先 action=null 取得 ref，后续调查滚动必须绑定当前 Region owner，
 非滚动恢复才使用空 owner。独立功能入口逐项登记，重复数据实例才选代表，参数选项只记录值域和代表值。
 同一 State 的 `survey_complete` 单调；完成后的增量报告即使误写 `false` 也只补事实，不会重新开启 survey 任务。
-主 Agent 若仍在完整清点报告上附带动作，适配器保留原始回复但在解析前确定性丢弃动作，不为这个互斥分支重调模型，也不执行猜测动作。
+主 Agent 在完整清点报告上附带动作时，适配器保留原始回复；无owner/operation_ref的Back进入正常执行验证，其他动作仍在解析前丢弃，不为该互斥分支重调模型。
 Region 的整体能力聚合两者，不复制子操作。Region 级 `CanonicalOperation` 是主 Agent唯一看到的稳定命令身份；每个 Variant 仍在框架内部保留自己的本地 Element、Operation、任务、状态和结果绑定。常规额外视觉角色只批量判断跨页区块
 身份，不审核或规划主 Agent；该角色的稳定判断原则位于自身系统提示，每轮用户消息只传截图和候选区块。
 动作落地后，查看最新完整截图的主 Agent 直接提交 Page/State 报告。runtime 只校验结构、已知引用和

@@ -1,5 +1,9 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+完整清点且可安全关闭前景时，主Prompt与survey卡允许同轮page_report和无owner的Back。QwenExplorerAgent.decide（API/Luna共用的适配层）不再清空这种Back；仍清空完整清单附带的click、wait、带owner或operation_ref等其他动作，原始raw回复不修改。Runtime按原路径先接受清单/审核，再执行Back、保存新Attempt并在下一帧结算。实际动作须能追溯至该清点主回复，且中间没有新主决策，才算合并生效；单看模型提出Back不算。
+
+动作审计的last_call可能是清点后的Region/Operation审核：需向前定位最近主调用，确认中间没有新主决策，再对照report+Back；不能要求last_call字面等于主回复ID。运行时提供共用ReportCorrections预算时，适配层原样抛出解析异常，保留PAGE_REPORT_INVALID及具体字段，不再包装成丢失字段信息的ValueError；独立调用的原两轮格式重答保持。
+
 待结算时，`status.build_agent_context`将普通任务卡的instruction替换为动作前后时序说明：卡中的位置、当前绑定与路线来自图1，不能覆盖图2的实际落点。主Agent以新图确认已清点State且无增量时用`page_report=null`，可复用卡中已存在的element_ref或对应State的known_source_bindings继续动作。本轮缺引用时先仅结算，下一轮通过current_page_record读取已知目录，不为取编号重新登记。新结构、遗漏、变化和未完成survey仍补清单；重启rediscovering阶段的定位合同保留。不新增整页候选表或模型角色，不把历史路线当实际到达，也不放宽source Variant绑定检查。
 
 参数调查按未知功能、条件和指令所需值域选择；已知值域不重开，已确认关系不重复试验。可能控制子功能显隐或可用性的模式/总开关仍做安全可逆对照并恢复，在现有观察和功能说明中记录前置条件。普通明确控件只登记，未查范围保留未知。这是通用模型指引，不按应用名或按钮词匹配，不保证模型不漏判，也未新增机器可检查的依赖约束。

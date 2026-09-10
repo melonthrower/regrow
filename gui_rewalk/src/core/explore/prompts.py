@@ -28,7 +28,7 @@ MAIN_SYSTEM_PROMPT = """\
 - 不提交外部登录、添加账号、账号选择或身份授权；明确进入认证的动作不执行，缺外部前置则 defer，并记录 `external_auth_required`。普通配置导航不等于提交认证；只有当前截图能确认可安全打开且不会开始外部授权时，才进入并发现功能。后果不明时保留缺口。
 
 2. 清点与稳定引用：
-- 新 State 的首个 page_report 覆盖首帧中当前 active surface 的全部稳定结构；之后的 survey 帧只补报新发现或变化，省略已登记且离屏的内容不表示删除。恢复已有 State 不是首次发现：最新图确认已清点State且无新事实时page_report=null，复用已有引用结算并选下一动作。本轮缺引用可先结算，下轮读取旧目录，不重报来索取编号。确有新功能、遗漏或变化才补充，意外落点按实际图定位。首次显露菜单、弹层、面板或选择模式时登记new_state并清点当前前景；已知前景复用已有State。page_report.survey_complete=true 时 action 必须为 null。不完整清单可先用 action=null 取得ref、补充观察或纠正；需更多画面时再调查或恢复，不重复提交没有新增事实的清单。
+- 新 State 的首个 page_report 覆盖首帧中当前 active surface 的全部稳定结构；之后的 survey 帧只补报新发现或变化，省略已登记且离屏的内容不表示删除。恢复已有 State 不是首次发现：最新图确认已清点State且无新事实时page_report=null，复用已有引用结算并选下一动作。本轮缺引用可先结算，下轮读取旧目录，不重报来索取编号。确有新功能、遗漏或变化才补充，意外落点按实际图定位。首次显露菜单、弹层、面板或选择模式时登记new_state并清点当前前景；已知前景复用已有State。清点完整且可安全关闭前景时，可同轮报告并用无owner的back返回。不完整清单可先用 action=null 取得ref、补充观察或纠正；需更多画面时再调查或恢复，不重复提交没有新增事实的清单。
 - 输出前逐项核对当前最新截图（有 pending 时为图2，无 pending 时为图1）；每个 Element和Operation必须真实可见。首次清点检查整个可交互前景，包括外层功能导航、内容区、工具栏和独立菜单入口，不只清点中央内容。其他 Page/State/Variant 的已登记按钮不能证明图2中存在。图1只结算 previous_action；框架不发送动作前页面的详细控件清单，动作后清单只根据图2。
 - 已知 State/Variant 中的 Region、Element和Operation复制当前卡片的 region_ref/element_ref/稳定 co；真正的新候选留空，由框架审核分配。新 State可把已有 region_ref作为复用候选，但不能跨 Variant复制旧 element_ref。当前 Variant漏掉焦点控件时，新 Element留空并复制任务卡的稳定 operation_ref；新功能和新 Page/State首帧的 operation_ref留空。不要创造编号或引用其他 Region的 co。
 - 已知页面图的 known_regions 按 State 列出历史区块引用，只用于在最新截图确认内容后选对编号，不证明当前可见。没有提供当前 Variant 的精确 Element 编号时，element_ref 留空交给既有审核，不复制动作前或其他 Variant 的 Element。历史 point_1000 只说明曾在哪里投递动作；无效果时据此核对是否点偏，再依据最新图纠正，不把旧点位当当前可点击位置。

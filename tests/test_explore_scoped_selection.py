@@ -201,3 +201,49 @@ def test_historical_candidate_cannot_bind_an_owner_in_an_unexpected_state(tmp_pa
             _turn(screen={**_known_screen(), 'state_ref': 's2'}, action=click()), has_pending_action=False).action)
     assert error.value.field_path == 'action.owner_ref'
     assert not runtime.env.actions
+
+
+def test_first_menu_inventory_can_execute_safe_back_in_the_same_turn(tmp_path):
+    from gui_rewalk.src.core.explore.agent import QwenExplorerAgent
+
+    class Agent(_Agent):
+        def decide(self, **kwargs):
+            self.contexts.append(kwargs['context'])
+            return QwenExplorerAgent.decide(self, **kwargs)
+
+        def _call(self, **kwargs):
+            return self.turns.pop(0)[0]
+
+    menu = {**_known_screen(), 'identity': 'new_state', 'state_ref': '',
+            'state_name': 'Options', 'state_summary': 'A foreground choice menu'}
+    report = {'regions': [{'region_ref': '', 'parent_ref': None, 'name': 'Options menu',
+        'summary': 'A foreground choice menu', 'memory': 'Choices Alpha and Beta observed',
+        'elements': [], 'region_operations': []}], 'survey_complete': True,
+        'coverage_note': 'All visible choices observed; no value selected'}
+    back = {'kind': 'back', 'owner_ref': '', 'target': 'Close the observed menu',
+            'point_1000': None, 'text': '', 'direction': '', 'amount': 650}
+    returned = {**receipt(), 'attempt_ref': 'a2', 'element_actions': [],
+                'reason': 'The menu closed and the original page is visible'}
+    agent = Agent([
+        (_turn(screen=_known_screen(), action=click()), False),
+        (_turn(screen=menu, previous=receipt(), page_report=report, action=back), True),
+        (_turn(screen=_known_screen(), previous=returned), True),
+    ])
+
+    class Env(_Env):
+        def step(self, action, pause=0):
+            self.after = _png('white' if self.actions else 'black')
+            return super().step(action, pause)
+
+    env = Env(_png('white'), _png('black'))
+    runtime = ExplorationRuntime(env=env, app_name='fixture', platform='desktop',
+        output_root=str(tmp_path), agent=agent, max_actions=2, exploration_goal='Inspect and return')
+    runtime.ledger = _seed_ledger()
+    result = runtime.run(env._get_obs())
+    assert result.actions_used == 2
+    assert len(agent.contexts) == 3
+    assert runtime.ledger.states['s2'].survey_complete is True
+    assert runtime.ledger.attempts['a2'].source_state_id == 's2'
+    assert runtime.ledger.attempts['a2'].action['kind'] == 'back'
+    assert runtime.ledger.attempts['a2'].outcome == 'success'
+    assert runtime.ledger.current_state_id == 's1'

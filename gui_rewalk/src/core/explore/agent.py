@@ -262,9 +262,15 @@ class QwenExplorerAgent:
                         and isinstance(raw.get("properties"), Mapping)):
                     raw = dict(raw["properties"])
                 page_report = raw.get("page_report")
+                report_action = raw.get("action")
+                ownerless_back = (
+                    isinstance(report_action, Mapping)
+                    and report_action.get("kind") == "back"
+                    and not report_action.get("owner_ref")
+                    and not report_action.get("operation_ref"))
                 if (isinstance(page_report, Mapping)
                         and page_report.get("survey_complete") is True
-                        and raw.get("action") is not None):
+                        and report_action is not None and not ownerless_back):
                     raw = dict(raw)
                     raw["action"] = None
                 return parse_turn(
@@ -273,6 +279,8 @@ class QwenExplorerAgent:
                     pending_attempt_id=pending_attempt_id,
                 )
             except (TypeError, ValueError) as exc:
+                if corrections is not None:
+                    raise
                 error = str(exc)[:500]
                 correction = "请只修正这个具体问题：" + error
         raise ValueError(error or "主 Agent 两次回复都不符合合同")

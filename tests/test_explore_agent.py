@@ -381,7 +381,8 @@ def test_main_prompt_distinguishes_functions_data_and_parameters():
     assert "不要求滚到底" in MAIN_SYSTEM_PROMPT
     assert "同质数据列表的结构、代表控件和操作已明确即可true" in MAIN_SYSTEM_PROMPT
     assert "有限参数列表仍有未见选项或存在未知功能时继续查看" in MAIN_SYSTEM_PROMPT
-    assert "page_report.survey_complete=true 时 action 必须为 null" in MAIN_SYSTEM_PROMPT
+    assert "清点完整且可安全关闭前景时，可同轮报告并用无owner的back返回" in MAIN_SYSTEM_PROMPT
+    assert "page_report.survey_complete=true 时 action 必须为 null" not in MAIN_SYSTEM_PROMPT
     assert "toast、tooltip、装饰" in MAIN_SYSTEM_PROMPT
     assert "触发按钮仍是来源 Region 的 Element" in MAIN_SYSTEM_PROMPT
     assert "独立功能入口" in MAIN_SYSTEM_PROMPT
@@ -404,6 +405,40 @@ def test_main_prompt_distinguishes_functions_data_and_parameters():
 
 def test_main_prompt_stays_within_the_stable_input_budget():
     assert len(MAIN_SYSTEM_PROMPT) <= 8500
+
+
+@pytest.mark.parametrize('kind,owner,operation,kept', [
+    ('back', '', '', True), ('back', 'el1', '', False),
+    ('back', '', 'co1', False), ('click', 'el1', '', False),
+    ('wait', '', '', False),
+])
+def test_agent_preserves_only_ownerless_back_with_complete_inventory(kind, owner, operation, kept):
+    action = {'kind': kind, 'owner_ref': owner, 'target': 'Leave the observed surface',
+              'point_1000': [500, 500] if kind == 'click' else None,
+              'text': '', 'direction': '', 'amount': 650}
+    if operation:
+        action['operation_ref'] = operation
+    raw = _turn(screen=_known_screen(), page_report=_report(), action=action)
+    original = json.dumps(raw, sort_keys=True)
+    agent = object.__new__(QwenExplorerAgent)
+    agent._call = lambda **kwargs: raw
+    turn = agent.decide(context={}, screenshots=[], has_pending_action=False)
+    assert (turn.action is not None) is kept
+    assert json.dumps(raw, sort_keys=True) == original
+
+
+def test_agent_preserves_structured_report_error_for_runtime_correction():
+    from gui_rewalk.src.core.explore.contracts import ReportCorrections
+    from gui_rewalk.src.core.explore.settlement import SettlementContractError
+    raw = _turn(screen=_known_screen(), page_report=_report())
+    raw['page_report']['regions'][0]['elements'][0]['operations'] = []
+    agent = object.__new__(QwenExplorerAgent)
+    agent._call = lambda **kwargs: raw
+    with pytest.raises(SettlementContractError) as error:
+        agent.decide(context={}, screenshots=[], has_pending_action=False,
+                     corrections=ReportCorrections())
+    assert error.value.code == 'PAGE_REPORT_INVALID'
+    assert error.value.field_path == 'page_report.regions[0].elements[0].operations'
 
 
 def test_probe_policy_preserves_prerequisites_without_rechecking_known_choices():

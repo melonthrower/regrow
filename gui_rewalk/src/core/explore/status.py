@@ -550,7 +550,7 @@ def build_task_view(
             inventory_hint + "按完整最新图补事实，省略不删除历史。"
             "已登记控件可调查缺失信息，不必先把清点标完整；同轮新清单的点击留到下一轮。"
             "普通纵向scroll记record。同质数据结构明确即可收束；有限参数列表仍有未见选项时继续查看，"
-            "不要逐一应用选项或穷举组合。survey_complete记录实际覆盖，true时action=null。"
+            "不逐项试值。survey_complete记录实际覆盖；完整且可安全关闭前景时可同轮back，否则action=null。"
         )
     if task.kind == "explore_operation":
         source_operation = ledger.operations.get(task.operation_id)

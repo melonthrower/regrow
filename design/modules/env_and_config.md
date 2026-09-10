@@ -1,5 +1,11 @@
 # 环境、VLM 与应用生命周期
 
+## OSWorld X11 屏幕尺寸连接释放
+
+专用VM的原生服务get_screen_size在每次Linux请求中创建Xlib Display但未close。实跑worker累积237个socket，Xorg达到客户端上限，xrefresh无法连接。`ops/fix_osworld_screen_size_display.py <guest-server/main.py>`只给该尺寸读取块补finally close，先备份原文件，已应用时不重复修改，未匹配预期源块时拒绝。该工具不修改GUI数据，也不重启VM/应用。
+
+2026-09-10在当前guest应用后，Werkzeug自动重新加载worker（1709→9979），保留VLC PID5630。20次连续screen_size真实请求，worker socket数7→7，尺寸均1280×800，xrefresh返回0；证据x11_screen_size_validation.json。这是当前VM服务修复，不表示其他OSWorld镜像自动修复；其它未用端点的Display生命周期未在此任务改动。
+
 ## 当前 observation
 
 桌面与 Android 环境只返回：

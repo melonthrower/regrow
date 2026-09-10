@@ -1476,6 +1476,21 @@ class ExplorationRuntime:
         issue = validate_for_platform(action, platform=self.platform)
         if issue:
             return issue
+        if action.owner_ref and action.operation_ref:
+            returned = False
+            for previous in reversed(self.ledger.attempts.values()):
+                if (previous.action.get("kind") == "back"
+                        and not previous.action.get("owner_ref")
+                        and not previous.action.get("operation_ref")):
+                    returned = True
+                    continue
+                if (returned and previous.source_state_id == self.ledger.current_state_id
+                        and previous.outcome in {"no_effect", "uncertain"}
+                        and self._near_repeated_detour(previous, action)):
+                    return (f"{previous.attempt_id}的同一操作仍无效果或不确定；Back只恢复前景，"
+                            "不代表原失败已解决。不能只收起菜单后原样重试；请核对具体控件、"
+                            "采用实质不同的落点/参数或其他可见路径。")
+                break
         if is_android(self.platform) and action.kind == "scroll":
             keyboard_check = getattr(
                 self.env, "is_soft_keyboard_visible", None)

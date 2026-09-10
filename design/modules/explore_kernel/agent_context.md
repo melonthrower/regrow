@@ -10,6 +10,8 @@
 
 operations是控件支持的动作目录，不是本轮计划；已选中控件保留动作并record，不重复执行。对应字段说明和空动作纠正反馈同步；不会按选项名称在程序中补click，也不放宽新owner必须有动作的合同。
 
+无owner/operation_ref的Back只恢复前景，不清除此前失败操作的约束。runtime在有/无Task下均向前跨过这些Back，若回到相同来源State且上一实质操作仍为no_effect/uncertain，则复用既有动作/参数/近点判断拒绝原样重试。不同文本、实质不同落点或中间实际执行的其他操作仍可重新判断；不依据应用名或控件文字封禁功能。
+
 2026-09-09：显式exploration_goal下不再自动派发旧Operation待办或替换焦点；保留已选活动任务和必要survey，其余由主Agent按范围用next_operation_ref或实际owner动作选择。无Task时可用当前唯一recorded/verified绑定恢复，仍保留绑定与近重复检查。无动作、无新事实的范围决策以scope_idle/partial结束，不冒充全应用完成。无exploration_goal时沿用原自动调度。
 
 2026-09-09：新Element必须提供至少一种具体动作，不再接纳无动作的新控件占位；容器/组合功能归Region。已知Element可只补observation而不重复operations，历史账本仍可读取。范围卡不再把恢复误导为必须先切换开放Task，当前record控件可直接用于恢复，缺绑定先补。

@@ -112,6 +112,28 @@ def test_scoped_taskless_binding_keeps_repeat_protection(tmp_path, outcome, allo
     assert (runtime._validate_action(None, action) == '') is allowed
 
 
+@pytest.mark.parametrize('intervening,blocked', [('back', True), ('click', False)])
+@pytest.mark.parametrize('has_task', [False, True])
+def test_successful_back_does_not_erase_a_failed_operation(tmp_path, intervening, blocked, has_task):
+    from gui_rewalk.src.core.explore.contracts import parse_turn
+    from gui_rewalk.src.core.explore.actions import action_dict
+    from gui_rewalk.src.core.explore.models import ActionAttempt
+    runtime = ExplorationRuntime(env=_Env(_png('white'), _png('black')),
+        app_name='fixture', platform='desktop', output_root=str(tmp_path),
+        agent=_Agent([]), max_actions=3, exploration_goal='Continue')
+    runtime.ledger = _seed_ledger()
+    task = runtime.ledger.operation_task('o1') if has_task else None
+    runtime.ledger.operations['o1'].status = 'active' if has_task else 'recorded'
+    action = runtime._bind_action(task, parse_turn(
+        _turn(screen=_known_screen(), action=click()), has_pending_action=False).action)
+    task_id = task.task_id if task else ''
+    runtime.ledger.attempts['a1'] = ActionAttempt('a1', task_id, 's1', 'execute',
+        action_dict(action), 'before.png', outcome='uncertain')
+    runtime.ledger.attempts['a2'] = ActionAttempt('a2', task_id, 's2', 'recover',
+        {'kind': intervening, 'owner_ref': '', 'operation_ref': ''}, 'popup.png', outcome='success')
+    assert bool(runtime._validate_action(task, action)) is blocked
+
+
 def test_repeating_the_same_observation_on_a_new_frame_does_not_keep_scope_running(tmp_path):
     from .test_explore_control_actions import report
     raw = _turn(screen=_known_screen(), page_report=report('el1'))

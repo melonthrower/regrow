@@ -86,6 +86,27 @@ def _anchor_evidence(left_operations, right_operations):
             result.setdefault(key, []).append(operation)
         return list(result.values())
 
+    left, right = groups(left_operations), groups(right_operations)
+
+    def common_name_tokens(control_groups):
+        # Words shared by every distinct control describe the group, not the
+        # individual label. Infer them locally; no widget/app vocabulary.
+        if len(control_groups) < 3:
+            return set()
+        names = [set(_text_tokens(_value(group[0], "element")))
+                 for group in control_groups]
+        return set.intersection(*names)
+
+    left_common, right_common = common_name_tokens(left), common_name_tokens(right)
+
+    def label_similarity(a, b):
+        raw = _text_similarity(a, b)
+        a_tokens = [t for t in _text_tokens(a) if t not in left_common]
+        b_tokens = [t for t in _text_tokens(b) if t not in right_common]
+        if a_tokens and b_tokens:
+            return max(raw, SequenceMatcher(None, a_tokens, b_tokens).ratio())
+        return raw
+
     def similarity(left, right):
         if any(_key(_value(left, field)) != _key(_value(right, field))
                for field in ("action", "scope", "direction")):
@@ -94,11 +115,10 @@ def _anchor_evidence(left_operations, right_operations):
         if left_name and right_name:
             left_names = left.get("element_names", [left_name]) if isinstance(left, Mapping) else [left_name]
             right_names = right.get("element_names", [right_name]) if isinstance(right, Mapping) else [right_name]
-            label_score = max((_text_similarity(a, b) for a in left_names for b in right_names), default=0.0)
+            label_score = max((label_similarity(a, b) for a in left_names for b in right_names), default=0.0)
             return .75 * label_score + .25 * _operation_similarity(left, right)
         return _operation_similarity(left, right)
 
-    left, right = groups(left_operations), groups(right_operations)
     edges = sorted(((max(similarity(a, b) for a in group_a for b in group_b), i, j)
                     for i, group_a in enumerate(left) for j, group_b in enumerate(right)), reverse=True)
     used_left, used_right, scores = set(), set(), []
@@ -192,6 +212,7 @@ def shortlist_region_candidate_occurrences(
                              if operation.element_id in ledger.elements else "")}
                 for operation in ledger.occurrence_operations(occurrence_id)]
 
+    containers = {o.parent_occurrence_id for o in ledger.occurrences.values() if o.parent_occurrence_id}
     matches_by_current: Dict[str, List[Tuple[float, str, str]]] = {}
     state_scores: Dict[str, float] = {}
     state_tiers: Dict[str, int] = {}
@@ -215,6 +236,13 @@ def shortlist_region_candidate_occurrences(
                     right_summary=context_summary(occurrence),
                     right_operations=candidate_operations,
                 )
+                if current_occurrence.occurrence_id in containers and occurrence_id in containers:
+                    # A container's few direct chrome controls may move or be
+                    # absent; its child-bearing context still deserves review.
+                    score = max(score, region_card_similarity(
+                        left_name=current_occurrence.name, left_summary=context_summary(current_occurrence),
+                        left_operations=[], right_name=occurrence.name,
+                        right_summary=context_summary(occurrence), right_operations=[]))
                 if score < minimum_score:
                     continue
                 matches.append((score, candidate_region_id, occurrence_id))
@@ -264,6 +292,27 @@ def shortlist_region_candidate_occurrences(
                     or (state_order[candidate_state_id] == previous_state_order
                         and score > previous[0])):
                 selected[region_id] = (score, occurrence_id)
+    current_children = [o for o in current_occurrences.values() if o.parent_occurrence_id]
+    if current_children:
+        # Data labels can all change while their containing view stays the
+        # same. Include a few children of already recalled parent occurrences;
+        # they use the same representative images and still need visual review.
+        extras = []
+        for _, parent_id in list(selected.values()):
+            parent = ledger.occurrences[parent_id]
+            children = [o for o in ledger.state_occurrences(parent.state_id)
+                        if o.parent_occurrence_id == parent_id
+                        and o.region_id not in selected and o.region_id in order]
+            ranked_children = sorted(children, key=lambda o: max(
+                _text_similarity(o.name, current.name)
+                + _text_similarity(o.summary, current.summary)
+                for current in current_children), reverse=True)
+            extras.extend(ranked_children[:max_candidates_per_region])
+        limit = len(current_region_ids) * max_candidates_per_region
+        for occurrence in extras:
+            if len(selected) >= limit:
+                break
+            selected.setdefault(occurrence.region_id, (0.0, occurrence.occurrence_id))
     return [
         (region_id, selected[region_id][1])
         for region_id in ordered_region_ids

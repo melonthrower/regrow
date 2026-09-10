@@ -1,5 +1,11 @@
 # 运行与产物
 
+2026-09-10：增量清单候选与合法位置缓存均为runtime内存态，绑定截图/Attempt，恢复后不沿用。page_report_edits_applied记录当前frame_ref、编辑以及当时published=false；partition_correction_screen_retained保留原提议与被忽略的改写。新增字段/路径与回执索引保护见report_edits.md，不将缓存变更或预审通过视作正式提交。
+
+2026-09-10：partition_visually_confirmed / partition_visual_review_rejected保存新清单入账前的审核理由和当前帧；role仍为modular_region_identity，输入前缀“新清单分区核验”区分于“已知State复用核验”和Region配对。拒绝不发布新的位置/目录或执行动作，已投递pending仍等待纠正后结算。直接接口缺失的非模型客户端不产生视觉批准事件。
+
+2026-09-10：known_state_visually_confirmed记录State、旧/新截图引用及视觉理由；known_state_visual_reuse_rejected记录未通过的State/当前帧和纠正原因。审核调用仍标记modular_region_identity，其user输入以“已知State复用核验”区分于Region配对。核验通过不表示GUI执行或State内所有操作成功；原历史截图不改写，runtime只缓存当前已通过的图对/结构，缓存不写入账本，新建runtime恢复时不沿用。
+
 2026-09-10：context_query只读补查可与未结算pending共存，但不能同轮提交结果/清单/动作/分区修正；原pending与before不变，补查后刷新当前截图。每观察最多2个不同查询，超限或重复以context_lookup_exhausted停止；历史检索或主动态文本超字节预算以context_budget_exceeded在付费请求前停止，不静默删必要证据。相应事件保存查询/拒绝及截图来源。
 
 2026-09-10：可选region_refinement在已确认位置、无pending的观察轮处理；screen可省略沿用confirmed位置，若提供须与当前已知Page/State一致。不与普通清单、GUI动作或任务切换混用。原子修正通过后checkpoint并刷新上下文；拒绝沿共享报告纠正预算，原图不部分修改。新增region_refinement_applied/rejected事件记录候选、映射、证据及失败；无新GUI覆盖。详见[分区修正](region_refinement.md)。

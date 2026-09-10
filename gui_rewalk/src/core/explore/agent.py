@@ -79,6 +79,8 @@ REGION_IDENTITY_SCHEMA: Dict[str, Any] = {
 
 
 REGION_IDENTITY_PROMPT = """\
+父容器相同或占据同一内容槽，只能作为召回线索，不能单独证明子区身份。若两个子区承担不同具体功能组，字段与控件职责整体改变，应separate；不能用共同父级的宽泛业务目标代替子区自身的功能上下文。数据列表仅更换成员且浏览/选择职责与结构不变时，仍可共享列表Region的不同Variant，不要求具体数据标签相同。
+
 包含层级与身份复用分别判断。current_regions中的parent_region_ref/child_region_refs表示本次观察的父子关系，父区与子区不能合并为同一身份。子区可以是在共同容器内的不同功能组；不要求子区拥有整个父窗口，也不能仅因子区缺少父区其他控件而将其自身判断为不完整。应比较同一功能槽和边界，避免把同一父区的不同子功能按reconstructing_fragment合并。
 
 你判断本批观察到的 Region 是否与候选截图中的 Region 属于同一个全局 Region。图1是最新完整截图，但本批区块可能来自不同滚动位置，并不同时可见。每个当前 Region 的 images 列出其实际观察图，Operation 的 images 列出该操作真实可见的图；必须按这些图核对，不能假定都在图1。候选侧 image 指明旧 State 的截图。每个当前 Region 的 source_transition 是它首次登记时对应的真实动作及来源 Region，before_image 是该动作前图；只用于该区块的显露因果判断，不把最后一次滚动套给整批区块。文字表给出名称、摘要、本地 Operation 和候选侧真实 verified_result。每个 current_region_ref 必须恰好判断一次，不修改或创造编号。
@@ -89,7 +91,7 @@ Region 是目标应用中共享局部上下文和变化边界的功能组件；E
 
 component_relation 只报告表面边界：单个当前完整表面与候选满足上述同一性时用 same_complete_component；当前清点若把候选截图中已经完整存在的同一功能表面拆成至少两个列表成员、表单分区或其他局部片段，而这些片段合起来覆盖该表面，就全部用 reconstructing_fragment；只有单个成员或当前片段集合仍未覆盖候选完整表面时用 member_or_subregion；入口相对它显露的新表面用 trigger_or_result；其余用 different_component 或 uncertain。不要为了迁就当前名称而把局部片段解释成完整组件，也不要把同类应用栏、列表、表单或对话框一概视为同一个功能对象。causal_relation 独立报告跨表面因果：候选 Operation 显露当前表面用 known_operation_reveals_current，反向用 current_operation_reveals_known，没有跨表面显露用 none，看不清用 uncertain。verified_result 只作为因果证据。
 
-reuse 只允许 same_complete_component 或一组共同指向同一候选的 reconstructing_fragment，并且 causal_relation 必须为 none；单个片段不能复用完整组件。trigger_or_result 必须 separate 并给出显露方向。组件与比较候选不同，不排除另一个 source_transition 的实际操作显露该组件：separate 的表面边界判断和来源动作因果分别依据各自证据，不为满足字段组合改写视觉判断。known_operation_reveals_current 必须有精确 source_transition 及前后图支持；没有因果证据用 none，看不清用 uncertain。身份本身证据不足时 decision、component_relation 和 causal_relation 都用 uncertain。separate/uncertain 的 shared_operations 必须为空，known_region_ref 留空。
+reuse 只允许 same_complete_component 或一组共同指向同一候选的 reconstructing_fragment，并且 causal_relation 必须为 none；单个片段不能复用完整组件。trigger_or_result 必须 separate 并给出显露方向。无source_transition时不报告trigger_or_result：边界明确不同可用separate/different_component及causal_relation=none或uncertain；身份也不清楚才将decision、component_relation、causal_relation全设uncertain。组件与比较候选不同，不排除另一个 source_transition 的实际操作显露该组件：separate 的表面边界判断和来源动作因果分别依据各自证据，不为满足字段组合改写视觉判断。known_operation_reveals_current 必须有精确 source_transition 及前后图支持；没有因果证据用 none，看不清用 uncertain。身份本身证据不足时 decision、component_relation 和 causal_relation 都用 uncertain。separate/uncertain 的 shared_operations 必须为空，known_region_ref 留空。
 
 Region reuse 不自动合并 Operation。当前侧只列本批保存帧实际观察到的 ElementOperation 与 RegionOperation，是否可见以各项 images 为准；候选 Region 的 operations 是该 Region 已登记的完整 canonical Operation 目录，不只限于候选截图所在 Variant。每项都有 canonical_operation_ref；visible_in_candidate_state=false 表示该 Operation 属于同一 Region 的其他 Variant，不能据此补画当前截图中不存在的控件，但可以与当前截图中明确可见、功能对象一致的 Operation 提出 identity 候选。Region Reviewer 根据当前完整截图和目录提出 shared_operations；不同 provisional canonical_operation_ref 只是框架尚未合并的临时编号，不是“不共享”的证据。shared_operations 只作为候选，后续独立的批量 Operation Reviewer 才决定是否落账。候选只列“owner scope + 动作 + direction”一致，并按“动作 + 作用对象 + 直接效果”判断可能属于同一命令身份的配对；ElementOperation 不与 RegionOperation 配对。不能按操作名称建立例外：即使名称和图标完全相同，只要完整截图显示功能对象、交互上下文或直接效果不同，就不共享；三者一致时才能共享。跨 Page 不能单独证明相同或不同，必须结合两张完整截图的选中导航、主要内容和周围对象判断。肯定或大概率是同一命令时配对；有怀疑时不要配对，让两边保留独立任务继续验证。不要比较 target 的措辞是否完全相同，也不要只因图标、位置或控件原文相同而配对。任何操作若依赖来源状态或导航栈，必须确认两边当前上下文中的职责和直接效果一致后才能共享。identity 只共享 canonical 身份；result 还要求候选 verified_result 非空，且直接效果不随 Variant 改变。目录项若 visible_in_candidate_state=false 只能共享 identity，不能共享 result。分步职责不同不配对，遮挡背景最多共享 identity。
 """
@@ -315,6 +317,22 @@ class QwenExplorerAgent:
                 and isinstance(properties.get("decisions"), list)):
             return dict(properties)
         return result
+
+    def review_partition(self, *, payload: Dict[str, Any],
+                         screenshots: Sequence[bytes]) -> Dict[str, Any]:
+        from .partition_review import PROMPT, SCHEMA
+        return self._call(role="modular_region_identity",
+            system_prompt=PROMPT + schema_instruction(SCHEMA),
+            user_prompt="新清单分区核验：\n" + json.dumps(payload, ensure_ascii=False),
+            screenshots=screenshots, response_schema=SCHEMA)
+
+    def review_known_state(self, *, payload: Dict[str, Any],
+                           screenshots: Sequence[bytes]) -> Dict[str, Any]:
+        from .state_review import PROMPT, SCHEMA
+        return self._call(role="modular_region_identity",
+            system_prompt=PROMPT + schema_instruction(SCHEMA),
+            user_prompt="已知State复用核验：\n" + json.dumps(payload, ensure_ascii=False),
+            screenshots=screenshots, response_schema=SCHEMA)
 
     def review_region_refinement(
         self, *, payload: Dict[str, Any], screenshots: Sequence[bytes],

@@ -1,5 +1,12 @@
 # 服务器续接工作
 
+## 2026-09-10：当前识别实验与模型配置
+
+本仓库openai_api私有配置的model已由gpt-5.6-luna改为gpt-5.6-sol，reasoning_effort仍medium；连接/密钥及其他配置未变，私有文件不进入Git。此前VLC/Writer实机批次使用Luna，不能将后续Sol结果当作同条件性能对照。未执行新GUI或恢复旧VM遍历。
+
+当前完成通用分区/State复用核验、同帧字段增量纠正、恢复共享邻居锚点和父子候选召回。5应用17图与定点重放的12项检查通过；全部开发迭代累计264 HTTP（含1次400、usage未知）、0GUI，不是最终单轮成本或总体准确率。原图hash保持；大量Luna与早期审核错误保留。入口：artifacts/traversal_goal_20260909/general_partition_20260910/REPORT.md、SCREENSHOTS.md、experiment_audit.json、final_checks.json。关闭按钮的局部归属漂移、未见内容与未执行点击的语义不确定仍保留；没有新增轨迹/训练。
+
+
 当前目标：先完成GUI功能遍历、Region/控件/操作共享和结果核对，再做指令生成与轨迹采集。不要用预算结束、目录数量或局部图声称全应用完成。Terra仅作开发旁路监督，正式框架仍用Luna。
 
 ## 最新停止点：2026-09-10 batch15

@@ -2,8 +2,21 @@
 
 from __future__ import annotations
 
+import json
+from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Sequence
+
+
+ACTIVE_SURFACE_GUIDANCE = '当前可交互前景是无需先关闭、退出或完成其他界面，就能直接执行其自身功能的目标应用内容；它可以同时包含多个 Region。page_report 只清点当前最前景且能直接接收用户交互的目标应用 surface。菜单、弹层、对话框、抽屉、选择器或底部面板接管输入时，被该 surface 接管的背景只作为截图上下文，不登记为当前 State 的 Region、Element 或 Operation；点击背景只能关闭前景，不表示背景正在执行自己的功能。判断依据是输入职责，不是变暗程度、面积或位置。没有 surface 接管输入时，仍可直接交互的持久导航栏、工具栏或侧栏继续登记。只登记目标应用；系统栏、键盘、桌面、虚拟机/浏览器外壳和其他应用不是Region；目标应用前景窗口可以是父容器。'
+
+
+CONTROL_ACTION_GUIDANCE = (
+    "operations登记控件支持的能力，不是本轮执行计划。新控件至少一种动作；"
+    "当前前景内的禁用控件仍保留支持的动作并用defer，已选中用record，不执行；被模态接管的背景不适用此规则。"
+    "不能要求禁用的新控件把operations删为空；只有已有控件补观察可省略动作。"
+    "明确静态内容写Region summary，不建Element或编造动作。"
+)
 
 
 REFINEMENT_SCHEMA = {
@@ -202,6 +215,7 @@ class AgentTurn:
     next_operation_ref: str = ""
     region_refinement: Optional[Dict[str, Any]] = None
     context_query: str | Dict[str, str] = ""
+    page_report_edits: Optional[Sequence[Mapping[str, Any]]] = None
 
 
 def _parse_context_query(raw: Any) -> str | Dict[str, str]:
@@ -346,7 +360,7 @@ def _parse_page_report(raw: Any) -> Optional[PageReport]:
                 raise SettlementContractError(
                     code="PAGE_REPORT_INVALID", field_path=f"{element_path}.operations",
                     expected="new control with at least one action", received="empty operations",
-                    message="新控件须登记支持的动作，不表示本轮执行；已选中控件保留动作并用record，不重复点击。容器或组合功能写Region，独立落点分Element")
+                    message="新控件须登记支持的动作，不表示本轮执行；已选中控件保留动作并用record，不重复点击。容器或组合功能写Region，独立落点分Element；若为静态文字或读数，移入所属Region summary并移除此新Element，不编造动作，不改无关分区")
             elements.append(ElementReport(
                 name=_text(
                     element_raw.get("name"), required=True, limit=200, name=f"{element_path}.name"),
@@ -607,6 +621,28 @@ def parse_turn(
     app_scope = _text(raw.get("app_scope"), required=True, limit=30, name="app_scope").casefold()
     if app_scope not in APP_SCOPES:
         raise ValueError(f"app_scope={app_scope!r} is invalid；请使用 {sorted(APP_SCOPES)}。")
+    edits = raw.get("page_report_edits")
+    if edits is not None:
+        if (app_scope != "target_app" or not isinstance(edits, list) or not 1 <= len(edits) <= 64
+                or any(raw.get(key) is not None for key in ("screen", "previous_action", "page_report", "action",
+                    "region_refinement", "representative_probe"))
+                or any(raw.get(key) not in (None, "") for key in ("context_query", "next_operation_ref", "current_task_result"))):
+            raise ValueError("page_report_edits requires 1..64 edits only; screen/previous_action/page_report/action=null, no lookup or task switch")
+        normalized_edits = []
+        for edit in edits:
+            if not isinstance(edit, dict):
+                raise ValueError("page_report_edits entries must be objects")
+            item = {"op": edit.get("op"), "path": edit.get("path")}
+            if item["op"] != "remove":
+                try:
+                    item["value"] = json.loads(edit.get("value_json"))
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("page_report_edits value_json must encode one JSON value") from exc
+            normalized_edits.append(item)
+        return AgentTurn(app_scope=app_scope,
+            strategy=_text(raw.get("strategy"), required=True, limit=240, name="strategy"),
+            screen=None, previous_action=None, page_report=None, action=None, current_task_result="",
+            reason=_text(raw.get("reason"), required=True, name="reason"), page_report_edits=normalized_edits)
     current_task_result = _text(
         raw.get("current_task_result"), limit=30,
     ).casefold()
@@ -626,12 +662,24 @@ def parse_turn(
             and current_task_result == previous_action.task_result
             and action is None):
         current_task_result = ""
+    strategy = _text(raw.get("strategy"), required=True, limit=240, name="strategy")
+    screen = _parse_screen(raw.get("screen"))
+    try:
+        page_report = _parse_page_report(raw.get("page_report"))
+    except (TypeError, ValueError) as exc:
+        if app_scope == "target_app" and screen is not None and screen.identity != "uncertain":
+            # Preserve a parsed proposal, not an accepted location. Runtime
+            # still checks its references and binds it only after correction.
+            exc.screen_candidate = screen
+            exc.page_report_candidate = deepcopy(raw.get("page_report"))
+            exc.previous_action_candidate = previous_action
+        raise
     turn = AgentTurn(
         app_scope=app_scope,
-        strategy=_text(raw.get("strategy"), required=True, limit=240, name="strategy"),
-        screen=_parse_screen(raw.get("screen")),
+        strategy=strategy,
+        screen=screen,
         previous_action=previous_action,
-        page_report=_parse_page_report(raw.get("page_report")),
+        page_report=page_report,
         action=action,
         current_task_result=current_task_result,
         reason=_text(raw.get("reason"), required=True, name="reason"),

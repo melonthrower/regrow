@@ -1,5 +1,9 @@
 # 位置与页面状态
 
+2026-09-10：新增`state_review.py`已知State视觉核验。内置Qwen/OpenAI-compatible模型适配器在拟复用已清点State且当前图与代表图字节不同时，沿用modular_region_identity角色比较历史/当前完整图及旧功能清单；无需新模型或外部服务，但会增加实际调用。same才允许继续原位置绑定，different/uncertain或无效回复进入既有主Agent纠错预算，不先发布位置或执行动作。新State、未完成清点的State及字节相同图不加该调用；同一图对和结构的已批准判断在当前runtime内缓存。缺失旧代表图时不确认旧State，可改new_state清点当前内容。无review_known_state接口的非模型客户端仍走原结构协议，不记视觉通过；内置模型均提供接口。
+
+单纯输入值、时间、选中、同质成员或滚动视口变化允许复用；新独立功能/详情或前景组织变化应重新登记State并保留真正共享的Region。原State代表截图/摘要与历史Element观察不改写，当前Region描述可以记录新值；不能把旧Element观察当作当前值。核验事件带旧新截图来源。不自动从审核结果创建State、搬移owner或生成动作边。当前模型效果正在保存帧验证，不能仅据单测宣称准确。
+
 2026-09-09：`validate_state_composition`同时用于恢复确认和无pending动作的已知State变更。
 没有动作不能只凭新编号覆盖已确认位置，必须按最新图给出目标已完成State的完整Region引用组合；
 拒绝事件保留旧/新State引用，反馈明确历史任务来源不是当前位置。有完整确认的自然变化仍可接受，且不造动作边。
@@ -30,8 +34,7 @@
 主要功能目的地是 Page 边界：顶层导航切换到另一主要功能时登记新 Page。同一功能内部打开添加或设置对话框、
 弹层、选择器仍属于原 Page；State 只用于这类操作集或功能组织发生变化的情况。
 
-真实动作落地后，查看最新完整截图的主 Agent 直接提交 Page/State 报告。位置模块只校验
-结构、已知引用和 State 归属；不再另调一个不看截图的 Page Resolver，也不让 Page 分歧阻塞动作结算。
+真实动作落地后，查看最新完整截图的主 Agent 直接提交 Page/State 报告。位置绑定仍校验结构、已知引用和State归属；拟复用已清点State时先走上述图像核验，不调用只看文字的Page Resolver。
 新 Region 的稳定身份仍由 Region Reviewer 使用当前和候选完整截图复核。
 
 位置绑定返回临时 ledger。runtime 只有在本轮动作回执和已提交清单通过必要检查后才发布该位置；
@@ -66,7 +69,7 @@ Page 语义仍由主 Agent 提供，可能出现误分或重复；它只用于�
 ## Resume 定位
 
 `--modular-explore --resume <exploration_ledger.json>` 不相信 checkpoint 中的
-`current_page_id/current_state_id`。旧 ledger 加载后一律清空旧位置，不比较旧 State 截图，也不要求这些截图存在。
+`current_page_id/current_state_id`。旧ledger加载后一律清空旧位置；加载本身不要求旧截图存在，但随后显式复用已清点State时需要上述代表图核验。
 恢复不再先选 Page 或 State：
 主 Agent 只需按最新截图报告目标或路线起点的当前可交互 Region 与操作，Page/State 仍作账本组织。
 不要求先重新完整清点；其余内容未检查时保留 survey_complete=false。新 Region 候选不按同 Page 优先，

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from collections import deque
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -166,6 +167,10 @@ class ExplorationRuntime:
         self.report_correction_stop_reason = ""
         self.pending_report_correction: Dict[str, Any] = {}
         self.retained_effect_inventory: Optional[tuple[str, bytes, AgentTurn]] = None
+        self.retained_partition_screen = None
+        self.report_repair_base = None
+        self.known_state_review_key = ()
+        self.partition_review_cache = {}
         self.taskless_recovery_error = ""
 
     def _checkpoint_run_environment(self, ledger: ExplorationLedger) -> None:
@@ -214,6 +219,8 @@ class ExplorationRuntime:
         self.pending_before = b""
         self.resume_region_rediscovery_required = True
         self.retained_effect_inventory = None
+        self.retained_partition_screen = None
+        self.report_repair_base = None
         self.confirmed_state_id = ""
         self.confirmed_screenshot = b""
         self.artifacts.archive_completion()
@@ -276,6 +283,55 @@ class ExplorationRuntime:
             self.report_corrections = ReportCorrections()
         return self.report_corrections
 
+    def _remember_report_repair(self, screen, report, previous, screenshot):
+        if screen is None or not bind_screen(self.ledger, screen, screenshot_ref="").ok:
+            return
+        self.retained_partition_screen = (self.pending_attempt_id, screenshot, screen)
+        self.report_repair_base = None
+        if isinstance(report, dict) and isinstance(report.get("regions"), list):
+            self.report_repair_base = (self.pending_attempt_id, screenshot, deepcopy(report), previous)
+
+    def _materialize_report_edits(self, turn, screenshot, frame_ref):
+        from .contracts import _parse_page_report
+        from .report_edits import apply_report_edits
+        base = getattr(self, "report_repair_base", None)
+        screen = self._partition_screen_for_frame(screenshot)
+        if base is None or screen is None or base[:2] != (self.pending_attempt_id, screenshot):
+            raise ValueError("page_report_edits requires the same frame/attempt repair card; submit a fresh complete report")
+        if bool(self.pending_attempt_id) != (base[3] is not None):
+            raise ValueError("page_report_edits cannot inherit a missing or unrelated action receipt")
+        if base[3] is not None:
+            if base[3].attempt_ref != self.pending_attempt_id:
+                raise ValueError("page_report_edits cached receipt belongs to another attempt; submit full corrected receipt")
+            indexed = [e.get("report_index") for e in (base[3].region_effects or [])
+                       if isinstance(e.get("report_index"), int)]
+            for edit in turn.page_report_edits:
+                parts = str(edit.get("path", "")).split("/")
+                if len(parts) == 3 and parts[1] == "regions" and parts[2].isdigit():
+                    index = int(parts[2])
+                    if ((edit.get("op") in {"add", "remove"} and any(i >= index for i in indexed))
+                            or (edit.get("op") == "replace" and index in indexed)):
+                        raise ValueError("page_report_edits会改变回执引用的Region索引；保持这些行或提交同步修改的完整清单与回执")
+        edited = apply_report_edits(base[2], turn.page_report_edits)
+        # Keep the edited proposal even if a field still fails parsing, so the
+        # next correction's indices refer to the candidate actually inspected.
+        self.report_repair_base = (base[0], base[1], edited, base[3])
+        report = _parse_page_report(edited)
+        self.ledger.event("page_report_edits_applied", screenshot_ref=frame_ref,
+            edits=deepcopy(turn.page_report_edits), published=False)
+        return replace(turn, screen=screen, previous_action=base[3], page_report=report, page_report_edits=None)
+
+    def _partition_screen_for_frame(self, screenshot: bytes):
+        retained = getattr(self, "retained_partition_screen", None)
+        if retained is None:
+            return None
+        attempt_id, frame, screen = retained
+        if attempt_id != self.pending_attempt_id or frame != screenshot:
+            self.retained_partition_screen = None
+            self.report_repair_base = None
+            return None
+        return screen
+
     def _effect_inventory_for_frame(self, screenshot: bytes) -> Optional[AgentTurn]:
         retained = getattr(self, "retained_effect_inventory", None)
         if retained is None:
@@ -294,6 +350,8 @@ class ExplorationRuntime:
         budget.events.clear()
 
     def _accept_report_corrections(self, *, interface_changed: bool = False) -> None:
+        self.retained_partition_screen = None
+        self.report_repair_base = None
         budget = self._report_budget()
         self._flush_report_corrections()
         deferred = deferred_inventory_reports(self.ledger)
@@ -331,6 +389,8 @@ class ExplorationRuntime:
         self.blocked_report_state = current
         self.pending_report_correction = {}
         self.retained_effect_inventory = None
+        self.retained_partition_screen = None
+        self.report_repair_base = None
         self.ledger.event("report_correction_exhausted", state_ref=current,
                           task_ref=held.task_id if held else "", count=budget.count,
                           limit=budget.limit, reason=reason, screenshot_ref=frame_ref,
@@ -427,6 +487,8 @@ class ExplorationRuntime:
     ) -> None:
         """Discard staged graph facts while retaining the real action evidence."""
         self.ledger = baseline
+        if getattr(error, "code", "") == "PARTITION_VISUAL_UNCONFIRMED" and turn.page_report is not None:
+            self._remember_report_repair(turn.screen, asdict(turn.page_report), turn.previous_action, screenshot)
         if self._settle_with_deferred_inventory(
                 baseline, turn, error, screenshot=screenshot, frame_ref=frame_ref):
             return
@@ -595,6 +657,10 @@ class ExplorationRuntime:
         screenshot: bytes,
         frame_ref: str,
     ) -> bool:
+        screen_candidate = getattr(error, "screen_candidate", None)
+        if screen_candidate is not None:
+            self._remember_report_repair(screen_candidate, getattr(error, "page_report_candidate", None),
+                getattr(error, "previous_action_candidate", None), screenshot)
         failed_turn = AgentTurn(
             app_scope="target_app",
             strategy="模型回复未通过 schema。",
@@ -1918,6 +1984,21 @@ class ExplorationRuntime:
                 self.ledger.event("context_budget_exceeded", reason=str(exc), screenshot_ref=frame_ref)
                 stop_reason = "context_budget_exceeded"
                 break
+            retained_partition_screen = self._partition_screen_for_frame(screenshot)
+            if retained_partition_screen is not None:
+                context["保留的合法位置提议"] = {
+                    "screen": asdict(retained_partition_screen),
+                    "instruction": "同一截图只纠正被拒的page_report，沿用此结构合法的位置提议，尚未发布到图。"
+                                   "确需重判位置时用screen.identity=uncertain并说明，不因改控件回退为旧State。"}
+            repair_base = getattr(self, "report_repair_base", None)
+            if retained_partition_screen is not None and repair_base is not None:
+                from .report_edits import repair_preview
+                context["清单增量纠正"] = {
+                    **repair_preview(repair_base[2]),
+                    "instruction": "优先page_report_edits，仅提交要改的字段；未列内容由框架保留。"
+                                   "路径基于这份候选的0起始index。新增控件用/regions/i/elements/-，"
+                                   "删除数组项从大到小，新区块追加/regions/-。screen/previous_action/page_report/action=null；"
+                                   "缓存回执不改，不能重做GUI。已知引用不变，新region_ref/element_ref留空。"}
             retained_inventory = self._effect_inventory_for_frame(screenshot)
             if retained_inventory is not None:
                 context["保留的已校验清单"] = {
@@ -1960,6 +2041,15 @@ class ExplorationRuntime:
                 self.artifacts.checkpoint(self.ledger)
                 continue
             self.model_turns += 1
+            if turn.page_report_edits is not None:
+                try:
+                    turn = self._materialize_report_edits(turn, screenshot, frame_ref)
+                except (TypeError, ValueError) as exc:
+                    error = SettlementContractError(code="PAGE_REPORT_EDIT_INVALID", field_path="page_report",
+                        expected="valid same-frame page_report_edits", received=str(exc), message="修正增量清单字段；缓存提议未发布")
+                    self._handle_agent_decide_failure(task=task, error=error, screenshot=screenshot, frame_ref=frame_ref)
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
             if correction_only_turn:
                 turn = replace(
                     turn,
@@ -1968,6 +2058,13 @@ class ExplorationRuntime:
                     representative_probe=None,
                     next_operation_ref="",
                 )
+            if retained_partition_screen is not None:
+                if turn.app_scope == "target_app" and turn.screen is not None and turn.screen.identity != "uncertain":
+                    self.ledger.event("partition_correction_screen_retained",
+                        proposed_screen=asdict(turn.screen), retained_screen=asdict(retained_partition_screen))
+                    turn = replace(turn, screen=retained_partition_screen)
+                else:
+                    self.retained_partition_screen = None
             if retained_inventory is not None:
                 if turn.app_scope == "target_app" and turn.screen is not None and turn.screen.identity != "uncertain":
                     self.ledger.event("validated_pending_inventory_retained", attempt_id=self.pending_attempt_id,
@@ -2090,6 +2187,42 @@ class ExplorationRuntime:
                                                     screenshot=screenshot, frame_ref=frame_ref)
                 self.artifacts.checkpoint(self.ledger)
                 observation = self.env._get_obs() or observation
+                continue
+
+            try:
+                from .state_review import verify_known_state
+                self.known_state_review_key = verify_known_state(
+                    self.ledger, self.agent, self.artifacts, screen=turn.screen,
+                    screenshot=screenshot, frame_ref=frame_ref,
+                    approved_key=getattr(self, "known_state_review_key", ()))
+            except (OSError, TypeError, ValueError) as exc:
+                self.ledger.event("known_state_visual_reuse_rejected",
+                    state_ref=turn.screen.state_ref, screenshot_ref=frame_ref, reason=str(exc))
+                self._reject_observation_report(self.ledger, turn, task, exc,
+                    screenshot=screenshot, frame_ref=frame_ref)
+                self.artifacts.checkpoint(self.ledger)
+                continue
+
+            try:
+                from .partition_review import verify_partition
+                if not hasattr(self, "partition_review_cache"):
+                    self.partition_review_cache = {}
+                repair_base = getattr(self, "report_repair_base", None)
+                partition_reason = verify_partition(self.agent, report=turn.page_report,
+                    screenshot=screenshot, cache=self.partition_review_cache,
+                    force=repair_base is not None and repair_base[:2] == (self.pending_attempt_id, screenshot))
+                if partition_reason:
+                    self.retained_partition_screen = None
+                    self.ledger.event("partition_visually_confirmed",
+                        screenshot_ref=frame_ref, reason=partition_reason)
+            except (OSError, TypeError, ValueError) as exc:
+                if bind_screen(self.ledger, turn.screen, screenshot_ref=frame_ref).ok:
+                    self.retained_partition_screen = (self.pending_attempt_id, screenshot, turn.screen)
+                self.ledger.event("partition_visual_review_rejected",
+                    screenshot_ref=frame_ref, reason=str(exc))
+                self._reject_observation_report(self.ledger, turn, task, exc,
+                    screenshot=screenshot, frame_ref=frame_ref)
+                self.artifacts.checkpoint(self.ledger)
                 continue
 
             unobserved_state_switch = bool(

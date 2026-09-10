@@ -257,6 +257,10 @@ def retrieve_knowledge(ledger, task, pending, task_view, *, query='', needs_rout
         recent = next((e['payload'].get('state_id') for e in reversed(ledger.events)
                        if e['payload'].get('state_id') in ledger.states), '')
         require(recent)
+        # Resume clears the live location, not the historical retrieval anchor.
+        # This does not bind the current State or create an observed transition.
+        if not origin:
+            origin = recent or (last.target_state_id or last.source_state_id if last is not None else '')
     steps = (task_view.get('region_route') or {}).get('steps', [])
     if steps:
         require(steps[0].get('expected_target_state_ref'))
@@ -276,8 +280,9 @@ def retrieve_knowledge(ledger, task, pending, task_view, *, query='', needs_rout
         for edge in reversed(ledger.transitions):
             if edge.action.get('operation_ref') == pending.action['operation_ref'] and edge.target_state_id not in observed_targets:
                 observed_targets.append(edge.target_state_id)
+    state_order = {sid: i for i, sid in enumerate(ledger.states)}
     local = list(dict.fromkeys([sid for sid in observed_targets if sid not in required] + sorted(neighbours - set(required),
-                  key=lambda sid: (ranked.get(sid, (0, ''))[0], recency.get(sid, -1)), reverse=True)))
+                  key=lambda sid: (ranked.get(sid, (0, ''))[0], recency.get(sid, -1), state_order.get(sid, -1)), reverse=True)))
     control_states = list(dict.fromkeys(sid for card in controls
                          for sid in [*card['known_target_state_refs'], card['state_ref']]))
     global_hits = [sid for sid in dict.fromkeys(control_states + sorted(ranked, key=lambda sid: ranked[sid][0], reverse=True))

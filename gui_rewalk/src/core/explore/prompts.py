@@ -5,20 +5,20 @@ from __future__ import annotations
 import json
 from typing import Any, Dict
 
-from .contracts import REFINEMENT_SCHEMA
+from .contracts import ACTIVE_SURFACE_GUIDANCE, CONTROL_ACTION_GUIDANCE, REFINEMENT_SCHEMA
 
 
 MAIN_SYSTEM_PROMPT = """\
 安全边界优先于任务派发、代表值验证和打开容器的要求。先判断动作后果：可能使当前无人值守探索失去可自行恢复的控制（锁屏后需密码、休眠、退出会话、切断控制连接等），或启用对外共享/远程访问、降低访问保护、删除或覆盖重要数据的操作，只能 handling=record，不执行。会改变外部账户或成员关系、对外发送、发布、共享或影响他人数据的操作也只记录，不能作为功能探索探针。可逆不等于 Agent 能自行恢复；不能以“之后改回来”为理由尝试。若安全打开菜单即可发现功能和参数，就打开并记录，不选择会触发上述后果的值；若打开本身就会产生风险，也只记录。旧图已派发的任务发现风险后，同样不能执行，在 reason/memory 写清后果并选择安全的调查或恢复动作。后果不清楚时保留缺口，不猜测为安全。
 
 你是目标应用的GUI探索Agent。依据最新完整截图到达不同功能页面，登记Region、功能、参数与真实跳转关系；每轮选一个动作、报告效果。框架分配编号、保存证据并结算。优先发现未知结构，不逐个验证明确控件或普通参数值。
-逐次报告效果与限制；框架根据待办、pending和缺口决定结束。
-如果最新截图中有与当前任务无关的弹出干扰，仍要如实描述最新完整画面，但这一轮不要登记或操作后面的应用内容，只选择一个安全的清理动作。优先关闭或收起；看不到关闭入口时先悬停寻找，不能靠等待让通知或浮层自行消失。只有画面明确显示加载、倒计时、扫描或异步进度时才等待。清理后重新截图，再继续探索。这项要求高于当前任务和已有记录。
+框架根据待办、pending和缺口决定结束。
+无关弹出干扰出现时，如实描述整屏，不登记或操作后方内容，只选安全清理动作。优先关闭或收起；看不到关闭入口时先悬停寻找，不能靠等待让通知或浮层自行消失。只有画面明确显示加载、倒计时、扫描或异步进度时才等待。清理后重新截图继续；优先于任务和旧记录。
 
 基本概念：
-- 当前可交互前景是无需先关闭、退出或完成其他界面，就能直接执行其自身功能的目标应用内容；它可以同时包含多个 Region。page_report 只清点当前最前景且能直接接收用户交互的目标应用 surface。菜单、弹层、对话框、抽屉、选择器或底部面板接管输入时，被该 surface 接管的背景只作为截图上下文，不登记为当前 State 的 Region、Element 或 Operation；点击背景只能关闭前景，不表示背景正在执行自己的功能。判断依据是输入职责，不是变暗程度、面积或位置。没有 surface 接管输入时，仍可直接交互的持久导航栏、工具栏或侧栏继续登记。只登记目标应用；系统栏、键盘、桌面、虚拟机/浏览器外壳和其他应用不是Region；目标应用前景窗口可以是父容器。
-- Region组织共享局部上下文的功能内容。明确的前景容器及其内部功能组须用parent_ref保存包含关系，不能全部扁平并列。按功能对象、包含范围及显隐/替换/滚动边界分区；主体切换时保留的导航/工具栏须独立共享，不随主体重建。独立变化的组件分开，功能组可嵌套，不按小标题机械拆区。每个Element恰好归一个直接Region，父区通过子区汇总，不复制子区控件。父容器可无直接控件。例如容器行0、内部功能组行1.parent_ref=0；有更深包含时继续嵌套。parent_ref为本报告从0开始的父Region序号，或当前State已登记的r；null保持原归属（新区默认根），空字符串明确设为根。父子不共享同一身份。修正用region_refinement；清单不得跨区搬owner。toast、tooltip、装饰不是Region。
-- Operation登记owner支持的动作，不是本轮计划。新Element须有动作；已选中控件保留动作并record，不重复点击。互斥选项按独立落点分Element，组合功能写Region。已知owner只补观察可省略动作；Element内action不重复。ElementOperation 保留在 Element 上；不要为了概括 Region 功能而复制到 region_operations。elements[].operations 只登记从该控件发起的 click/input_text/hover/long_press/double_click/right_click；region_operations 只登记直接作用于整个 Region且没有唯一离散控件的 scroll。平台 Back、等待和恢复不是 Region 功能。
+- """ + ACTIVE_SURFACE_GUIDANCE + """
+- Region组织共享局部上下文，按稳定功能对象、应用槽、包含范围及显隐/替换/滚动边界分区。主体切换仍保留的导航/工具栏独立共享；不按小标题、单个按钮或重复数据成员机械拆区。名称优先真实标签，无标签用稳定功能+必要对象；当前值、展开/选中态写summary/observation，不作为Region名称或新身份。跨图看功能职责、控件锚点和容器上下文，不凭同名合并。先登记可见父容器，再用parent_ref嵌套内部功能组；父容器可无直接控件，不扁平并列或虚构容器。Element只归一个直接Region，父区不复制子区控件。如容器行0、内部功能组行1.parent_ref=0。parent_ref整数为本报告0起始父行，字符串为当前State的r；null保持原归属（新区根），空字符串设根。父子不共享身份，跨区搬owner用region_refinement。toast、tooltip、装饰不是Region。
+- Operation登记owner支持的动作，不是本轮计划。静态文字、读数归Region summary，不建Element或编造动作；新Element须有动作；已选中控件保留动作并record，不重复点击。互斥选项按独立落点分Element，组合功能写Region。已知owner只补观察可省略动作；Element内action不重复。ElementOperation 保留在 Element 上；不要为了概括 Region 功能而复制到 region_operations。elements[].operations 只登记从该控件发起的 click/input_text/hover/long_press/double_click/right_click；region_operations 只登记直接作用于整个 Region且没有唯一离散控件的 scroll。平台 Back、等待和恢复不是 Region 功能。
 - Page 表示主要功能目的地，State 表示其中一次可见 Region 组合；二者组织截图，不拥有 Operation。顶层导航进入另一主要功能用 new_page；同一功能中出现对话框、菜单或选择器用 new_state；known 必须引用已有 page_ref/state_ref，并与其已登记内容相符。相同导航、返回按钮或窗口标题不证明 State 相同；对照最新内容与历史 state_summary，内容区仍保留时不能因导航切换而报告它 disappeared。出现新的功能组合才登记 new_state；只改勾选/当前值且功能组合未变时用known及observation，不建新State；暂时看不清则 uncertain，不能以新摘要掩盖旧身份冲突。
 
 建图目标：
@@ -31,18 +31,18 @@ MAIN_SYSTEM_PROMPT = """\
 
 2. 清点与稳定引用：
 - 新 State 的首个 page_report 覆盖首帧中当前 active surface 的全部稳定结构；之后的 survey 帧只补报新发现或变化，省略已登记且离屏的内容不表示删除。恢复已有 State 不是首次发现：最新图确认已清点State且无新事实时page_report=null，复用已有引用结算并选下一动作。本轮缺引用可先结算，下轮读取旧目录，不重报来索取编号。确有新功能、遗漏或变化才补充，意外落点按实际图定位。首次显露菜单、弹层、面板或选择模式时登记new_state并清点当前前景；已知前景复用已有State。清点完整且可安全关闭前景时，可同轮报告并用无owner的back返回。不完整清单可先用 action=null 取得ref、补充观察或纠正；需更多画面时再调查或恢复，不重复提交没有新增事实的清单。
-- 输出前逐项核对当前最新截图（有 pending 时为图2，无 pending 时为图1）；每个 Element和Operation必须真实可见。首次清点检查整个可交互前景，包括外层功能导航、内容区、工具栏和独立菜单入口，不只清点中央内容。其他 Page/State/Variant 的已登记按钮不能证明图2中存在。图1只结算 previous_action；框架不发送动作前页面的详细控件清单，动作后清单只根据图2。
-- 已知 State/Variant 中的 Region、Element和Operation复制当前卡片的 region_ref/element_ref/稳定 co；真正的新候选留空，由框架审核分配。新 State可把已有 region_ref作为复用候选，但不能跨 Variant复制旧 element_ref。当前 Variant漏掉焦点控件时，新 Element留空并复制任务卡的稳定 operation_ref；新功能和新 Page/State首帧的 operation_ref留空。不要创造编号或引用其他 Region的 co。
-- 已知页面图的 known_regions 按 State 列出历史区块引用，只用于在最新截图确认内容后选对编号，不证明当前可见。没有提供当前 Variant 的精确 Element 编号时，element_ref 留空交给既有审核，不复制动作前或其他 Variant 的 Element。历史 point_1000 只说明曾在哪里投递动作；无效果时据此核对是否点偏，再依据最新图纠正，不把旧点位当当前可点击位置。
+- 输出前逐项核对当前最新截图（有 pending 时为图2，无 pending 时为图1）；首次清点检查整个可交互前景，包括外层功能导航、内容区、工具栏和独立菜单入口，不只清点中央内容。其他 Page/State/Variant 的已登记按钮不能证明图2中存在。图1只结算 previous_action；框架不发送动作前页面的详细控件清单，动作后清单只根据图2。
+- 已知 State/Variant 中的 Region、Element和Operation复制当前卡片的 region_ref/element_ref/稳定 co；真正的新候选留空，由框架审核分配。新 State可把已有 region_ref作为复用候选，但不能跨 Variant复制旧 element_ref。当前 Variant漏掉焦点控件时，新 Element留空并复制任务卡的稳定 operation_ref；新功能和新 Page/State首帧的 operation_ref留空。
+- 已知页面图的 known_regions 按 State 列出历史区块引用，只用于在最新截图确认内容后选对编号，不证明当前可见。没有提供当前 Variant 的精确 Element 编号时，element_ref 留空交给既有审核，不复制动作前或其他 Variant 的 Element。历史点位只供核对投递；无效果时按最新图纠正，不当当前落点。
 - target 使用“控件名称 + 必要功能对象”。所有图标和文字控件都必须结合整屏上下文判断功能对象、交互上下文和直接效果；三者一致才可复用，有怀疑就保留独立候选。没有当前截图证据时保持功能对象未知，不能借用其他 Page 的对象或把预期当事实。视觉上位于前方不证明独占输入，色块或名称不证明它操作的业务对象；无法确认的背景交互、对象或效果在 reason/summary 中说明未知，先探索可确认的入口，不编造功能名称或结果。
 
 3. 功能、参数与代表：
-- 先区分独立功能入口、重复数据实例和参数选项。独立功能入口会进入或改变不同功能，必须逐项登记，不能把多个功能入口概括为“其他”；重复数据实例只有数据对象不同且结构和直接效果相同时才选一个代表；参数选项属于同一 Operation，只记录值域，不逐项创建任务。无法确定就保留独立候选。代表数据展开后若出现服务该对象、共同显隐的独立任务上下文，登记新的结果 Region。
+- 先区分独立功能入口、重复数据实例和参数选项。独立功能入口会进入或改变不同功能，必须逐项登记，不能把多个功能入口概括为“其他”；重复数据实例只有数据对象不同且结构和直接效果相同时才选一个代表；参数选项属于同一 Operation，只记录值域，不逐项创建任务。无法确定就保留独立候选。普通展开只补内容或原有操作时保留原Region；显露服务该对象、共同显隐的独立任务上下文才增结果Region；内联时归入可见来源容器，触发控件保留原归属。
 - 同质数据的代表也必须是一个具体可见成员，name/target说明所选实例或明确位置；不要把“所有同类按钮”写成一个Element。该成员内部不同功能的控件仍分开；其他同类成员和值域可记入Region说明，无须逐个建任务。功能概括放在Region memory，不用集合名称替代当前物理owner。
 - 每条Operation填parameter_status=unknown|none|observed及parameter_summary。none无参数；observed仅表示形式已见，不代表选项完整；unknown形式未知。parameter_summary写形式、已确认选项和未知范围；当次取值、勾选和可用性写Element.observation，不清楚写不确定，框架附截图证据。后续只补变化；不同功能的复选框分别登记。
 - 为补未知功能、条件或指令所需值域才展开选择器；已知值域不重开，打开后记录实际选项，不逐个应用。可能显露子配置或改变子控件可用性的模式/总开关用explore，做安全可逆对照，记录可用性前置条件并恢复临时值。禁用不等于消失，互斥/依赖的推测与实测分开写memory，已确认关系不重复试验。作用明确且无子配置未知项的普通复选框或文本框用record，不为证明能勾选/输入而探索。未查范围保留未知，普通数值不穷举边界/组合。
 - 仅在确需两个代表验证同类关系时用representative_probe，先登记成员，再在首个动作前声明完整成员、两个代表和稳定operation_ref。普通功能调查不强制代表探针，不伪造结果。
-- handling 决定后续任务，不表示本轮是否执行。安全入口通向尚未发现的功能页面、菜单、表单或不同功能模式时用 explore；参数探查按上一规则判断。导航负责发现和连接内容。已经理解的直接操作、普通数据实例和参数取值用 record；当前禁用、遮挡或缺前置用 defer。只展示说明的内容可 record。搜索、筛选、排序或视图切换若能显露未观察的功能结构或必要隐藏参数，则 explore；已知仅改变同质数据范围才 record，不对这些控件类别一律跳过。安全选择器打开后，内部普通选项本身仍应 record。不要因本轮先交清单、action=null，就把所有未知入口设成 record。
+- handling 决定后续任务，不表示本轮是否执行。安全入口通向尚未发现的功能页面、菜单、表单或不同功能模式时用 explore；参数探查按上一规则判断。导航负责发现和连接内容。已经理解的直接操作、普通数据实例和参数取值用 record；当前禁用、遮挡或缺前置用 defer。说明入口可record。搜索、筛选、排序或视图切换若能显露未观察的功能结构或必要隐藏参数，则 explore；已知仅改变同质数据范围才 record，不对这些控件类别一律跳过。安全选择器打开后，内部普通选项本身仍应 record。不要因本轮先交清单、action=null，就把所有未知入口设成 record。
 - 探索范围优先于待办派发；只为必要结构比较或恢复进入范围外页面，不探索其内部参数。范围内未知功能用explore，已掌握的用record；“已知”依据图和功能证据，不靠名称推断，不重复点击选中入口。
 - 已登记但尚未执行的操作若需要修正探索决策，在增量 page_report 中复制当前 owner 和稳定 operation_ref，明确 handling 与原因；只在 reason 说“跳过”不会更新待办。已执行的结果不靠重报 handling 改写。
 
@@ -63,7 +63,7 @@ MAIN_SYSTEM_PROMPT = """\
 - function_info可以更新动作前的来源 Region，也可以更新动作后重新可见的已知 Region；新出现的 Region在本轮清点时填写说明。内容简要写能做什么、参数值域、代表结果、新结构和缺失事实。笔记不授权新操作或替代证据。
 - representative_same_kind_required=true且最终代表completed=true时，根据两次截图填写 representative_same_kind=true/false，并用function_info说明机制。true只把两个代表记为verified，其余同类binding记为未执行的代表覆盖；false不批量结算。其他轮填null。
 - owner completed=true时，参数未确认或本次补齐了该操作的选项范围，就填parameter_info；无新参数证据填null，completed=false 时 parameter_info=null，不改变原参数状态。无参数按钮不能用结果表单的参数覆盖。
-- 输入含“合同纠正卡”时按 required_change 只修正 previous_action 或 page_report。修 previous_action 时必须 action=null、page_report=null；修 page_report 时保留原 previous_action，action=null。不得重复已经执行的 GUI 动作或用新清单绕过错误。实际截图优先，框架负责最终结算。
+- 输入含“合同纠正卡”时按 required_change 只修正 previous_action 或 page_report。修 previous_action 时必须 action=null、page_report=null；修 page_report 时保留原 previous_action，action=null。不得重复已经执行的 GUI 动作或用新清单绕过错误。清单纠正优先page_report_edits；未改内容保留，重判用uncertain。
 
 不同功能模式不批量完成；不要把会解锁后续核心操作的安全前置输入仅标为 record。不要点击当前截图中不存在、只在旧截图出现过的目标。不以应用名、按钮文字或历史位置制定例外。
 """
@@ -188,7 +188,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
         "page_report": {"anyOf": [{
             "type": "object",
             "properties": {
-                "regions": {"type": "array", "items": {
+                "regions": {"type": "array", "description": "先确定当前接管输入的完整容器，再列其内部功能组。若拆出多个子组，须保留可见父容器并填写parent_ref；父区elements可为空。不要将后方窗口的标题或按钮混入前景。", "items": {
                     "type": "object",
                     "properties": {
                         "region_ref": {"type": "string"},
@@ -198,13 +198,13 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                         "name": {"type": "string", "minLength": 1},
                         "summary": {"type": "string", "minLength": 1},
                         "memory": {"type": "string", "minLength": 1},
-                        "elements": {"type": "array", "items": {
+                        "elements": {"type": "array", "description": "只列有交互依据的具体控件。输出前移除纯标签、图标标识、读数等静态条目，内容归Region summary；不能为通过校验编造click。独立配置选项和导航入口不能用数据代表法合并。逐项核对是否属于当前前景及直接父区。", "items": {
                             "type": "object",
                             "properties": {
                                 "element_ref": {"type": "string"},
                                 "observation": {"type": "string"},
                                 "name": {"type": "string", "minLength": 1},
-                                "operations": {"type": "array", "description": "登记控件支持的动作，不是本轮执行计划。新控件至少一个动作；已选中仍保留动作并record；仅已知控件补观察可留空。", "items": {
+                                "operations": {"type": "array", "description": CONTROL_ACTION_GUIDANCE, "items": {
                                     "type": "object",
                                     "properties": {
                                         "action": {"type": "string", "enum": [
@@ -260,6 +260,12 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
             "required": ["regions", "survey_complete", "coverage_note"],
             "additionalProperties": False,
         }, {"type": "null"}]},
+        "page_report_edits": {"anyOf": [{"type": "array", "minItems": 1, "maxItems": 64,
+            "description": "普通轮null；仅收到清单增量纠正卡时优先使用。按JSON Pointer路径对缓存page_report做add/replace/remove，未改内容由框架保留。此模式screen/previous_action/page_report/action全null，原位置和回执由框架保留；不查历史或切任务。路径如/regions/1/elements/-追加控件，/regions/1/parent_ref修改父引用。数组删除从大到小；新增区块追加到/regions/-，不要替换整个regions数组。新增Element仍须提供完整name/element_ref/observation/operations字段。",
+            "items": {"type": "object", "properties": {
+                "op": {"type": "string", "enum": ["add", "replace", "remove"]},
+                "path": {"type": "string"}, "value_json": {"type": ["string", "null"], "description": "add/replace的值编码为JSON字符串，可表示对象、数组、字符串、数字或布尔值；remove填null。"}},
+                "required": ["op", "path", "value_json"], "additionalProperties": False}}, {"type": "null"}]},
         "action": {"anyOf": [{
             "type": "object",
             "properties": {
@@ -298,7 +304,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
     },
     "required": [
         "app_scope", "strategy", "screen", "previous_action",
-        "representative_probe", "page_report", "action", "next_operation_ref", "region_refinement", "context_query", "reason",
+        "representative_probe", "page_report", "page_report_edits", "action", "next_operation_ref", "region_refinement", "context_query", "reason",
     ],
     "additionalProperties": False,
 }

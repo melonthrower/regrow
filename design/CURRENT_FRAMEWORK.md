@@ -1,5 +1,11 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-10：新增可空`page_report_edits`同帧清单增量纠正。解析/分区预审错误可保留合法位置提议与未提交清单，模型只编辑指定字段，未改内容由框架保留；严格API使用value_json，原ledger v7不变。编辑受帧/Attempt绑定及原提交/身份/结算检查约束，不改GUI证据，见[增量纠正](modules/explore_kernel/report_edits.md)。Luna-only复杂页仍不稳定；当前仓库openai_api私有配置已切为gpt-5.6-sol/medium。17张保存图及定点身份重放的12项核心检查通过，仍有局部控件归属和未见内容限制，不声明总体错误率或实机遍历验收。
+
+2026-09-10：内置模型的新Region/控件清单在入账前增加`partition_review.py`视觉预审，检查前景归属、容器层级、同质成员拆分及物理控件集合误报。沿用Region审核角色和原纠错/HTTP预算，通常增加一次调用；纯已知区块确认不调用，相同图/提案缓存审核结果。通过才继续原位置/清单提交，不替代跨屏Region/Operation身份审核。恢复检索以最近历史State作为共享Region邻居锚点，不绑定实时位置、不伪造边。详见page_inventory及knowledge_retrieval。
+
+2026-09-10：已清点State的跨图复用增加视觉核验：内置模型沿用Region身份审核角色对照旧新完整图，拒绝用旧Region引用组合掩盖新增功能。新State与字节相同图不新增调用；不同图的已知复用会增加核验，受原纠错/HTTP预算约束。新增入口state_review.py，位置/错误/证据合同见[位置模块](modules/explore_kernel/location.md)。通用分区、描述词改称与父子候选已有保存帧正反例；证据边界见本月日志，整体泛化准确率未验。
+
 2026-09-10：主Agent历史上下文已改为来源/共享Region邻居、少量本地文字检索的控件/操作卡和State辅助卡，不再每轮携带全局索引。可选context_query支持只读补查，保留pending；检索历史和动态主请求分别有UTF-8字节预算，超限停止而不裁剪必要证据。Region候选降低名称影响，联合不同控件锚点及父容器说明，邻居优先后再截断；最终身份仍须截图审核。详见[本地知识检索](modules/explore_kernel/knowledge_retrieval.md)，错误样本和有限验证不代表全应用验收。
 
 2026-09-10：主回复新增可选region_refinement分区修正提议。已确认位置且无pending时，可把旧粗区块的具体控件摘成共享子Region；既有Region/Operation角色按需审核，原子更新工作图，保留原始动作/局部结果及预算。普通轮不新增调用，不设独立工具服务。保存VLC案例两来源各8个菜单控件修正通过，尚未实机连续验收；详见[分区修正](modules/explore_kernel/region_refinement.md)。

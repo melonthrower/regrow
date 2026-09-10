@@ -245,3 +245,23 @@ def test_symbol_label_is_not_an_empty_match_for_every_control():
     assert retrieve_controls(ledger,{'label':'+','region_ref':'r1'})==[]
     ledger.elements['el1'].name='+'
     assert retrieve_controls(ledger,{'label':'+','region_ref':'r1'})[0]['element_ref']=='el1'
+
+
+def test_resume_uses_recent_state_as_shared_region_anchor_without_inventing_location():
+    from gui_rewalk.src.core.explore.knowledge_retrieval import retrieve_knowledge
+    from gui_rewalk.src.core.explore.models import RegionVariant
+    ledger = _seed_ledger()
+    ledger.states['s2'] = PageState('s2','p1','Changed content','Expanded content','second.png',
+                                  region_occurrence_ids=['ro2'],survey_complete=True)
+    ledger.pages['p1'].state_ids.append('s2')
+    ledger.region_variants['rv2'] = RegionVariant('rv2','r1')
+    ledger.occurrences['ro2'] = replace(ledger.occurrences['ro1'],occurrence_id='ro2',state_id='s2',variant_id='rv2')
+    ledger.regions['r1'].occurrence_ids.append('ro2')
+    ledger.states['s99'] = PageState('s99','p1','Unrelated','No shared component','other.png')
+    ledger.current_state_id = ''
+    ledger.current_page_id = ''
+    ledger.event('resume_region_rediscovery_completed',state_id='s2')
+    result = retrieve_knowledge(ledger,None,None,{},needs_route=False,rediscovering=True)
+    assert [s['state_ref'] for s in result['states']] == ['s2','s1']
+    assert result['connections'] == []
+    assert ledger.current_state_id == ''

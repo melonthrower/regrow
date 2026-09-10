@@ -947,7 +947,7 @@ def apply_region_identity_result(
               }):
             raise ValueError(
                 f"Region {current}: trigger_or_result requires an explicit causal direction；"
-                "causal_relation 用 known_operation_reveals_current 或 current_operation_reveals_known；证据不足改 uncertain，不要猜方向。")
+                "有真实动作证据时causal_relation用known_operation_reveals_current或current_operation_reveals_known；无证据时不要保留trigger_or_result。边界明确不同改component_relation=different_component，causal_relation=none或uncertain；身份也不清楚时decision/component_relation/causal_relation都设uncertain。")
         elif (decision == "separate"
               and causal_relation not in {
                   "none", "uncertain", "known_operation_reveals_current",

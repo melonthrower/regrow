@@ -22,6 +22,7 @@ class EvidenceRuntime:
                 if not self.driver.scope_ok():status='foreground_lost';break
                 frame=self.driver.observe();context=self.store.context()
                 context['goal']=self.goal
+                context['image_order']='If two images: first is before/comparison, last is CURRENT. If one: it is CURRENT.'
                 try:
                     width,height=Image.open(io.BytesIO(frame)).size
                     context['coordinate_system']=dict(image_width=width,image_height=height,instruction='输出0..1000归一化坐标：x=像素x/图宽*1000，y=像素y/图高*1000；不要把像素y直接当归一化y。')
@@ -34,7 +35,7 @@ class EvidenceRuntime:
                 self.calls+=1;folder=self.store.root/'calls'/f'{self.calls:04d}';folder.mkdir(parents=True)
                 before_image=(Path(self.store.frames[int(self.store.pending['before'][1:])-1]['image']).read_bytes()
                     if self.store.pending else previous_image)
-                images=[frame]+([before_image] if before_image is not None else [])
+                images=([before_image] if before_image is not None else [])+[frame]
                 for i,image in enumerate(images):(folder/f'input_{i}.png').write_bytes(image)
                 self.store.write(str(folder.relative_to(self.store.root)/'request.json'),dict(system=PROMPT,input=context,schema=SCHEMA))
                 print('CALL',self.calls,flush=True)

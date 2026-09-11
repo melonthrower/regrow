@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-11：仅新evidence_explore增加surface_kind/receipt.intent、输入层框校验及重复未达成动作限制；历史输入精简为区块摘要，双图采用before在前/CURRENT最后。VLC滚动/分类真实路径仍需监督，后续保存帧纠正有正例，未替换旧内核或声明稳定遍历。详见[新内核合同](modules/evidence_explore.md)。
+
 2026-09-11：新增独立入口`run_evidence_explore.py`及`core/evidence_explore/`：一轮模型调用组织当前观察、唯一动作回执和可选Region/功能记录；框架管理编号、投递及来源。桌面Luna试验已得到VLC参数/样式条件记录，仍有模态语义和层级缺口，未替换旧内核。新产物evidence_explore.v1与旧ledger分离，详见[独立证据内核](modules/evidence_explore.md)。
 
 2026-09-11：正式模块化CLI新增显式`--defer-partition-review`（默认False），整页分区预审可延后并形成持久质量gap，已有控件探索与原身份/动作核验继续；未复核图不能宣称complete。详见[清单合同](modules/explore_kernel/page_inventory.md)与[运行产物](modules/explore_kernel/runtime_and_artifacts.md)。

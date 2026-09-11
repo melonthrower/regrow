@@ -4,7 +4,7 @@ from gui_rewalk.src.core.evidence_explore.records import EvidenceStore
 
 
 def reply():
-    return dict(surface='Example',surface_box=[0,0,1000,1000],controls=[dict(key='open',label='Open',function='Open panel',box=[10,10,100,100],state='enabled')],
+    return dict(surface='Example',surface_kind='page',surface_box=[0,0,1000,1000],controls=[dict(key='open',label='Open',function='Open panel',box=[10,10,100,100],state='enabled')],
         receipt=None,regions=[dict(key='panel',name='Panel',parent='',controls=['open'],description='Main controls')],claims=[],links=[],
         action=dict(kind='click',point=[50,50],direction='',reason='Inspect panel'),uncertain=[])
 
@@ -110,7 +110,7 @@ def test_receipt_correction_keeps_original_before_image(tmp_path):
             self.count+=1;r=reply()
             if self.count==2:r['receipt']=None
             if self.count==3:
-                assert kwargs['screenshots'][1]==b'before'
+                assert kwargs['screenshots']==[b'before',b'after']
                 r['receipt']=dict(outcome='changed',description='Changed');r['action']['kind']='stop'
             return r
     result=EvidenceRuntime(driver=Driver(),agent=Agent(),output=tmp_path,goal='inspect',max_calls=3).run()
@@ -153,3 +153,56 @@ def test_missing_receipts_stop_after_one_local_correction(tmp_path):
     result=EvidenceRuntime(driver=Driver(),agent=Agent(),output=tmp_path,goal='inspect',max_calls=16).run()
     assert result['status']=='local_correction_limit'
     assert result['model_calls']==3 and result['delivered_actions']==1 and result['pending']=='a1'
+
+
+def test_changed_screen_does_not_mean_intent_met(tmp_path):
+    store=EvidenceStore(tmp_path);_,action=store.accept(reply(),b'before')
+    a=store.plan(action);store.delivered(a['ref'])
+    raw=reply();raw['receipt']=dict(outcome='changed',intent='not_met',description='Only popup dismissed; target unchanged')
+    store.accept(raw,b'after')
+    assert store.attempts[0]['intent']=='not_met'
+    assert store.attempts[0]['outcome']=='changed'
+
+
+def test_two_failed_same_point_actions_block_third_but_allow_recovery(tmp_path):
+    store=EvidenceStore(tmp_path);_,action=store.accept(reply(),b'first')
+    for i in range(2):
+        a=store.plan(action);store.delivered(a['ref'])
+        raw=reply();raw['receipt']=dict(outcome='unchanged',intent='not_met',description='No effect')
+        obs,action=store.accept(raw,bytes([i]))
+    assert action is None and 'same location' in obs['action_error']
+    raw=reply();raw['action']['kind']='back'
+    obs,action=store.accept(raw,b'recovery')
+    assert action and action['kind']=='back'
+
+
+def test_partial_background_control_cannot_cross_popup_boundary(tmp_path):
+    raw=reply();raw['surface_kind']='popup';raw['surface_box']=[40,40,80,80]
+    store=EvidenceStore(tmp_path);obs,action=store.accept(raw,b'popup')
+    assert action is None and 'input surface' in obs['action_error']
+    assert obs['controls'][0]['in_surface'] is False
+
+
+@pytest.mark.parametrize('missing',[False,True])
+def test_unknown_surface_blocks_click(missing,tmp_path):
+    raw=reply();raw['surface_kind']='unknown'
+    if missing:raw.pop('surface_kind')
+    obs,action=EvidenceStore(tmp_path).accept(raw,b'frame')
+    assert action is None and 'input surface unknown' in obs['action_error']
+
+
+def test_context_separates_historical_regions_from_current_controls(tmp_path):
+    store=EvidenceStore(tmp_path);store.accept(reply(),b'first')
+    context=store.context()
+    assert 'controls' not in context['previous']
+    assert 'control_refs' not in context['previous']['regions'][0]
+    assert context['previous']['regions'][0]['key']=='panel'
+
+
+def test_receipt_correction_uses_latest_error_with_original_before(tmp_path):
+    store=EvidenceStore(tmp_path);_,a=store.accept(reply(),b'before')
+    a=store.plan(a);store.delivered(a['ref'])
+    store.accept(reply(),b'after')
+    context=store.context()
+    assert context['previous']['ref']=='f1'
+    assert context['correction']['receipt']

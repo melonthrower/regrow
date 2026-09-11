@@ -38,9 +38,10 @@ class EvidenceStore:
         controls=[]
         for i,c in enumerate(raw['controls']):
             if not valid_box(c['box']):raise ValueError(f'invalid control box {i}')
-            controls.append(dict(deepcopy(c),ref=f'{ref}:c{i}'))
+            controls.append(dict(deepcopy(c),ref=f'{ref}:c{i}',in_surface=(
+                inside(c['box'][:2],raw['surface_box']) and inside(c['box'][2:],raw['surface_box']))))
         obs=dict(ref=ref,image=str(folder/'image.png'),image_sha256=hashlib.sha256(image).hexdigest(),
-            surface=raw['surface'],surface_box=raw['surface_box'],controls=controls,regions=[],claims=[],links=[],
+            surface=raw['surface'],surface_kind=raw.get('surface_kind','unknown'),surface_box=raw['surface_box'],controls=controls,regions=[],claims=[],links=[],
             uncertain=deepcopy(raw['uncertain']),note_errors=[],receipt_error='',action_error='')
         comparison=(self.frames[int(self.pending['before'][1:])-1] if self.pending else self.frames[-1] if self.frames else None)
         settled=''
@@ -50,7 +51,7 @@ class EvidenceStore:
                 obs['receipt_error']='Receipt required for the delivered pending attempt'
             else:
                 settled=self.pending['ref']
-                self.pending.update(status='observed',after=ref,outcome=receipt['outcome'],description=receipt['description'])
+                self.pending.update(status='observed',after=ref,outcome=receipt['outcome'],intent=receipt.get('intent','uncertain'),description=receipt['description'])
                 self.write(f'actions/{settled}/observed.json',self.pending)
                 self.pending=None
         elif receipt:
@@ -94,6 +95,7 @@ class EvidenceStore:
                 matches=[c for c in controls if inside(a['point'],c['box'])]
                 if len(matches)!=1:raise ValueError('click must match exactly one current control')
                 c=matches[0]
+                if not c['in_surface']:raise ValueError('control crosses current input surface')
                 if c['state'] in {'disabled','unknown'}:raise ValueError('control unavailable or uncertain')
                 if not inside(a['point'],c['box']) or not inside(a['point'],obs['surface_box']):raise ValueError('click outside current control/surface')
                 a['owner']=c['ref']
@@ -102,6 +104,15 @@ class EvidenceStore:
                 a['owner']=''
             elif a['kind'] in {'back','observe','stop'}:a['owner']=''
             else:raise ValueError('unknown action')
+            if a['kind'] in {'click','scroll'} and raw.get('surface_kind','unknown')=='unknown':
+                raise ValueError('input surface unknown; observe or recover first')
+            if a['kind'] in {'click','scroll'} and len(self.attempts)>=2:
+                recent=self.attempts[-2:]
+                if all(x['status']=='observed' and x.get('intent','uncertain')!='met'
+                       and x['action']['kind']==a['kind'] and x['action']['direction']==a['direction']
+                       and sum((x['action']['point'][i]-a['point'][i])**2 for i in (0,1))<=25**2
+                       for x in recent):
+                    raise ValueError('two unresolved attempts at the same location; recover or choose a different target')
             a['frame']=ref;action=a
         except ValueError as exc:obs['action_error']=str(exc)
         self.frames.append(obs);self.write(f'frames/{ref}/observation.json',obs);self.flush()
@@ -126,10 +137,11 @@ class EvidenceStore:
     def context(self):
         previous=(self.frames[int(self.pending['before'][1:])-1] if self.pending else self.frames[-1] if self.frames else None)
         return dict(pending=self.pending,previous=None if not previous else dict(ref=previous['ref'],surface=previous['surface'],
-            regions=previous['regions'],controls=[dict(ref=c['ref'],label=c['label'],function=c['function'],state=c['state']) for c in previous['controls']]),
-            history=[dict(ref=a['ref'],status=a['status'],reason=a['action']['reason'],description=a.get('description','')) for a in self.attempts[-12:]],
+            regions=[{key:r[key] for key in ('key','ref','name','parent','description')} for r in previous['regions']],
+            provenance='historical comparison only; not current visibility'),
+            history=[dict(ref=a['ref'],status=a['status'],reason=a['action']['reason'],intent=a.get('intent','uncertain'),description=a.get('description','')) for a in self.attempts[-12:]],
             facts=[dict(frame=c['frame'],basis=c['basis'],text=c['text']) for f in self.frames for c in f['claims']][-12:],
-            correction=None if not previous else dict(receipt=previous['receipt_error'],action=previous['action_error'],notes=previous['note_errors']))
+            correction=None if not self.frames else dict(receipt=self.frames[-1]['receipt_error'],action=self.frames[-1]['action_error'],notes=self.frames[-1]['note_errors']))
 
     def flush(self):
         self.write('records.json',dict(schema='evidence_explore.v1',frames=self.frames,attempts=self.attempts,pending=self.pending))
@@ -148,5 +160,5 @@ class EvidenceStore:
             for link in f['links']:lines.append(f'\n- 关系候选：{link["current_ref"]} {link["relation"]} {link["previous_region"]}；{link["description"]}')
             for gap in f['uncertain']+f['note_errors']:lines.append(f'\n- 未确认：{gap}')
             for a in self.attempts:
-                if a.get('after')==f['ref']:lines.append(f'\n- 动作回执 {a["ref"]}：{a["outcome"]}；{a["description"]}')
+                if a.get('after')==f['ref']:lines.append(f'\n- 动作回执 {a["ref"]}：画面{a["outcome"]}，意图{a.get("intent","uncertain")}；{a["description"]}')
         (self.root/'RECORDS.md').write_text('\n'.join(lines)+'\n')

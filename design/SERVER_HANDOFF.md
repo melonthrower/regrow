@@ -1,5 +1,7 @@
 # 服务器续接工作
 
+2026-09-11最新新内核试验：evidence_scroll_live_20260911实际完成滚动→Audio→Interface→Cancel，现为VLC主窗口，pending为空。模型误判Cancel失败而提出a5，已监督停止；a5仅planned，未执行，不能恢复投递。后续evidence_recovery_probe/evidence_context_probe/evidence_order_probe_20260911均保存帧复测，零新GUI，不能当实时恢复源。新内核无实时resume，旧框架保持原样。
+
 2026-09-11最新独立内核试验：VLC Simple Preferences已Cancel退出；操作员重开确认Native与When minimized恢复后再次Escape关闭，现在为播放器主界面。证据在artifacts/traversal_goal_20260909/evidence_core_vlc_20260911_v5及preparation/restoration目录。v5无pending；v3早期失败记录中的pending仅为历史错误，不可当当前可恢复动作。新内核无实时resume支持，不能将其records.json交给旧ExplorationRuntime。
 
 2026-09-11最新实机：VLC仍保留原VM，已完成隔离菜单试验，最终菜单关闭回播放器，3个新动作全部结算，pending为空。新账本仅在artifacts/traversal_goal_20260909/deferred_partition_live_20260911_continue，不是旧batch15的延续；不要拿旧账本位置当当前菜单仍打开。启用defer_partition_review，结果partial/action_limit并保留质量gap；11次Luna HTTP含一次计数器故障前的调用。见该目录REPORT.md和audit.json。

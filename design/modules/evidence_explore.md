@@ -4,12 +4,12 @@
 
 ## 最小合同
 
-- protocol.py：一次调用报告当前surface/controls、唯一pending的结果、下一动作，以及可选regions/claims/links。控件及区块使用本轮语义key；不让模型计算数组编号或回填动作编号。图1当前、图2对应动作before；纠正回执时仍保留真正原before，不被中间错误帧替换。
-- records.py：框架分配f:c/r、a编号；截图/原回复不可变。planned、delivered、observed分别写文件；投递异常记delivery_unknown并停止，不写成动作成功。唯一pending由框架自动绑定回执，changed仅表示模型报告观察到变化，不等于目标功能完成。
-- 点击point以0..1000表示，框架在本帧控件box中唯一匹配owner；落点在前景之外、多个box重叠、disabled/unknown都会拒绝。框架提供实际图宽高与归一化说明。几何通过不能证明模型没看错按钮，尤其模态背景仍依赖视觉识别，当前实机采用开发者监督。
+- protocol.py：一次调用报告当前surface/controls、唯一pending的结果、下一动作，以及可选regions/claims/links。控件及区块使用本轮语义key；不让模型计算数组编号或回填动作编号。图片按时间排列：有两图时before/比较图在前，CURRENT在最后；单图就是当前。纠正回执时仍保留真正原before，同时发送最新错误，不被中间错误帧替换。
+- records.py：框架分配f:c/r、a编号；截图/原回复不可变。planned、delivered、observed分别写文件；投递异常记delivery_unknown并停止，不写成动作成功。唯一pending由框架自动绑定回执，changed仅表示模型报告观察到变化；receipt.intent用met/not_met/uncertain独立描述动作意图是否达成，旧数据缺失时保留uncertain，不把changed当成功。
+- 点击point以0..1000表示，框架在本帧控件box中唯一匹配owner；surface_kind区分page/dialog/popup/unknown，surface_box只描述当前接管输入层；控件框任何部分越出输入层、落点在前景之外、多个box重叠、disabled/unknown都会拒绝。输入层unknown或缺失时不能click/scroll，仍可观察或Back恢复。框架提供实际图宽高与归一化说明。几何通过不能证明模型没看错按钮，尤其模态背景仍依赖视觉识别，当前实机采用开发者监督。
 - Region父引用、控件归属或claim/link引用错误仅隔离对应notes，不丢弃观察/合法回执、不阻塞其他可定位动作。重复语义key的引用不可靠，但唯一落点对应的物理控件仍可操作。历史Region key严格在输入比较帧内解析成全限定ref，不按相似名称自动合并。
 - claims区分visible/action/hypothesis，action须有当前已投递动作及changed回执支持，否则降为hypothesis；其文字仍是模型结论，不是独立真值审核。未知控件引用的claim保留raw并从接纳notes隔离。links始终identity_verified=false，尚不构成跨帧共享控件/操作或因果任务图。
-- 每帧一调用，不强制第二审核器。动态上下文仅比较帧、最近12动作摘要/12条事实，上限24000 UTF-8字节；每回复最多32控件、10区块、6条claim/6条link，未清点部分须保留未知。API输出6500 token；最多16调用/12动作，最后一次调用不再投递动作以预留回执。连续两个本地动作/回执错误停止，不无限格式重答。
+- 每帧一调用，不强制第二审核器。动态上下文仅比较帧的区块摘要（不再复制旧控件清单）、最近12动作意图/结果摘要与12条带帧来源的事实，上限24000 UTF-8字节；每回复最多32控件、10区块、6条claim/6条link，未清点部分须保留未知。API输出6500 token；最多16调用/12动作，最后一次调用不再投递动作以预留回执。连续两个本地动作/回执错误停止，不无限格式重答。相邻两次已观察动作均未确认意图达成时，第三次同click/scroll、同方向且距两次落点均不超过25归一化单位的请求被拒绝；可改变目标或Back恢复，不复用跨帧owner编号推断同一控件。
 
 ## 产物与边界
 
@@ -24,3 +24,9 @@ records.json及RECORDS.md包含逐帧区块、物理控件、自然语言功能/
 全开发16HTTP/5个Agent GUI动作（含一次早期无效果导航）/3个操作员GUI动作，预算未超。失败也保留：v2输出近上限未解析且原transport body未保存；v3旧动作编号回填反复失败；v4数组控件编号错位被几何检查拒绝。最终代码去除这些编号责任，并使用语义key和唯一落点。源码及原文在evidence_core_vlc_20260911_v2..v5；基于v5原始证据的derived_final_parser是零调用/零GUI的派生视图，不改原记录。
 
 仍有语义错误：v5 f2把实际展开的下拉说成已收起，且把背景首选项控件当可交互；可见值域记录本身正确。部分父子层级不足，互斥/条件主要是快照和动作描述，未编译成独立约束。滚动固定底栏、Audio分类复用和下游任务执行未验证。不得把一次changed或引用校验当准确率验收。完整报告见artifacts/traversal_goal_20260909/evidence_core_vlc_20260911_v5/REPORT.md。
+
+## 恢复与滚动/分类试验
+
+2026-09-11：新增上述输入层、意图与重复失败边界，并修正反馈及双图时序。VLC实际滚动、Audio、返回Interface、Cancel四动作已执行，记录了内容替换与导航/底栏保留候选。但模型漏掉滚动后新增metadata控件，Cancel已成功却误读旧图为当前并请求重复，a5被监督阻止，仅为planned。最终无pending；尚未无监督稳定。
+
+后续精简历史和调整before→current顺序的保存帧复测正确识别关闭后主窗口、metadata和展开中的popup；旧“仅收起菜单”图被区分为changed/not_met。最新时序/上下文修正仅保存帧验证，未重跑全段GUI，不能据有限开发样例证明总体错误率或把改进全部归因单一因素。合计11HTTP、53614输入/17091输出token、4 Agent GUI+1操作员准备；56测试通过。证据见evidence_scroll_live_20260911/REPORT.md与audit.json。旧探索内核保持不变，无迁移/替换。

@@ -23,6 +23,13 @@ class EvidenceStore:
         path.write_text(json.dumps(value,ensure_ascii=False,indent=2)+'\n')
 
     def accept(self,raw,image):
+        # Reject malformed semantic geometry before allocating an observation frame.
+        for i,c in enumerate(raw['controls']):
+            if 'context_box' in c:
+                context=c['context_box']
+                if not valid_box(context) or not (inside(c['box'][:2],context) and inside(c['box'][2:],context)
+                        and inside(context[:2],raw['surface_box']) and inside(context[2:],raw['surface_box'])):
+                    raise ValueError(f'invalid semantic context box {i}')
         ref=f'f{len(self.frames)+1}';folder=self.root/'frames'/ref;folder.mkdir(parents=True)
         (folder/'image.png').write_bytes(image);self.write(f'frames/{ref}/raw.json',raw)
         if not valid_box(raw['surface_box']):raise ValueError('invalid surface box')

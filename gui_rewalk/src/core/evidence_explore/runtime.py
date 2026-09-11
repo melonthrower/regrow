@@ -12,7 +12,7 @@ class EvidenceRuntime:
     def __init__(self,*,driver,agent,output,goal,max_calls=16,max_actions=12,before_action=None):
         self.driver=driver;self.agent=agent;self.store=EvidenceStore(output);self.goal=goal
         self.max_calls=max_calls;self.max_actions=max_actions;self.before_action=before_action
-        self.calls=0;self.actions=0
+        self.calls=0;self.actions=0;self.registration_error=''
 
     def run(self):
         previous_image=None;status='call_limit';error='';consecutive_errors=0
@@ -22,6 +22,7 @@ class EvidenceRuntime:
                 if not self.driver.scope_ok():status='foreground_lost';break
                 frame=self.driver.observe();context=self.store.context()
                 context['goal']=self.goal
+                if self.registration_error:context['registration_correction']=self.registration_error
                 context['image_order']='If two images: first is before/comparison, last is CURRENT. If one: it is CURRENT.'
                 try:
                     width,height=Image.open(io.BytesIO(frame)).size
@@ -41,7 +42,16 @@ class EvidenceRuntime:
                 print('CALL',self.calls,flush=True)
                 raw=self.agent._call(role='evidence_explore',system_prompt=PROMPT,user_prompt=prompt,screenshots=images,response_schema=SCHEMA)
                 self.store.write(str(folder.relative_to(self.store.root)/'response.json'),raw)
-                obs,action=self.store.accept(raw,frame)
+                try:
+                    obs,action=self.store.accept(raw,frame)
+                except ValueError as exc:
+                    if 'semantic context' not in str(exc):raise
+                    self.registration_error=str(exc)
+                    self.store.write(f'calls/{self.calls:04d}/validation_error.json',dict(error=self.registration_error))
+                    consecutive_errors+=1
+                    if consecutive_errors>=2:status='local_correction_limit';break
+                    continue
+                self.registration_error=''
                 previous_image=frame
                 if action is None:
                     consecutive_errors+=1

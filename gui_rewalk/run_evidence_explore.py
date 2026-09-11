@@ -11,6 +11,7 @@ from gui_rewalk.src.core.explore import agent as transport
 from gui_rewalk.src.core.explore.api_config import load_explore_api_config,local_explore_api_config_path
 from gui_rewalk.src.core.evidence_explore.runtime import EvidenceRuntime
 from gui_rewalk.src.core.evidence_explore.protocol import PROMPT
+from gui_rewalk.src.core.evidence_explore.route import KnownRoute,RouteRuntime
 from gui_rewalk.src.core.evidence_explore.response import final_response_body
 
 
@@ -20,8 +21,12 @@ def main():
     p.add_argument('--server-port',type=int,required=True);p.add_argument('--output',required=True)
     p.add_argument('--max-calls',type=int,default=16);p.add_argument('--max-actions',type=int,default=12)
     p.add_argument('--repaint-active',action='store_true');p.add_argument('--supervised',action='store_true')
+    p.add_argument('--known-records',help='Existing evidence records for explicitly selected navigation replay')
+    p.add_argument('--route-attempts',help='Comma-separated observed navigation attempts in execution order')
     args=p.parse_args()
-    if not 1<=args.max_calls<=16 or not 0<=args.max_actions<=12:p.error('prototype budget: calls 1..16; actions 0..12')
+    if bool(args.known_records)!=bool(args.route_attempts):p.error('--known-records and --route-attempts are required together')
+    route=(KnownRoute.from_records(json.loads(Path(args.known_records).read_text()),args.route_attempts.split(',')) if args.known_records else None)
+    if not (0 if route else 1)<=args.max_calls<=16 or not 0<=args.max_actions<=12:p.error('prototype budget: calls 1..16 (known route permits 0); actions 0..12')
     out=Path(args.output).resolve();out.mkdir(parents=True,exist_ok=False)
     from gui_rewalk.env.desktop_gui_gen_env import DesktopGUIGenEnv
     from gui_rewalk.env.osworld_reload import PythonController
@@ -75,7 +80,8 @@ time.sleep(.5)
             if (out/'STOP').exists():return False
             time.sleep(.2)
         return not (out/'STOP').exists()
-    runtime=EvidenceRuntime(driver=Driver(),agent=agent,output=out,goal=args.goal,max_calls=args.max_calls,max_actions=args.max_actions,before_action=approve)
+    runtime=(RouteRuntime(driver=Driver(),agent=agent,route=route,output=out,max_calls=args.max_calls,max_actions=args.max_actions,before_action=approve)
+        if route else EvidenceRuntime(driver=Driver(),agent=agent,output=out,goal=args.goal,max_calls=args.max_calls,max_actions=args.max_actions,before_action=approve))
     native=transport.requests.post;http=[];native_call=agent._call
     def call(**kwargs):
         used=False
@@ -109,7 +115,7 @@ time.sleep(.5)
         finally:transport.requests.post=native
     agent._call=call
     runtime.store.write('condition.json',dict(app=args.app,goal=args.goal,max_calls=args.max_calls,max_actions=args.max_actions,
-        model=agent.model,reasoning_effort=agent.reasoning_effort,supervised=args.supervised,repaint_active=args.repaint_active,
+        mode='known_route' if route else 'explore',route_attempts=args.route_attempts,model=agent.model,reasoning_effort=agent.reasoning_effort,supervised=args.supervised,repaint_active=args.repaint_active,
         source_hashes={str(f):hashlib.sha256(f.read_bytes()).hexdigest() for f in Path('gui_rewalk/src/core/evidence_explore').glob('*.py')}))
     for f in Path('gui_rewalk/src/core/evidence_explore').glob('*.py'):(out/f.name).write_bytes(f.read_bytes())
     result=runtime.run();(out/'final.png').write_bytes(env._get_obs()['screenshot'])

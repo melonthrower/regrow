@@ -6,7 +6,7 @@ I={'type':'integer'}
 BOX={'type':'array','items':I,'minItems':4,'maxItems':4}
 POINT={'type':'array','items':I,'minItems':2,'maxItems':2}
 INDICES={'type':'array','items':T}
-CONTROL=obj(dict(key=T,label=T,function=T,box=BOX,state={'type':'string','enum':['enabled','disabled','selected','unselected','unknown']}))
+CONTROL=obj(dict(key=T,label=T,function=T,box=BOX,context_box=BOX,state={'type':'string','enum':['enabled','disabled','selected','unselected','unknown']}))
 REGION=obj(dict(key=T,name=T,parent=T,controls=INDICES,description=T))
 CLAIM=obj(dict(text=T,basis={'type':'string','enum':['visible','action','hypothesis']},controls=INDICES))
 LINK=obj(dict(current_region=T,previous_region=T,relation={'type':'string','enum':['same_component','replaces']},description=T))
@@ -19,7 +19,7 @@ PROMPT='''你是GUI探索者。根据真实截图发现可操作内容、功能�
 输出简短：每个function一句短语，claims最多6条，regions最多10个，controls最多32个；不够时在uncertain注明未清点部分。准备导航阶段只列进入目标所需的少量控件，不清点整个主窗口。
 图片按时间排列：有两图时，图1是动作前/历史比较，图2（最后一张）才是当前图；只有一图时它是当前图。先看最后一张图确认当前接管输入的应用前景；菜单/对话框接管时不登记后方窗口、系统栏、键盘。surface_box和控件box均为0..1000坐标[x1,y1,x2,y2]。
 先独立判断最后一张图的输入层surface_kind：page普通页面、dialog对话框、popup下拉/菜单、unknown不能确认；surface_box只框当前接管输入的那一层。下拉选项仍展开就是popup，不能因下一步想点背景而报告已收起。需操作后方内容时先back收起，再根据新图定位。
-到达目标功能表面之前，准备导航可只登记与目标有关的控件；到达后清点当前可见的独立功能。controls逐个列出可直接定位的物理控件，label优先真实文字，无文字留空，function写功能；不要把一组按钮合成一个控件。静态标题归regions/claims。控件状态必须以当前图为准，不因软件惯例补出按钮；看不清写unknown。每个box应包住该控件的实际点击区域。
+到达目标功能表面之前，准备导航可只登记与目标有关的控件；到达后清点当前可见的独立功能。controls逐个列出可直接定位的物理控件，label优先真实文字，无文字留空，function写功能；不要把一组按钮合成一个控件。静态标题归regions/claims。控件状态必须以当前图为准，不因软件惯例补出按钮；看不清写unknown。每个box应包住该控件的实际点击区域。context_box是能辨认控件功能的最小语义范围，必须包含box；复选框/开关等无意义图形必须连同对应标签一起框入，必要时包含相关小标题，不得只登记裸方框，也不要包含无关控件或整页。图标本身足以唯一表达功能时context_box可等于box。context_box用于身份重识别，box用于点击，两者都属于当前输入层。
 receipt只在pending非空时填写结果和描述，框架自动关联唯一待结算动作，不输出编号。比较实际投递动作及两图，描述直接可见变化；changed不代表全部任务完成。不能把仅投递、悬停或框架预期写成已生效。没有pending填null。
 receipt.intent单独核对pending.action.reason所述意图是否达成：met/not_met/uncertain。点击目标只收起遮挡菜单时，可以outcome=changed但intent=not_met，不能记成目标功能成功。依据当前图说明实际结果；未达成时先核对前景/坐标或恢复，避免原样反复点击。
 action点击只填写当前目标point，框架通过落点唯一匹配当前控件，不填写或计算控件编号。point须在目标box和前景内；back/observe/stop的point=[0,0]，scroll填写前景内落点及up/down。当前控件无需等待历史身份确认即可提出操作。禁用或定位不确定不能点击，禁止保存/重置/删除/联网提交，除非目标明确授权；实验的临时选择需要恢复并安全取消。

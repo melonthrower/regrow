@@ -42,3 +42,7 @@ records.json及RECORDS.md包含逐帧区块、物理控件、自然语言功能/
 用户提出批量像素锚点，已仅读取现有anchors.py做零调用/零GUI可行性检查：人工选Clock导航文字点，15次跨屏匹配10接受且位置正确、5拒绝（主要选中样式变化）；固定布局/分辨率样本，非总体准确率。新框架尚未批量存储或执行锚点，不把参考图像匹配当作前景可交互或动作成功证明。
 
 新内核可选区块全景工具已接入run_region_panorama.py（build/recognize/goto），不自动替换普通逐帧循环。目录、映射、一次识别及无模型定位边界见[evidence_panorama.md](evidence_panorama.md)。已有当前目标可通过持久map+控件key查找，但本版未自动连接状态图路线或批量创建所有区域地图。
+
+## 语义上下文登记与已知路线（2026-09-11）
+
+CONTROL新增context_box，描述包含操作box和可读标签的最小语义单元；几何错误在普通runtime中可按既有纠错界限反馈。显式--known-records/--route-attempts走独立RouteRuntime，以视觉复用确定导航、按需Luna grounding/落点确认；普通未知探索仍采用上文每帧一调用流程。框架保存源ID/图片/关系及纠正来源，不采用首次视觉分组。合同、预算、状态和验证见[evidence_revisit.md](evidence_revisit.md)。

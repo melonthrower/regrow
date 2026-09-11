@@ -178,3 +178,9 @@ VLC5006最终为主窗口Playlist，测试夹具暂停约1:34；没有改动/保
 用户明确允许新版实机验证后，正式CLI `--explore-after-route` 在VLC5006完成已知Tools导航→继续登记前三菜单项→Back→确认主窗口。2实际请求/2GUI，最终主窗口Playlist、夹具暂停约1:34，无设置改动、无pending，runner已退出；Writer未操作。记录在 `artifacts/traversal_goal_20260909/hybrid_integration_20260912/live/`，总报告位于上一级REPORT.md。
 
 新框架已增加显式混合模式与Region候选记录、共享预算及回执隔离，旧内核/普通模式默认不变。这里的短段实机验证不能代替前一节跨分类Region试验或完整遍历；当前执行/证据合同见modules/evidence_revisit.md。不要重新执行已完成的a1/a2。
+
+## 2026-09-12 最新现场：设置首轮及缓存复查结束
+
+VLC5006最终回主窗口Playlist，夹具仍暂停约1:34；所有runner停止，各阶段pending为空。Input滚动曾将缓存策略Custom变成Normal，未保存；Cancel后重开Input，recheck:f7实图确认Custom恢复，然后再次Cancel退出。Writer未操作。不要把历史Normal截图当当前值。
+
+证据 `artifacts/traversal_goal_20260909/settings_traversal_20260912/`：REPORT、catalog、observed_graph、audit，batch1失败入口/batch2六类首轮、独立截图补登记和recheck分别保留。21API/17GUI；root参与逐动作放行、选已知入口续接、补登记/无动作格式规范化和恢复核验，不能当自主成功。用户最新要求后续仅目标/预算后观察记录，不主动替agent救场或补清单；自主失败与后续救援须分开统计。本轮没有改框架代码。

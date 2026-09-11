@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-12已知风险：设置实跑中滚动后下拉框接收滚轮的可能副作用使缓存策略临时改变，取消/重开已确认恢复；当前scroll门禁不保证只改变视口。本轮六类资料包含人工续接/补登记/恢复核验，非自主成功。后续按用户要求减少运行中人工干预，见[新内核实跑](modules/evidence_explore.md)和RESEARCH_GOAL.md。
+
 2026-09-12：独立新内核新增 `--explore-after-route` / hybrid.py，显式已知路线→继续探索共用账本/预算；原生保存Region回访候选，并在混合探索中分离合法回执与无效登记、检查投递前画面。旧内核和原CLI模式默认不变。52项离线/CLI仿真检查通过；用户授权后新版CLI实机2请求/2动作完成菜单路线接探索并回主窗口，无pending。仅短段验证，详见[登记与回访](modules/evidence_revisit.md)。
 
 2026-09-11：保存帧观察CLI新增实验性 `--batch-inspection`（一次取1..3局部图、该模式默认2调用）及 `--batch-context`。三图12目标API/新Luna子代理均11/12；Writer降请求失去正确性，未接受为默认优化。原流程不变，见[观察harness实验](modules/evidence_explore.md)。

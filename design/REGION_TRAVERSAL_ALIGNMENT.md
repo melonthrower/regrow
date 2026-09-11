@@ -485,3 +485,5 @@ Luna 可用 next_operation_ref 改选当前可见的开放待办，旧待办保�
 2026-09-12联合VLC试验：现有EvidenceRuntime首次登记三个设置分类、RouteRuntime回访，并伴随locate_region子控件语义锚点检查。导航跨分类复用候选和内容替换拒绝有实际截图；底栏仍漏检。最后Cancel在视觉拒绝后由Luna定位并实际退出，组合试验完成；共12请求/12点击，非全图自主遍历。区块匹配未接自动canonical身份归并，仍不将同屏包含当因果边。Tools当前动作/远期目标混淆及登记错误阻塞回执均留原始证据，后者只有实验本地分离恢复，未成为默认修复。详见modules/evidence_revisit.md及combined_region_traversal_20260911/REPORT.md。
 
 2026-09-12正式混合接线：`evidence_explore/hybrid.py` 将显式KnownRoute与EvidenceRuntime接在同一EvidenceStore和调用/动作预算中；`region_revisit.py` 保存期待页面的Region子控件视觉候选，不据名称/相似外观升级canonical身份。路线失败不继续探索，区域候选异常不覆盖输入层/控件动作门禁。混合模式本地回执隔离保留原回复来源，不把未投递动作或远期目标写成成功。52项离线检查及新版正式CLI菜单短段实机2请求/2动作通过，最终无pending；完整跨Region自动规划、共享身份与分支任务采集仍未因此完成。
+
+2026-09-12 settings实跑的Input滚动出现额外缓存策略变化：同一轮既露出HTTP代理字段，也把Custom变为Normal；取消后重开已核对恢复Custom。不能将此边标成“纯观察且无状态副作用”，也不能把未计划的缓存变化当业务任务成功。当前区域位置/滚动落点检查不足以保证滚动只改变视口；原图/动作/值变化及人工恢复核验完整保留。该轮root参与调度和补登记，后续自主评估须按用户最新要求隔离干预。

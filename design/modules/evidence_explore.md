@@ -74,3 +74,9 @@ CONTROL新增context_box，描述包含操作box和可读标签的最小语义�
 ## 2026-09-12 与已知导航共用执行流程
 
 显式 `--explore-after-route` 使用HybridRuntime，已知路线完成后在同一账本和总预算下进入普通探索；启用回执与无效登记分离及监督后的新鲜截图检查。原每帧一调用路径不变，循环按剩余总预算判断，接续时比较图来自已确认末帧。混合模式的区块候选、阶段产物、停止状态及离线/短段实机验证边界见[evidence_revisit.md](evidence_revisit.md)。冻结截图工具harness仍是独立实验，没有借这次接线替换首次观察协议。
+
+## 2026-09-12 设置首轮实跑与自主性边界
+
+settings_traversal_20260912访问Simple Preferences六类，展开媒体提示3项/音频输出8项，滚动Input页补HTTP代理字段；本轮未改框架。首批Preferences框越界重试耗尽，由root选择已知入口续接。Interface/Audio初始8/17项遗漏，root另用已采集截图补成31/23项，Interface无动作stop.point格式做带来源的本地规范化；这些不能计为agent自救。Input滚动使缓存Custom→Normal，root安排取消/重开核对恢复Custom，再退出。复查中的合法回执隔离由新runtime自动完成。总21API/17GUI，99706输入/21837输出token，最终无pending、主窗口、无保存。
+
+此为有人调度/逐动作放行/补登记/恢复核验的监督首轮，不是自主遍历成功。高级设置、未展开值域、条件变化及快捷键未见行仍未覆盖；页内控件计数含公共导航/列表抽象，非全局唯一数或准确率。用户随后要求减少主动干涉：后续自主评估仅给范围和预算，运行中不人工选恢复路径或补清单，失败原样保留。来源和角色拆分见 `artifacts/traversal_goal_20260909/settings_traversal_20260912/REPORT.md`。

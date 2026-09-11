@@ -172,3 +172,9 @@ VLC5006最终为主窗口Playlist，测试夹具暂停约1:34；没有改动/保
 证据根 `artifacts/traversal_goal_20260909/combined_region_traversal_20260911/`：REPORT.md、audit.json、observed_graph.json及四个阶段。总12成功模型HTTP、12GUI；最后落点纯视觉确认。bootstrap/status.json保留较早pending=a1的失败快照，随后receipt_repair用已取得的原回执本地恢复；应结合当前records和derivation读取，不误认为仍有待结算动作。discovery:a1的not_met原回执未改。
 
 本次只复用既有内核和临时区块匹配伴随审计，没有正式合并新框架或更改默认行为；canonical区块身份/完整应用图仍未验收，底栏匹配仍有漏检。详细结果和恢复约束以该REPORT及modules/evidence_revisit.md为准，不执行本文较早batch12的过时续跑计划。原有8项用户代码/测试改动及OSWorld入口保持原样。
+
+## 2026-09-12 最新现场：正式Hybrid接线验证已结束
+
+用户明确允许新版实机验证后，正式CLI `--explore-after-route` 在VLC5006完成已知Tools导航→继续登记前三菜单项→Back→确认主窗口。2实际请求/2GUI，最终主窗口Playlist、夹具暂停约1:34，无设置改动、无pending，runner已退出；Writer未操作。记录在 `artifacts/traversal_goal_20260909/hybrid_integration_20260912/live/`，总报告位于上一级REPORT.md。
+
+新框架已增加显式混合模式与Region候选记录、共享预算及回执隔离，旧内核/普通模式默认不变。这里的短段实机验证不能代替前一节跨分类Region试验或完整遍历；当前执行/证据合同见modules/evidence_revisit.md。不要重新执行已完成的a1/a2。

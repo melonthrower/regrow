@@ -51,10 +51,19 @@ class KnownRoute:
 
 
 class RouteRuntime:
-    def __init__(self,*,driver,agent,route,output,max_calls=16,max_actions=12,before_action=None):
+    def __init__(self,*,driver,agent,route,output,max_calls=16,max_actions=12,before_action=None,record_regions=False):
         self.driver=driver;self.agent=agent;self.route=route;self.store=EvidenceStore(output)
         self.calls=0;self.actions=0;self.max_calls=max_calls;self.max_actions=max_actions;self.before_action=before_action
+        self.record_regions=record_regions
         self.corrections=[];self.route.save(self.store.root/'memory')
+
+    def _regions(self,reference,current,observation,step,phase):
+        if not self.record_regions:return
+        from .region_revisit import region_candidates
+        try:result=region_candidates(reference,current)
+        except Exception as exc:result=dict(error=type(exc).__name__,regions=[],identity_verified=False,boundary_verified=False)
+        self.store.write(f'region_revisit/{observation["ref"]}.json',dict(result,
+            current_frame=observation['ref'],source_attempt=step['ref'],phase=phase))
 
     def _fallback(self,mode,reference,current,step,control=None):
         if self.calls>=self.max_calls:return None
@@ -114,6 +123,7 @@ class RouteRuntime:
                     status='source_unconfirmed';break
                 raw=self._raw(source,control=control,action=action,foreground=foreground)
                 obs,allowed=self.store.accept(raw,current)
+                self._regions(source,current,obs,step,'source')
                 if allowed is None:status='grounding_rejected';break
                 planned=self.store.plan(allowed)
                 if self.before_action and not self.before_action(planned,obs):status='supervised_stop';break
@@ -139,6 +149,7 @@ class RouteRuntime:
                 receipt=dict(outcome='changed' if confirmed else 'uncertain',intent='met' if confirmed else 'uncertain',
                     description=('Known navigation destination visually matched' if visual else 'Luna destination confirmation: '+str(confirmed))+'; not a business-goal completion claim')
                 landed,_=self.store.accept(self._raw(destination,receipt=receipt,foreground=fg),after)
+                self._regions(destination,after,landed,step,'destination')
                 self.store.write(f'route/step_{completed+1}_verification.json',dict(source_attempt=step['ref'],visual=visual,confirmed=confirmed))
                 if not confirmed:status='destination_unconfirmed';break
                 if correction:

@@ -70,3 +70,7 @@ CONTROL新增context_box，描述包含操作box和可读标签的最小语义�
 新增显式 `--batch-inspection`：`inspect_regions` 一次请求1..3个独立局部图，整批先查几何再分配视图；默认调用预算仅在此模式为2（普通模式仍4），每轮明确 remaining_calls，最后一轮只暴露 update_inventory。`--batch-context` 仅搭配前者，额外返回每个请求框宽高扩大一倍、裁至源图范围的邻域，context_for保存对应关系；每批最多6张局部图。批内框只能引用请求前已存在的视图。不改变旧/实机内核、账本或默认模型；均为可选实验，非已验证的质量保持优化。
 
 同3张图12目标，批量API与全新Luna medium子代理均定位11/12，Writer居中误认相同；VLC七目标定位及native/custom/fullscreen/enqueue状态正例，非全页/重识别验收。Writer原串行4请求正确→批量2请求错误，Calculator原1→2请求；邻域扩展及首次固定网格多图也未修好Writer。网格只保留临时探针，未接CLI。不能写成子代理更准或降调用已保持质量。原始答复、人工目标/坐标审核和成本见 `artifacts/traversal_goal_20260909/api_harness_batch_20260911/REPORT.md`；本轮9成功API请求，47071输入/4466输出token，0GUI；两次新子代理内部请求/token未知。41项模块/相邻测试通过，未跑实机/全门禁。
+
+## 2026-09-12 与已知导航共用执行流程
+
+显式 `--explore-after-route` 使用HybridRuntime，已知路线完成后在同一账本和总预算下进入普通探索；启用回执与无效登记分离及监督后的新鲜截图检查。原每帧一调用路径不变，循环按剩余总预算判断，接续时比较图来自已确认末帧。混合模式的区块候选、阶段产物、停止状态及离线/短段实机验证边界见[evidence_revisit.md](evidence_revisit.md)。冻结截图工具harness仍是独立实验，没有借这次接线替换首次观察协议。

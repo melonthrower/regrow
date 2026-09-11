@@ -43,3 +43,19 @@ VLC Audio→Video→Interface→Cancel两次实机各3动作，首次2请求、�
 后五步已知导航中，前四步纯视觉执行/确认，0请求；Cancel视觉拒绝后先停下，用户明确允许截图外发，再用1次Luna定位、1次点击并视觉确认回到主窗口。总12模型HTTP/12GUI，52074输入/10384输出token，所有阶段当前pending为空，无设置修改/保存。监督只核对目标并放行，没有改落点；这不是无人干预或全应用完成。
 
 跨分类导航区3/3匹配，变化内容区3/3拒绝；回到Interface可匹配原导航及内容，底栏漏检。底栏跨分类仅1/3通过，部分失败框内像素完全相同，仍是视觉算法问题。已知页回访16/22区块实例检查接受（含重复观察/单锚点菜单，非准确率）；候选boundary_verified/identity_verified均false，不用于自动身份归并或动作授权。证据、图、原始失败/本地修复/恢复结果见 `artifacts/traversal_goal_20260909/combined_region_traversal_20260911/REPORT.md`。生产代码不变；实机证据计数、回执及落点核对通过，未重跑无关回归或全门禁。
+
+## 正式接线：已知路线后继续探索（2026-09-12）
+
+新增 `--explore-after-route`，必须同时提供已有的 `--known-records` 与 `--route-attempts`。`hybrid.py::HybridRuntime` 先执行显式选择且已确认成功的导航路线；只有 route_complete 才进入 EvidenceRuntime，使用 `--goal` 继续有限探索。两阶段共用同一个EvidenceStore、帧/动作编号、实际调用/动作总预算和监督回调，不重置限额。路线失败/落点不确定/pending未结算时不进入探索；路线结束已耗尽请求预算则 `call_limit_after_route`，不虚报探索完成。普通探索与纯已知路线的CLI行为不变，未迁移旧框架。
+
+```
+python -m gui_rewalk.run_evidence_explore --app <app> --server-port <port> --goal <到达后的探索目标> --output <新目录> --known-records <records.json> --route-attempts a1,a2 --explore-after-route --max-calls 8 --max-actions 6 --supervised
+```
+
+混合模式的路线阶段原生保存 `region_revisit/fN.json`（region_revisit.py），由已登记子控件的context_box作锚点；整体输入层不匹配、少于两个锚点或算法歧义均拒绝候选。Region候选不负责动作授权/身份归并，错误单独记录，不阻塞已通过控件/输入层核验的导航。只比较已知路线期待页面，尚未把跨分类共享/拆分变成canonical身份更新。原始纯RouteRuntime可通过构造参数record_regions开启，CLI纯路线默认保持原行为。
+
+混合模式继续探索时启用两项边界：监督后重截图，不允许旧点在输入层变化后执行；若已有唯一pending且新的控件context_box不合法，仅在原回执枚举/描述/输入层几何合法时本地分离回执，隔离全部控件/Region/claim/link，记录原回复来源到frames/fN/derivation.json，不增加模型请求。原动作是stop可结束，否则只observe并携带登记错误等待下次观察；不执行被隔离登记附带的点击。无pending或非法回执不采用此恢复。它不能纠正Luna的语义误认或目标粒度错误。
+
+产物仍为evidence_explore.v1，增加phases/route.json、phases/explore.json（实际启动时）和合计status.json；未改变旧帧身份或自动将任意历史业务动作加入路线。未知目标的自动路线检索/规划、全应用调度仍未接线，节省主要适用于显式已知导航，不能把局部试验的请求比例外推到完整遍历。
+
+验证：52项聚焦及相邻测试通过，含真实CLI参数/transport包装的离线仿真（无网络），预算耗尽/路线失败/帧改变/回执隔离及Region候选失败检查。首次计划的实机启动因新菜单截图外发审批被拒，未产生HTTP/GUI；用户随后明确允许实机验证。新版正式CLI完成Tools已知路线（0请求）→Luna记录三个菜单项→Back→确认主窗口，2实际请求/2动作，8852输入/1146输出token，4帧/2连续动作编号，pending/gaps/errors均空，阶段预算连续。原始证据见 `artifacts/traversal_goal_20260909/hybrid_integration_20260912/REPORT.md`。这只覆盖短段接线；回执隔离、可变布局和多锚点区块分支本版仍主要由离线检查覆盖，不冒充完整遍历验收。

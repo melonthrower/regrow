@@ -5,19 +5,37 @@ import io
 from PIL import Image
 from pathlib import Path
 from .protocol import PROMPT,SCHEMA
-from .records import EvidenceStore
+from .records import EvidenceStore,valid_box
 
 
 class EvidenceRuntime:
-    def __init__(self,*,driver,agent,output,goal,max_calls=16,max_actions=12,before_action=None):
+    def __init__(self,*,driver,agent,output,goal,max_calls=16,max_actions=12,before_action=None,separate_receipts=False,verify_before_dispatch=False):
         self.driver=driver;self.agent=agent;self.store=EvidenceStore(output);self.goal=goal
         self.max_calls=max_calls;self.max_actions=max_actions;self.before_action=before_action
+        self.verify_before_dispatch=verify_before_dispatch
+        self.separate_receipts=separate_receipts
         self.calls=0;self.actions=0;self.registration_error=''
 
+    def _receipt_only(self,raw,frame,folder):
+        if not self.separate_receipts or self.store.pending is None:return None
+        receipt=raw.get('receipt')
+        if not isinstance(receipt,dict) or set(receipt)!={'outcome','intent','description'}:return None
+        if receipt['outcome'] not in {'changed','unchanged','uncertain'} or receipt['intent'] not in {'met','not_met','uncertain'} or not isinstance(receipt['description'],str):return None
+        if raw.get('surface_kind') not in {'page','dialog','popup','unknown'} or not valid_box(raw['surface_box']):return None
+        derived={k:raw[k] for k in ['surface','surface_kind','surface_box','receipt']}
+        kind='stop' if raw['action']['kind']=='stop' else 'observe'
+        derived.update(controls=[],regions=[],claims=[],links=[],uncertain=['Inventory quarantined: '+self.registration_error],
+            action=dict(kind=kind,point=[0,0],direction='',reason='Receipt-only recovery; invalid inventory grants no action'))
+        obs,_=self.store.accept(derived,frame)
+        self.store.write(f'frames/{obs["ref"]}/derivation.json',dict(source_reply=str(folder.relative_to(self.store.root)/'response.json'),
+            receipt_modified=False,inventory_admitted=False,new_model_calls=0,reason=self.registration_error))
+        return obs
+
     def run(self):
-        previous_image=None;status='call_limit';error='';consecutive_errors=0
+        previous_image=Path(self.store.frames[-1]['image']).read_bytes() if self.store.frames else None
+        status='call_limit';error='';consecutive_errors=0
         try:
-            for _ in range(self.max_calls):
+            while self.calls<self.max_calls:
                 if (self.store.root/'STOP').exists():status='supervised_stop';break
                 if not self.driver.scope_ok():status='foreground_lost';break
                 frame=self.driver.observe();context=self.store.context()
@@ -48,6 +66,13 @@ class EvidenceRuntime:
                     if 'semantic context' not in str(exc):raise
                     self.registration_error=str(exc)
                     self.store.write(f'calls/{self.calls:04d}/validation_error.json',dict(error=self.registration_error))
+                    recovered=self._receipt_only(raw,frame,folder)
+                    if recovered is not None:
+                        previous_image=frame
+                        if raw['action']['kind']=='stop':status='stopped_by_model';break
+                        # A rejected inventory never supplies a new action. The next
+                        # observation sees pending=null and the registration error.
+                        continue
                     consecutive_errors+=1
                     if consecutive_errors>=2:status='local_correction_limit';break
                     continue
@@ -65,6 +90,9 @@ class EvidenceRuntime:
                 planned=self.store.plan(action)
                 if self.before_action and not self.before_action(planned,obs):status='supervised_stop';break
                 if not self.driver.scope_ok():status='foreground_lost_before_dispatch';break
+                if self.verify_before_dispatch:
+                    from .reidentify import same_view
+                    if not same_view(frame,self.driver.observe(),obs['surface_box']):status='changed_before_dispatch';break
                 try:
                     delivery=self.driver.execute(action)
                     if delivery and delivery.get('action_error'):raise RuntimeError('controller reported delivery error')

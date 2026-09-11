@@ -1,5 +1,7 @@
 # 服务器续接工作
 
+2026-09-11最新全景试验：VLC最终已回Playlist，来源列表在顶部。首轮Playlist外观异常曾被拒绝，重绘/悬停没有恢复；随后My Videos真实导航后Playlist显示恢复，程序才按重新匹配的位置返回。不得把初次拒绝改算成功，仍须新截图定位。地图/原图/Luna一次识别/失败及成功定位记录在panorama_vlc_20260911，公共CLI实机在panorama_cli_live_20260911；都是独立证据，不是旧ledger恢复源。未修改应用设置，暂无活动实验进程。
+
 2026-09-11最新复验：evidence_finalonly_live_20260911完成滚动→Audio→Video→Interface→Cancel，VLC已回主窗口，无pending；5个Agent动作、6请求，之前两个入口失败各1请求/0GUI单独保留，总8HTTP。仅1次Ctrl+P操作员准备，未改设置。新CLI已修phase读取与输出约束；旧框架未改。运行记录不是完整共享身份图或可resume快照。
 
 2026-09-11最新新内核试验：evidence_scroll_live_20260911实际完成滚动→Audio→Interface→Cancel，现为VLC主窗口，pending为空。模型误判Cancel失败而提出a5，已监督停止；a5仅planned，未执行，不能恢复投递。后续evidence_recovery_probe/evidence_context_probe/evidence_order_probe_20260911均保存帧复测，零新GUI，不能当实时恢复源。新内核无实时resume，旧框架保持原样。

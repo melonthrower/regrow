@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-11：新证据内核增加可选`run_region_panorama.py`工具（build/recognize/goto），竖向区块拼接后一次识别，在执行时用当前截图定位视口并核对目标像素。VLC有无模型滚动定位/点击投递正例及目标变化拒绝反例，固定ROI/同应用弹层等限制保留，未替换旧框架或普通探索默认路径。见[区块全景](modules/evidence_panorama.md)。
+
 2026-09-11：新证据内核CLI增加唯一最终答复读取（response.py），不把commentary与final_answer拼接；最终JSON/低详细度约束已完成一条5动作连续实机路径。旧框架不变，控件遗漏与父子归属错误仍保留，见[新内核](modules/evidence_explore.md)。
 
 2026-09-11：仅新evidence_explore增加surface_kind/receipt.intent、输入层框校验及重复未达成动作限制；历史输入精简为区块摘要，双图采用before在前/CURRENT最后。VLC滚动/分类真实路径仍需监督，后续保存帧纠正有正例，未替换旧内核或声明稳定遍历。详见[新内核合同](modules/evidence_explore.md)。
@@ -1300,7 +1302,7 @@ relaunch/失败关闭路径。空帧本身永不登记为 State。
 | Region-function 研究原型 | `design/modules/region_function_collection_research.md` |
 | 跨 App 组合 | `design/modules/crossapp_composition_design.md` |
 | `gui_rewalk/src/core/explore/**`（模块化探索内核） | `design/modules/explore_kernel_design.md` 总索引，再按其模块地图读取对应短文档 |
-| `gui_rewalk/src/core/evidence_explore/**`、`run_evidence_explore.py` | `design/modules/evidence_explore.md`；研究目标与VLC例子仍按共享研究文档 |
+| `gui_rewalk/src/core/evidence_explore/**`、`run_evidence_explore.py`、`run_region_panorama.py` | `design/modules/evidence_explore.md`、`design/modules/evidence_panorama.md`；研究目标与VLC例子仍按共享研究文档 |
 | 跨阶段延期事项 | `design/GLOBAL_TODO.md` |
 
 

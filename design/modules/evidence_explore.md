@@ -40,3 +40,5 @@ records.json及RECORDS.md包含逐帧区块、物理控件、自然语言功能/
 可见metadata被写进功能描述但该帧缺独立控件；Audio部分禁用/底部控件遗漏；返回Interface时父/子区重复拥有控件，notes被隔离但Cancel仍可执行。规范共享身份和完整覆盖未验。结果见evidence_finalonly_live_20260911/REPORT.md。
 
 用户提出批量像素锚点，已仅读取现有anchors.py做零调用/零GUI可行性检查：人工选Clock导航文字点，15次跨屏匹配10接受且位置正确、5拒绝（主要选中样式变化）；固定布局/分辨率样本，非总体准确率。新框架尚未批量存储或执行锚点，不把参考图像匹配当作前景可交互或动作成功证明。
+
+新内核可选区块全景工具已接入run_region_panorama.py（build/recognize/goto），不自动替换普通逐帧循环。目录、映射、一次识别及无模型定位边界见[evidence_panorama.md](evidence_panorama.md)。已有当前目标可通过持久map+控件key查找，但本版未自动连接状态图路线或批量创建所有区域地图。

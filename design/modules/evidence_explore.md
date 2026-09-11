@@ -46,3 +46,9 @@ records.json及RECORDS.md包含逐帧区块、物理控件、自然语言功能/
 ## 语义上下文登记与已知路线（2026-09-11）
 
 CONTROL新增context_box，描述包含操作box和可读标签的最小语义单元；几何错误在普通runtime中可按既有纠错界限反馈。显式--known-records/--route-attempts走独立RouteRuntime，以视觉复用确定导航、按需Luna grounding/落点确认；普通未知探索仍采用上文每帧一调用流程。框架保存源ID/图片/关系及纠正来源，不采用首次视觉分组。合同、预算、状态和验证见[evidence_revisit.md](evidence_revisit.md)。
+
+## Codex Luna实机采集旁路试验（2026-09-11）
+
+用户明确授权Luna子代理。它通过临时服务器接口适配器复用EvidenceStore，以原图像素报告，由桥换算坐标、核对前景、投递并保存回执；当前工具列表没有原生computer工具，未改变正式CLI/default。8次真实点击完成Tools→Preferences六分类→Cancel，最终pending为空，6分类关键截图由root核对。跨进程pending别名恢复及反馈字段曾由开发修复，3个被拒观察报告保留，不算GUI动作，不宣称无人干预稳定。
+
+首轮“主要控件”清点明显不足；明确全量任务并逐区复核后，同一Interface图给出32可见控件/8区块、唯一直接归属。原始Close语义框越过前景2px被现有gate拒绝，派生裁边版本入账通过；未修改原文/实机历史。当前值仍部分嵌入label，隐藏内容/值域/条件未探索，非全应用完成。证据artifacts/traversal_goal_20260909/codex_luna_probe_20260911/REPORT.md及live/observed_graph.json。该阶段0私有模型API，Codex自身模型用量未知，不宣称免费或优于API模型。

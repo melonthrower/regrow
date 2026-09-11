@@ -1,5 +1,7 @@
 # 服务器续接工作
 
+2026-09-11最新现场：Codex Luna子代理通过临时桥完成Tools→Preferences六分类→Cancel，共8点击，回VLC主窗口、pending=null，无参数改动。root仅修复桥的pending恢复/反馈并核对图，没有代选现场坐标。证据codex_luna_probe_20260911/live；后续32控件完整清点使用已保存f3截图，没有再操作GUI或覆盖实机历史。正式CLI不变，未完成全应用图。
+
 2026-09-11最新已知路线试验：VLC两次Audio→Video→Interface→Cancel各3个Agent点击完成，分别2/1模型请求，均无pending；最终仍在Playlist主窗口，未保存设置。操作员两次Ctrl+P及两次Audio点击准备单独记录。证据artifacts/traversal_goal_20260909/revisit_runtime_20260911/live/{route,repeat}；新模式可用已完成records和显式attempt列表，不恢复旧停止批或自动重投递。其余登记/回退保存帧模型测试10请求，合计13请求；所有试验进程已结束。
 
 2026-09-11最新全景试验：VLC最终已回Playlist，来源列表在顶部。首轮Playlist外观异常曾被拒绝，重绘/悬停没有恢复；随后My Videos真实导航后Playlist显示恢复，程序才按重新匹配的位置返回。不得把初次拒绝改算成功，仍须新截图定位。地图/原图/Luna一次识别/失败及成功定位记录在panorama_vlc_20260911，公共CLI实机在panorama_cli_live_20260911；都是独立证据，不是旧ledger恢复源。未修改应用设置，暂无活动实验进程。

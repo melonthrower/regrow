@@ -26,3 +26,15 @@ manifest 每行含 name/group/screenshot（绝对路径），不同 group 重置
 本地配置已按用户成本约束切回 Luna medium；正式探索合同和审核流程未替换为本原型。完整样例、定向纠正结果和 token 计数见 `artifacts/traversal_goal_20260909/luna_boundary_20260911/REPORT.md`。
 
 实际总计10次Luna HTTP（首轮7、纠正3），35028输入/7086输出token，0新GUI，原图hash未变。局部增长提示帮助建立了Alarm编辑子区，但列表过分拆分未修正；Writer通用纠正还引入背景Help。7张首轮图中至少5张有明确问题，不能称错误率可接受。26项离线测试通过；精简观察原型与完整探索任务工作量不同，不能按token直接宣称同等任务节省比例。
+
+## 当前图观察与必答局部判定（第二轮独立试验）
+
+入口 `python -m tools.luna_relation_probe --manifest <JSON> --output <新目录> --request-limit 10`，仍不接正式遍历。
+
+第一次调用只看当前截图，previous为空，不能带历史ref。第二次使用当前图在前、历史图在后，框架为含至少两个控件的区块提出keep/split/uncertain问题，为同父区同控件类型结构提出same_list/keep_separate/uncertain问题，并用至少两个相同标签召回最多两个旧区候选作身份判定。召回阈值只决定候选，不授权合并。
+
+所有问题都是动态Schema的必填字段；控件引用枚举为实际编号，不能填写描述或新增按钮。split只允许本区已有且非排除的控件，框架建立子区并保留其余内容；same_list合并候选兄弟区并保留每个成员和物理控件来源。所有问题有证据才能合成结果；漏答、未知编号或重复归属拒收。foreground无法确定和关系uncertain保留缺口。当前观察中本就漏掉或误认的控件无法仅靠引用校验修复。
+
+身份判定仅写identity_proposals，不改变正式canonical ID或跨帧控件绑定。旧图不补入当前清单。精确原图的已有observe_response可通过observation_source重放，需核对原current.png字节一致；来源与hash记录。每批最多5个样例、10HTTP，预算可调低，动态关系输入24000 UTF-8字节；无重试/升级/GUI。
+
+第二轮初始4HTTP发现接口错误（自由字符串引用及无用groups字段），暂停后改严格枚举，在6HTTP剩余预算内完成4张图。原观察复用，失败原文保留，未执行最初计划的Writer Paper及跨页对照。正例：四个闹钟成员合并后控件保留，两个导航复用判定正确，Writer Device内容子区与前景识别改善。反例：Timer不带历史仍虚构三点菜单，第二次核对也误判可见；展开Alarm没有独立正确编辑子区，且把星期选中未知混入foreground未知。35项离线测试通过，视觉准确性仍未达验收。详见luna_relation_20260911/REPORT.md，不把必答/枚举约束当视觉真值保证。

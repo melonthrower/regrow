@@ -467,3 +467,5 @@ Luna 可用 next_operation_ref 改选当前可见的开放待办，旧待办保�
 - [Region-function 离线原型](modules/region_function_collection_research.md)
 
 本轮完成代码接线和离线验证；没有运行 VM、模型 API 或 GUI 实验，不据此新增 live 成功声明。
+
+2026-09-11：成本试验把Luna观察候选与框架确定性引用维护分开，代码位于tools/luna_inventory_probe.py，未接正式Region遍历。框架的结构重复/控件增长提示只是候选证据，不替代模型视觉边界判断；观察器没有Operation、State或因果边。已恢复本地Luna配置，不能把缩减观察工作量的token当完整方法链收益。

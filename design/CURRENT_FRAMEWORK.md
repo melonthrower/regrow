@@ -1,6 +1,8 @@
 # GUI-ReWalk 当前框架索引
 
-2026-09-10：新增可空`page_report_edits`同帧清单增量纠正。解析/分区预审错误可保留合法位置提议与未提交清单，模型只编辑指定字段，未改内容由框架保留；严格API使用value_json，原ledger v7不变。编辑受帧/Attempt绑定及原提交/身份/结算检查约束，不改GUI证据，见[增量纠正](modules/explore_kernel/report_edits.md)。Luna-only复杂页仍不稳定；当前仓库openai_api私有配置已切为gpt-5.6-sol/medium。17张保存图及定点身份重放的12项核心检查通过，仍有局部控件归属和未见内容限制，不声明总体错误率或实机遍历验收。
+2026-09-11：新增独立保存帧观察试验 `tools/luna_inventory_probe.py`，Luna仅报区块/控件与复用候选，框架合并候选并给局部结构疑点。固定Luna及有限HTTP预算，不接GUI/正式ledger，不授予已验证身份；当前缩减版仍有分区错误。详见[职责缩减试验](modules/explore_kernel/luna_observation_probe.md)。
+
+2026-09-10：新增可空`page_report_edits`同帧清单增量纠正。解析/分区预审错误可保留合法位置提议与未提交清单，模型只编辑指定字段，未改内容由框架保留；严格API使用value_json，原ledger v7不变。编辑受帧/Attempt绑定及原提交/身份/结算检查约束，不改GUI证据，见[增量纠正](modules/explore_kernel/report_edits.md)。Luna-only复杂页仍不稳定；当轮曾切Sol medium；2026-09-11按用户成本约束已恢复Luna medium，Luna-only准确性仍未达标。17张保存图及定点身份重放的12项核心检查通过，仍有局部控件归属和未见内容限制，不声明总体错误率或实机遍历验收。
 
 2026-09-10：内置模型的新Region/控件清单在入账前增加`partition_review.py`视觉预审，检查前景归属、容器层级、同质成员拆分及物理控件集合误报。沿用Region审核角色和原纠错/HTTP预算，通常增加一次调用；纯已知区块确认不调用，相同图/提案缓存审核结果。通过才继续原位置/清单提交，不替代跨屏Region/Operation身份审核。恢复检索以最近历史State作为共享Region邻居锚点，不绑定实时位置、不伪造边。详见page_inventory及knowledge_retrieval。
 

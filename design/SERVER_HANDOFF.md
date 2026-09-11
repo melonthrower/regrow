@@ -1,8 +1,10 @@
 # 服务器续接工作
 
+2026-09-11成本约束：本地 `.guiwalk.local.yaml` 的 explore_api.model 已由 Sol 恢复 gpt-5.6-luna，其他配置保留。新试验仅读取旧截图，不恢复实机GUI；观察候选位于 artifacts/traversal_goal_20260909/luna_boundary_20260911 及其 _repair 同级目录，不可作正式 ledger 或实机恢复源。
+
 ## 2026-09-10：当前识别实验与模型配置
 
-本仓库openai_api私有配置的model已由gpt-5.6-luna改为gpt-5.6-sol，reasoning_effort仍medium；连接/密钥及其他配置未变，私有文件不进入Git。此前VLC/Writer实机批次使用Luna，不能将后续Sol结果当作同条件性能对照。未执行新GUI或恢复旧VM遍历。
+该轮openai_api私有配置曾由Luna改为Sol，2026-09-11已按用户成本要求恢复Luna；reasoning_effort仍medium；连接/密钥及其他配置未变，私有文件不进入Git。此前VLC/Writer实机批次使用Luna，不能将后续Sol结果当作同条件性能对照。未执行新GUI或恢复旧VM遍历。
 
 当前完成通用分区/State复用核验、同帧字段增量纠正、恢复共享邻居锚点和父子候选召回。5应用17图与定点重放的12项检查通过；全部开发迭代累计264 HTTP（含1次400、usage未知）、0GUI，不是最终单轮成本或总体准确率。原图hash保持；大量Luna与早期审核错误保留。入口：artifacts/traversal_goal_20260909/general_partition_20260910/REPORT.md、SCREENSHOTS.md、experiment_audit.json、final_checks.json。关闭按钮的局部归属漂移、未见内容与未执行点击的语义不确定仍保留；没有新增轨迹/训练。
 

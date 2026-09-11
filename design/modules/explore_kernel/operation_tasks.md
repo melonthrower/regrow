@@ -157,3 +157,5 @@ Operation 已终态、没有 pending Attempt 且子表面闭合或形成明确 g
 ## 2026-09-08 反馈检查
 
 代表提案反馈给出当前 co、实际 scope、冲突成员；普通动作纠正使用当前 owner 协议，不要求已退役的模型字段。未新增重试计数器。 逐项清单见 [反馈检查](feedback_review_20260908.md)。218项相关离线检查通过，实机效果另行验证。
+
+2026-09-11：partition_review_deferred是按State汇总的持久质量gap，不新增可运行Task，不阻止已有任务推进，也不会使未复核图得到complete。另修正旧内部operation_ref兼容路径：空owner且当前解析binding仍为deferred时拒绝执行，要求先核对条件并提供当前action.owner_ref；正例的当前可用绑定仍可用。此旧失败已在改动前HEAD的_validate_action上重现，未将其误归为分区选项引入。

@@ -469,3 +469,5 @@ Luna 可用 next_operation_ref 改选当前可见的开放待办，旧待办保�
 本轮完成代码接线和离线验证；没有运行 VM、模型 API 或 GUI 实验，不据此新增 live 成功声明。
 
 2026-09-11：成本试验把Luna观察候选与框架确定性引用维护分开，代码位于tools/luna_inventory_probe.py，未接正式Region遍历。框架的结构重复/控件增长提示只是候选证据，不替代模型视觉边界判断；观察器没有Operation、State或因果边。已恢复本地Luna配置，不能把缩减观察工作量的token当完整方法链收益。
+
+2026-09-11：正式ExplorationRuntime增加显式defer_partition_review策略。真实当前容器/控件可先登记，整页分区预审延后并保存质量gap，其他身份及动作结果审核保留。既有region_refinement负责后续细化，不添加按应用名自动拆分规则；这只是当前可用性试运行，不改变包含、因果和同屏关系的区别，也不授予未确认的共享身份。

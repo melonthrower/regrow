@@ -350,3 +350,5 @@ Page/State 时读取持久 binding，不重复审核。Operation Reviewer把 ele
 ## 2026-09-08 反馈检查
 
 contracts 的必填文本/非法枚举和数组项错误带字段位置；status 与格式重答在 correction 存在时不显示旧 strategy 为当前思路，账本历史保留。 逐项清单见 [反馈检查](feedback_review_20260908.md)。218项相关离线检查通过，实机效果另行验证。
+
+2026-09-11：可选defer_partition_review通过“分区复核策略”上下文说明允许先记录真实容器和不完整清单，下一轮使用当前合法owner继续；分区待复核不代表完成，不能复制背景/历史控件或依名称合并。默认模式输入不变，无新增模型字段或角色。

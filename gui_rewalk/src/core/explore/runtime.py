@@ -112,12 +112,14 @@ class ExplorationRuntime:
         save_environment: Any = None,
         delete_environment: Any = None,
         exploration_goal: str = "",
+        defer_partition_review: bool = False,
     ) -> None:
         self.env = env
         self.app_name = app_name
         self.platform = platform
         self.output_root = output_root
         self.exploration_goal = str(exploration_goal or "")
+        self.defer_partition_review = bool(defer_partition_review)
         self.agent = agent
         self.max_actions = int(max_actions)
         self.max_turns = max(12, self.max_actions * 4)
@@ -243,7 +245,7 @@ class ExplorationRuntime:
                 task.strategy = ""
         self.last_context_task_id = task_id
         self.last_context_operation_id = binding_id
-        return build_agent_context(
+        context = build_agent_context(
             self.ledger, task, system_scope,
             app_name=self.app_name,
             platform=self.platform,
@@ -261,6 +263,14 @@ class ExplorationRuntime:
                            if getattr(self, "context_lookup_scope", "")
                            == (self.pending_attempt_id or "state:" + self.ledger.current_state_id) else ""),
         )
+        if getattr(self, "defer_partition_review", False):
+            context["分区复核策略"] = (
+                "本轮延后整页分区预审，分区质量保留待复核缺口，不代表图完整。"
+                "区块边界不明确时先归当前图确实存在的容器，说明未知，后续可用region_refinement细化。"
+                "可先提交不完整清单，下一轮使用当前已登记owner继续；不要为完美分区反复重报整页。"
+                "当前控件必须真实可见且可定位；不能复制背景或历史控件，不因名称相同共享身份。"
+                "动作仍须原引用、可用性及前后图结算；有不确定身份时保留不同对象。")
+        return context
 
     @staticmethod
     def _report_error_fields(error: Exception) -> Dict[str, str]:
@@ -1787,6 +1797,11 @@ class ExplorationRuntime:
                 return ""
             operation = (current_operation_binding(self.ledger, task.operation_id)
                          or self.ledger.operations.get(task.operation_id))
+            if (action.purpose == "execute" and operation is not None
+                    and operation.status == "deferred"):
+                return (
+                    "当前 Operation binding 仍为 deferred，不能只凭历史 operation_ref 执行；"
+                    "请先核对当前可见控件的可用条件，再使用实际 action.owner_ref，或继续其他可用操作。")
             source_states = {
                 self.ledger.occurrences[oid].state_id
                 for oid in (operation.source_occurrence_ids if operation else [])
@@ -2208,7 +2223,7 @@ class ExplorationRuntime:
                 if not hasattr(self, "partition_review_cache"):
                     self.partition_review_cache = {}
                 repair_base = getattr(self, "report_repair_base", None)
-                partition_reason = verify_partition(self.agent, report=turn.page_report,
+                partition_reason = None if getattr(self, "defer_partition_review", False) else verify_partition(self.agent, report=turn.page_report,
                     screenshot=screenshot, cache=self.partition_review_cache,
                     force=repair_base is not None and repair_base[:2] == (self.pending_attempt_id, screenshot))
                 if partition_reason:
@@ -2463,6 +2478,12 @@ class ExplorationRuntime:
                     self.artifacts.checkpoint(self.ledger)
                     continue
                 self.ledger = inventory.ledger
+                if (getattr(self, "defer_partition_review", False)
+                        and page_report.regions):
+                    self.ledger.event("partition_review_deferred",
+                        state_id=self.ledger.current_state_id, screenshot_ref=frame_ref,
+                        region_ids=list(inventory.reported_region_ids),
+                        reason="Inventory references accepted; visual partition quality remains unreviewed.")
                 self.ledger.event(
                     "region_review_observed",
                     state_id=self.ledger.current_state_id,
@@ -2921,6 +2942,7 @@ def run(
     seed_plan_digest: str = "",
     save_environment: Any = None,
     delete_environment: Any = None,
+    defer_partition_review: bool = False,
 ) -> ExplorationResult:
     platform = str(getattr(env, "vm_platform", "desktop") or "desktop")
     agent = _build_explorer_agent(
@@ -2944,6 +2966,7 @@ def run(
         seed_plan_digest=seed_plan_digest,
         save_environment=save_environment,
         delete_environment=delete_environment,
+        defer_partition_review=defer_partition_review,
     )
     resume_observation = dict(initial_obs or {})
     if str(resume_path or "").strip():

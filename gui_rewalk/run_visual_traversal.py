@@ -248,6 +248,10 @@ def parse_args() -> argparse.Namespace:
         help="Model used by --modular-explore (default: qwen3.7-plus); "
              "openai_api uses the model in .guiwalk.local.yaml.")
     p.add_argument(
+        "--defer-partition-review", action="store_true",
+        help="Modular trial: defer whole-inventory visual partition preflight; "
+             "persist a quality gap while retaining identity and action checks.")
+    p.add_argument(
         "--vlm_response_cache", default="", metavar="DIR",
         help="Optional persistent exact-request cache for raw VLM replies. A "
              "reply is reused only when role, model/settings, full prompt and "
@@ -1077,6 +1081,7 @@ def run_full(args) -> int:
                 seed_plan_digest=(seed_plan or {}).get("digest", ""),
                 save_environment=save_run_environment,
                 delete_environment=delete_run_environment,
+                defer_partition_review=getattr(args, "defer_partition_review", False),
             )
             logger.info(
                 "modular exploration stopped (%s, %s) -> %s",

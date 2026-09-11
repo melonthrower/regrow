@@ -216,3 +216,9 @@ Operation 的 target 保留区分命令身份所需的最小功能对象。所�
 ## 2026-09-08 反馈检查
 
 清单错误带 Region/Element/Operation 索引或实际引用；未接受清单与已保存清单区分，缺少调查信息时不引导虚报完成。 逐项清单见 [反馈检查](feedback_review_20260908.md)。218项相关离线检查通过，实机效果另行验证。
+
+## 2026-09-11 可选延后分区预审
+
+正式CLI的`--modular-explore --defer-partition-review`或`ExplorationRuntime(defer_partition_review=True)`延后新清单的整页视觉分区预审，默认仍为严格预审。模型仍须报告当前真实前景/控件，边界不确定可先使用截图上确实存在的容器，后续通过既有region_refinement修正；框架不自动猜测或合并区块。
+
+只跳过partition_review调用；清单解析/引用/父子检查、已知State视觉核验、Element/Region/Operation身份审核和真实动作结算保持。正常不完整清单取得owner后可继续，不能把观察登记当操作已验证。每份成功接纳的非空区块清单记录partition_review_deferred，TaskScheduler.gaps按State汇总质量缺口；不阻塞可执行任务，不成为新的重试任务。本版保守保留缺口，不因运行结束、resume或后续严格模式自动清除，不能宣称分区完整验收。

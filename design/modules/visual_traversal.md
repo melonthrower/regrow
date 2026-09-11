@@ -419,3 +419,5 @@ resume 先完整重建内存快照，再一次性发布引用。不完整或相�
 - 新方案在实现前放专项设计文档；实现后才将实际行为压缩到本文。
 - 已替代合同从本文删除，需要追溯时依赖 changelog 和历史快照。
 - 本文不再添加按日期命名的实验章节。
+
+模块化CLI可用`--defer-partition-review`显式试运行：只透传给独立explore内核，默认False；延后整页分区预审并保留质量gap。行为边界见explore_kernel/page_inventory.md，不改变旧语义/自主遍历链。

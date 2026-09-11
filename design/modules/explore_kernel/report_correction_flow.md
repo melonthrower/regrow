@@ -39,3 +39,5 @@
 离线证据：`tests/test_explore_report_commit.py` 覆盖跨角色共享预算、任务切换、无 pending 格式错误、事务回滚和耗尽后其他已知动作；`tests/test_explore_region_review.py` 覆盖 Reviewer 收到具体纠正及剩余预算；`tests/test_operation_centered_settlement.py` 覆盖 pending 释放。
 
 保存案例重放使用 `artifacts/runs/settings_luna_safety_c68d8c82_20260908/calls/0072` 的主报告及 `0073` 的审核回复、账本和截图：el211 被错误用于 rv23。相同非法回复重复返回三次即退出，第二、三次输入含具体引用纠正；正式账本与原始证据哈希不变。结果见 `artifacts/replays/report_correction_20260908/result.json`。这是离线固定回复重放，零 API 调用、零 GUI 动作，不能证明 Luna 已会自行修正。
+
+2026-09-11：显式--defer-partition-review模式将整页分区质量审核延后，不让该预审产生纠错阻塞或付费调用。接纳清单的质量缺口持久保留；结构/引用/位置/身份/结算错误仍走原纠错预算，不自动放行错误或增加重试。默认严格预审不变。

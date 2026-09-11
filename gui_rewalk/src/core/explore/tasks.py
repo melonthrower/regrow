@@ -559,6 +559,10 @@ class TaskScheduler:
     def gaps(ledger: ExplorationLedger) -> list[str]:
         gaps = [f"{state_id} inventory: unaccepted report remains for repair"
                 for state_id in deferred_inventory_reports(ledger)]
+        gaps.extend(f"{state_id} partition: visual quality review deferred"
+                    for state_id in sorted({str(event.get("payload", {}).get("state_id", ""))
+                        for event in ledger.events
+                        if event.get("kind") == "partition_review_deferred"}))
         for task in ledger.tasks.values():
             if (task.kind != "explore_operation"
                     and task.status in {

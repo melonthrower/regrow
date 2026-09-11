@@ -280,3 +280,5 @@ Operation，另用 `operation_bindings` 和 `region_variants` 报告本地证据
 ## 2026-09-08 反馈检查
 
 动作拒绝注明本轮未执行，清单拒绝注明未接受；同轮已保存清单的纠正跨下一次调度保留。未知内部错误明确无法定位子字段。run_checkpoint.latest 报告候选摘要/末次结算/快照不匹配原因，存档恢复不交给模型猜测。 逐项清单见 [反馈检查](feedback_review_20260908.md)。218项相关离线检查通过，实机效果另行验证。
+
+2026-09-11：CLI新增--defer-partition-review，透传到模块化run/ExplorationRuntime，默认False。成功接受非空区块清单后写partition_review_deferred事件，payload含state_id、screenshot_ref、region_ids及未复核原因；不产生partition_visually_confirmed。事件持久化并由TaskScheduler.gaps汇总，保证有任务时仍可继续、无任务时结果仍partial。既有State/身份/动作检查不跳过；恢复不会丢失质量缺口。模式不新增持久schema，不自动清除旧deferred质量记录。

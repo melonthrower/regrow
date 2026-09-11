@@ -16,6 +16,12 @@ TOOLS = [
     dict(type='function', name='update_inventory', description='Patch the current inventory. patch_json is a JSON object using report fields; controls/regions upsert by key, all other supplied fields replace. Unspecified fields survive. All coordinates refer to view_id. commit submits after validation. Errors preserve the previous draft.', strict=True,
          parameters=obj(dict(view_id=T, patch_json=T, commit={'type':'boolean'}))),
 ]
+BATCH_TOOL = dict(type='function', name='inspect_regions',
+    description='Inspect 1..3 independent uncertain groups together in one round. Include neighboring alternatives; skip already clear targets. Each region uses its source view coordinates.', strict=True,
+    parameters=obj(dict(regions=dict(type='array',items=obj(dict(view_id=T,box=BOX)),minItems=1,maxItems=3))))
+BATCH_GUIDANCE = '''
+Use inspect_regions instead of inspect_region to request all needed independent crops in ONE batch. Choose the target's containing group directly when visible rather than repeatedly zooming the entire toolbar. Include neighboring alternatives for unclear icons; skip crops for already clear targets. The framework supplies remaining_calls. Reserve the last call to update_inventory with commit=true; leave unresolved items uncertain rather than guessing. No mandatory review for clear controls. A batch contains up to three crops.
+'''
 SYSTEM = '''Register visible GUI controls and functional regions from the supplied frozen screenshot. No GUI actions are executed. Use inspect_region when text/icons are unclear; include the whole relevant group and alternatives, not only the initially guessed button. A larger image is evidence, your previous guess is not. Use update_inventory to build or correct the draft and commit when done. Report uncertainty instead of guessing. Do not fabricate unseen options.
 All displayed views are 1000x1000 canvases. Coordinates are canvas pixels, equivalently 0..1000. Gray padding is not UI. The framework converts coordinates to the original screenshot. surface_box must describe the foreground input layer, declared using v0. Controls must have an operation box and the smallest meaningful context_box containing it plus its label when necessary. Use actual visible labels, functional descriptions for unlabeled icons. Background controls behind a modal are excluded. Regions reference controls by key and parents by key (root parent is empty). A control has at most one direct owner. receipt must be null and action must be stop: this experiment registers a frozen image only. update_inventory can patch and commit in one call; no compulsory review call. The full report schema follows:\n''' + json.dumps(SCHEMA, ensure_ascii=False)
 
@@ -83,6 +89,25 @@ class ObservationHarness:
         if pixels[0]>=pixels[2] or pixels[1]>=pixels[3]:raise ValueError('empty crop')
         return self._view(pixels)
 
+    def inspect_many(self,regions,context=False):
+        validate(dict(regions=regions),BATCH_TOOL['parameters'],'arguments')
+        # Validate the whole batch against pre-existing views before allocating any.
+        rects=[]
+        for region in regions:
+            rect=[round(v) for v in self._pixels(region['view_id'],region['box'])]
+            if rect[0]>=rect[2] or rect[1]>=rect[3]:raise ValueError('empty crop')
+            rects.append(rect)
+        views=[]
+        for rect in rects:
+            requested=self._view(rect);views.append(requested)
+            if context:
+                x,y,r,b=rect;dx,dy=(r-x)/2,(b-y)/2;w,h=self.image.size
+                expanded=[max(0,round(x-dx)),max(0,round(y-dy)),min(w,round(r+dx)),min(h,round(b+dy))]
+                if expanded!=rect:
+                    neighborhood=self._view(expanded);neighborhood['context_for']=requested['view_id'];views.append(neighborhood)
+        self.write('views.json',self.views)
+        return views
+
     def update(self,view_id,patch):
         if view_id not in self.views:raise ValueError('unknown view')
         schema=deepcopy(SCHEMA);schema['required']=[];validate(patch,schema)
@@ -122,31 +147,41 @@ class ObservationHarness:
         if d['links']:raise ValueError('no previous frame for links')
         self.write('submitted.json',d);return deepcopy(d)
 
-    def run(self,respond,goal,max_calls=4):
+    def run(self,respond,goal,max_calls=4,batch_inspection=False,batch_context=False):
         if not 1<=max_calls<=8:raise ValueError('call budget 1..8')
+        if batch_context and not batch_inspection:raise ValueError('batch context requires batch inspection')
         history=[dict(role='user',content=[dict(type='input_text',text=goal+'\nCurrent view: '+json.dumps(self.views['v0'])),image_part(self.views['v0']['image'])])]
         for step in range(max_calls):
+            active_tools=TOOLS
+            if batch_inspection:
+                active_tools=([BATCH_TOOL] if step<max_calls-1 else [])+[TOOLS[1]]
+                history.append(dict(role='user',content=[dict(type='input_text',text=json.dumps(dict(remaining_calls=max_calls-step,instruction='Batch uncertain groups now; final call must submit or remain incomplete.')))]))
             self.write(f'history_{step+1:02}.json',history)
-            output=respond(history,TOOLS);self.write(f'output_{step+1:02}.json',output);history.extend(output)
+            output=respond(history,active_tools);self.write(f'output_{step+1:02}.json',output);history.extend(output)
             calls=[v for v in output if v.get('type')=='function_call']
             committed=None
             for call in calls:
-                observation=None
+                observations=[]
                 try:
                     if len(calls)!=1:raise ValueError('exactly one tool call required')
                     args=json.loads(call['arguments'])
-                    spec=next((t for t in TOOLS if t['name']==call['name']),None)
+                    spec=next((t for t in active_tools if t['name']==call['name']),None)
                     if spec is None:raise ValueError('unknown tool')
                     validate(args,spec['parameters'],'arguments')
                     if call['name']=='inspect_region':
-                        observation=self.inspect(**args);result=observation
+                        observation=self.inspect(**args);observations=[observation];result=observation
+                    elif call['name']=='inspect_regions':
+                        observations=self.inspect_many(**args,context=batch_context);result=dict(views=observations)
                     else:
                         self.update(args['view_id'],json.loads(args['patch_json']))
                         if args['commit']:committed=self.submit()
                         result=dict(ok=True,draft=self.draft,coordinate_system='original screenshot 0..1000; patches still use selected view coordinates')
                 except (ValueError,KeyError,TypeError) as exc:result=dict(ok=False,error=str(exc),draft=self.draft)
                 history.append(dict(type='function_call_output',call_id=call['call_id'],output=json.dumps(result,ensure_ascii=False)))
-                if observation:history.append(dict(role='user',content=[dict(type='input_text',text='Tool observation '+json.dumps(observation)),image_part(observation['image'])]))
+                if observations:
+                    content=[]
+                    for observation in observations:content.extend([dict(type='input_text',text='Tool observation '+json.dumps(observation)),image_part(observation['image'])])
+                    history.append(dict(role='user',content=content))
             self.write('history_final.json',history)
             if committed is not None:return dict(status='submitted',calls=step+1,report=committed)
         return dict(status='budget_exhausted',calls=max_calls,report=None)

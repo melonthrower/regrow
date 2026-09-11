@@ -64,3 +64,9 @@ CONTROL新增context_box，描述包含操作box和可读标签的最小语义�
 - 产物包含原图、view PNG/映射、原始请求/脱敏响应、完整工具历史、每次 mapped patch、当前 draft、submitted/result 和 HTTP usage。提交错误可保留未接纳草稿供后续改正；无成功提交则 result 不能用于登记。预算约束只限此观察回合，尚未接跨帧共享调用预算。
 
 同模型/同图两应用5目标试验：单次定位4/5，harness5/5；Writer居中从误认其他按钮变为正确，主动3次裁图+1次提交；计算器两组均1次。共7次成功模型HTTP，另1次沙箱连接失败无响应，0新GUI。输入/输出token：单次合计5226/1311，harness24860/3367，不能称省成本或总体100%。指标是操作框中心落入人工标注目标，非完整登记/Region语义准确率；无字图标label填写及等号selected状态仍有疑点。37项局部/相邻测试通过，未实机接入或全门禁。原始证据及详细边界：`artifacts/traversal_goal_20260909/api_harness_20260911/REPORT.md`。
+
+### 批量观察降调用及 Codex Luna 对照（2026-09-11）
+
+新增显式 `--batch-inspection`：`inspect_regions` 一次请求1..3个独立局部图，整批先查几何再分配视图；默认调用预算仅在此模式为2（普通模式仍4），每轮明确 remaining_calls，最后一轮只暴露 update_inventory。`--batch-context` 仅搭配前者，额外返回每个请求框宽高扩大一倍、裁至源图范围的邻域，context_for保存对应关系；每批最多6张局部图。批内框只能引用请求前已存在的视图。不改变旧/实机内核、账本或默认模型；均为可选实验，非已验证的质量保持优化。
+
+同3张图12目标，批量API与全新Luna medium子代理均定位11/12，Writer居中误认相同；VLC七目标定位及native/custom/fullscreen/enqueue状态正例，非全页/重识别验收。Writer原串行4请求正确→批量2请求错误，Calculator原1→2请求；邻域扩展及首次固定网格多图也未修好Writer。网格只保留临时探针，未接CLI。不能写成子代理更准或降调用已保持质量。原始答复、人工目标/坐标审核和成本见 `artifacts/traversal_goal_20260909/api_harness_batch_20260911/REPORT.md`；本轮9成功API请求，47071输入/4466输出token，0GUI；两次新子代理内部请求/token未知。41项模块/相邻测试通过，未跑实机/全门禁。

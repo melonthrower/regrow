@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-11：保存帧观察CLI新增实验性 `--batch-inspection`（一次取1..3局部图、该模式默认2调用）及 `--batch-context`。三图12目标API/新Luna子代理均11/12；Writer降请求失去正确性，未接受为默认优化。原流程不变，见[观察harness实验](modules/evidence_explore.md)。
+
 2026-09-11：新增独立保存帧入口 `run_observation_harness.py`，Luna 可通过原生工具请求局部图、按 key 增量登记并提交；框架管理视图映射/校验/证据/有界调用。两应用5目标定位单次4/5、harness5/5，非完整登记或总体准确率，额外观察有成本。未接实机、未改旧/新遍历默认流程。见[新内核实验](modules/evidence_explore.md)。
 
 2026-09-11：独立新内核CONTROL新增操作box/最小语义context_box；新增显式--known-records/--route-attempts导航模式，框架执行确定步骤，定位/落点不确定回退Luna。只复用选定click/back已观察边，旧框架不变。VLC两次3步实机分别2/1请求；有限样例非总体100%。见[登记与回访](modules/evidence_revisit.md)。

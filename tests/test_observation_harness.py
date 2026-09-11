@@ -126,3 +126,48 @@ def test_cli_one_shot_uses_same_schema_without_inspect(tmp_path,monkeypatch):
     monkeypatch.setattr(cli.requests,'post',post);cli.main()
     assert len(calls)==1 and [t['name'] for t in calls[0]['tools']]==['update_inventory']
     assert json.loads((out/'result.json').read_text())['status']=='submitted'
+
+
+def test_batch_inspection_is_atomic_and_bounded(tmp_path):
+    h=ObservationHarness(png(),tmp_path)
+    with pytest.raises(ValueError):h.inspect_many([dict(view_id='v0',box=[0,250,500,750]),dict(view_id='v0',box=[0,0,100,100])])
+    assert len(h.views)==1
+    with pytest.raises(ValueError):h.inspect_many([dict(view_id='v0',box=[0,250,500,750])]*4)
+    views=h.inspect_many([dict(view_id='v0',box=[0,250,500,750]),dict(view_id='v0',box=[500,250,1000,750])])
+    assert [v['view_id'] for v in views]==['v1','v2']
+    assert views[1]['source_box']==[400,0,800,400]
+
+
+def test_batch_returns_all_views_and_reserves_last_call_for_submission(tmp_path):
+    import json
+    h=ObservationHarness(png(),tmp_path);calls=[]
+    def respond(history,tools):
+        calls.append(deepcopy(history))
+        if len(calls)==1:
+            assert [t['name'] for t in tools]==['inspect_regions','update_inventory']
+            return [dict(type='function_call',call_id='batch',name='inspect_regions',arguments=json.dumps(dict(regions=[dict(view_id='v0',box=[0,250,500,750]),dict(view_id='v0',box=[500,250,1000,750])])))]
+        assert [t['name'] for t in tools]==['update_inventory']
+        assert sum(c['type']=='input_image' for m in history if m.get('role')=='user' for c in m['content'])==3
+        assert 'remaining_calls' in history[-1]['content'][0]['text']
+        return [dict(type='function_call',call_id='commit',name='update_inventory',arguments=json.dumps(dict(view_id='v0',patch_json=json.dumps(report()),commit=True)))]
+    assert h.run(respond,'register',max_calls=2,batch_inspection=True)['status']=='submitted'
+
+
+def test_batch_context_keeps_requested_crop_and_adds_clipped_neighborhood(tmp_path):
+    h=ObservationHarness(png(),tmp_path)
+    views=h.inspect_many([dict(view_id='v0',box=[0,250,250,500])],context=True)
+    assert len(views)==2
+    assert views[0]['source_box']==[0,0,200,200]
+    assert views[1]['source_box']==[0,0,300,300]
+    assert views[1]['context_for']==views[0]['view_id']
+
+
+def test_final_budget_does_not_execute_further_inspection(tmp_path):
+    import json
+    h=ObservationHarness(png(),tmp_path)
+    def respond(history,tools):
+        assert [t['name'] for t in tools]==['update_inventory']
+        return [dict(type='function_call',call_id='late',name='inspect_regions',arguments=json.dumps(dict(regions=[dict(view_id='v0',box=[0,250,500,750])])))]
+    result=h.run(respond,'register',max_calls=1,batch_inspection=True)
+    assert result['status']=='budget_exhausted' and len(h.views)==1
+    assert not (tmp_path/'submitted.json').exists()

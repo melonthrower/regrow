@@ -1,0 +1,26 @@
+# 独立证据优先探索内核
+
+入口：`python -m gui_rewalk.run_evidence_explore --app <当前桌面应用> --server-port <控制端口> --goal <范围> --output <新目录> --supervised`。位于`gui_rewalk/src/core/evidence_explore/`，不经过旧ExplorationRuntime、State分类、CanonicalOperation或Task调度。复用现有Luna API transport、桌面控制器和GUI primitive投递；当前只提供桌面接入，不是旧内核的默认替换。
+
+## 最小合同
+
+- protocol.py：一次调用报告当前surface/controls、唯一pending的结果、下一动作，以及可选regions/claims/links。控件及区块使用本轮语义key；不让模型计算数组编号或回填动作编号。图1当前、图2对应动作before；纠正回执时仍保留真正原before，不被中间错误帧替换。
+- records.py：框架分配f:c/r、a编号；截图/原回复不可变。planned、delivered、observed分别写文件；投递异常记delivery_unknown并停止，不写成动作成功。唯一pending由框架自动绑定回执，changed仅表示模型报告观察到变化，不等于目标功能完成。
+- 点击point以0..1000表示，框架在本帧控件box中唯一匹配owner；落点在前景之外、多个box重叠、disabled/unknown都会拒绝。框架提供实际图宽高与归一化说明。几何通过不能证明模型没看错按钮，尤其模态背景仍依赖视觉识别，当前实机采用开发者监督。
+- Region父引用、控件归属或claim/link引用错误仅隔离对应notes，不丢弃观察/合法回执、不阻塞其他可定位动作。重复语义key的引用不可靠，但唯一落点对应的物理控件仍可操作。历史Region key严格在输入比较帧内解析成全限定ref，不按相似名称自动合并。
+- claims区分visible/action/hypothesis，action须有当前已投递动作及changed回执支持，否则降为hypothesis；其文字仍是模型结论，不是独立真值审核。未知控件引用的claim保留raw并从接纳notes隔离。links始终identity_verified=false，尚不构成跨帧共享控件/操作或因果任务图。
+- 每帧一调用，不强制第二审核器。动态上下文仅比较帧、最近12动作摘要/12条事实，上限24000 UTF-8字节；每回复最多32控件、10区块、6条claim/6条link，未清点部分须保留未知。API输出6500 token；最多16调用/12动作，最后一次调用不再投递动作以预留回执。连续两个本地动作/回执错误停止，不无限格式重答。
+
+## 产物与边界
+
+records.json及RECORDS.md包含逐帧区块、物理控件、自然语言功能/参数/条件、关系候选与动作回执；原始API响应（脱敏）、每轮原图、raw回复、各阶段动作文件分别保留。状态使用stopped_by_model/action_limit/local_correction_limit等，不宣称全应用complete。CLI拒绝复用输出目录；本版未实现实时resume、复杂任务合成/采集、规范化跨屏身份或自动经验去重。
+
+--repaint-active复用专用桌面实验的active-client重绘准备，解决既有VLC残影问题，不是按应用名修改识别规则。--supervised每次实际动作前等待本运行actions/aN/approved；STOP阻止未投递动作。设备HTTP与模型HTTP分开计数，模型自动重试/升级不允许。现有用户会话保留，不关闭VM。
+
+## 2026-09-11证据
+
+新内核在VLC Simple Preferences完成有限实机记录：实际展开Show media change popup并观察Never/When minimized/Always；首次点击Custom只收起下拉，下一点击才切换，记录Native取消选中及Skin resource file/Choose出现；Cancel退出。有效批v5为5调用/4动作，最终pending为空。操作员另做一次打开首选项准备、两次重开/关闭检查，确认Native和原媒体弹窗值恢复，单独记账。
+
+全开发16HTTP/5个Agent GUI动作（含一次早期无效果导航）/3个操作员GUI动作，预算未超。失败也保留：v2输出近上限未解析且原transport body未保存；v3旧动作编号回填反复失败；v4数组控件编号错位被几何检查拒绝。最终代码去除这些编号责任，并使用语义key和唯一落点。源码及原文在evidence_core_vlc_20260911_v2..v5；基于v5原始证据的derived_final_parser是零调用/零GUI的派生视图，不改原记录。
+
+仍有语义错误：v5 f2把实际展开的下拉说成已收起，且把背景首选项控件当可交互；可见值域记录本身正确。部分父子层级不足，互斥/条件主要是快照和动作描述，未编译成独立约束。滚动固定底栏、Audio分类复用和下游任务执行未验证。不得把一次changed或引用校验当准确率验收。完整报告见artifacts/traversal_goal_20260909/evidence_core_vlc_20260911_v5/REPORT.md。

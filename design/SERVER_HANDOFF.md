@@ -1,5 +1,7 @@
 # 服务器续接工作
 
+2026-09-11最新独立内核试验：VLC Simple Preferences已Cancel退出；操作员重开确认Native与When minimized恢复后再次Escape关闭，现在为播放器主界面。证据在artifacts/traversal_goal_20260909/evidence_core_vlc_20260911_v5及preparation/restoration目录。v5无pending；v3早期失败记录中的pending仅为历史错误，不可当当前可恢复动作。新内核无实时resume支持，不能将其records.json交给旧ExplorationRuntime。
+
 2026-09-11最新实机：VLC仍保留原VM，已完成隔离菜单试验，最终菜单关闭回播放器，3个新动作全部结算，pending为空。新账本仅在artifacts/traversal_goal_20260909/deferred_partition_live_20260911_continue，不是旧batch15的延续；不要拿旧账本位置当当前菜单仍打开。启用defer_partition_review，结果partial/action_limit并保留质量gap；11次Luna HTTP含一次计数器故障前的调用。见该目录REPORT.md和audit.json。
 
 2026-09-11成本约束：本地 `.guiwalk.local.yaml` 的 explore_api.model 已由 Sol 恢复 gpt-5.6-luna，其他配置保留。新试验仅读取旧截图，不恢复实机GUI；观察候选位于 artifacts/traversal_goal_20260909/luna_boundary_20260911 及其 _repair 同级目录，不可作正式 ledger 或实机恢复源。

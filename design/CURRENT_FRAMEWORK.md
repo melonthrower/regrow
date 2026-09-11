@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-11：新增独立入口`run_evidence_explore.py`及`core/evidence_explore/`：一轮模型调用组织当前观察、唯一动作回执和可选Region/功能记录；框架管理编号、投递及来源。桌面Luna试验已得到VLC参数/样式条件记录，仍有模态语义和层级缺口，未替换旧内核。新产物evidence_explore.v1与旧ledger分离，详见[独立证据内核](modules/evidence_explore.md)。
+
 2026-09-11：正式模块化CLI新增显式`--defer-partition-review`（默认False），整页分区预审可延后并形成持久质量gap，已有控件探索与原身份/动作核验继续；未复核图不能宣称complete。详见[清单合同](modules/explore_kernel/page_inventory.md)与[运行产物](modules/explore_kernel/runtime_and_artifacts.md)。
 
 2026-09-11：独立保存帧试验 `tools/luna_inventory_probe.py` 及 `tools/luna_relation_probe.py` 分别检验紧凑观察、当前图隔离与必答局部关系；框架维护引用并执行候选拆分/合并。固定Luna及有限HTTP预算，不接GUI/正式ledger，不授予已验证身份。局部列表合并与导航判定有正例，Timer虚构控件及展开层级仍失败。详见[职责缩减试验](modules/explore_kernel/luna_observation_probe.md)。
@@ -1294,6 +1296,7 @@ relaunch/失败关闭路径。空帧本身永不登记为 State。
 | Region-function 研究原型 | `design/modules/region_function_collection_research.md` |
 | 跨 App 组合 | `design/modules/crossapp_composition_design.md` |
 | `gui_rewalk/src/core/explore/**`（模块化探索内核） | `design/modules/explore_kernel_design.md` 总索引，再按其模块地图读取对应短文档 |
+| `gui_rewalk/src/core/evidence_explore/**`、`run_evidence_explore.py` | `design/modules/evidence_explore.md`；研究目标与VLC例子仍按共享研究文档 |
 | 跨阶段延期事项 | `design/GLOBAL_TODO.md` |
 
 

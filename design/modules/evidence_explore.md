@@ -30,3 +30,13 @@ records.json及RECORDS.md包含逐帧区块、物理控件、自然语言功能/
 2026-09-11：新增上述输入层、意图与重复失败边界，并修正反馈及双图时序。VLC实际滚动、Audio、返回Interface、Cancel四动作已执行，记录了内容替换与导航/底栏保留候选。但模型漏掉滚动后新增metadata控件，Cancel已成功却误读旧图为当前并请求重复，a5被监督阻止，仅为planned。最终无pending；尚未无监督稳定。
 
 后续精简历史和调整before→current顺序的保存帧复测正确识别关闭后主窗口、metadata和展开中的popup；旧“仅收起菜单”图被区分为changed/not_met。最新时序/上下文修正仅保存帧验证，未重跑全段GUI，不能据有限开发样例证明总体错误率或把改进全部归因单一因素。合计11HTTP、53614输入/17091输出token、4 Agent GUI+1操作员准备；56测试通过。证据见evidence_scroll_live_20260911/REPORT.md与audit.json。旧探索内核保持不变，无迁移/替换。
+
+## Responses答复阶段与连续路径复验
+
+2026-09-11新增response.py，仅新CLI调用：从完整completed响应中选择唯一phase=final_answer消息；单个无phase消息或仅output_text的旧形状可用。commentary不拼成动作JSON；多份final、只有commentary、多份无phase、incomplete或非单JSON对象均拒绝。原始transport_response保留，选择过程另记response_selection，不改旧explore/agent.py。新CLI设置text.verbosity=low，Prompt要求只在final输出一次JSON，不模拟尚未投递动作。
+
+冻结旧版的首次请求因commentary/commentary/final三份JSON被拼接而失败，不是长度超限；阶段读取修正后的下一请求因10段commentary达到6500输出上限而incomplete。两次均0GUI。随后最终输出约束+低详细度的修复批次6调用/5动作完成Interface滚动→Audio→Video→Interface→Cancel，无待结算或错误动作重试；合计8HTTP/5 Agent GUI+1操作员准备，仍是监督开发正例而非原冻结版本通过。
+
+可见metadata被写进功能描述但该帧缺独立控件；Audio部分禁用/底部控件遗漏；返回Interface时父/子区重复拥有控件，notes被隔离但Cancel仍可执行。规范共享身份和完整覆盖未验。结果见evidence_finalonly_live_20260911/REPORT.md。
+
+用户提出批量像素锚点，已仅读取现有anchors.py做零调用/零GUI可行性检查：人工选Clock导航文字点，15次跨屏匹配10接受且位置正确、5拒绝（主要选中样式变化）；固定布局/分辨率样本，非总体准确率。新框架尚未批量存储或执行锚点，不把参考图像匹配当作前景可交互或动作成功证明。

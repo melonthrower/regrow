@@ -15,6 +15,7 @@ ACTION=obj(dict(kind={'type':'string','enum':['click','back','scroll','observe',
 SCHEMA=obj(dict(surface=T,surface_kind={'type':'string','enum':['page','dialog','popup','unknown']},surface_box=BOX,controls={'type':'array','items':CONTROL,'maxItems':32},receipt={'anyOf':[RECEIPT,{'type':'null'}]},
     regions={'type':'array','items':REGION,'maxItems':10},claims={'type':'array','items':CLAIM,'maxItems':6},links={'type':'array','items':LINK,'maxItems':6},action=ACTION,uncertain={'type':'array','items':T}))
 PROMPT='''你是GUI探索者。根据真实截图发现可操作内容、功能及条件，用简洁中文记录，并决定下一步。每轮只调用一次；无需创建Page/State/Operation/Task或全局ID。
+本接口只消费最终答复：直接在final_answer输出一份JSON，不输出commentary、中间稿或多份备选JSON，不模拟尚未投递的动作；给出当前这一轮的决定后立即结束。
 输出简短：每个function一句短语，claims最多6条，regions最多10个，controls最多32个；不够时在uncertain注明未清点部分。准备导航阶段只列进入目标所需的少量控件，不清点整个主窗口。
 图片按时间排列：有两图时，图1是动作前/历史比较，图2（最后一张）才是当前图；只有一图时它是当前图。先看最后一张图确认当前接管输入的应用前景；菜单/对话框接管时不登记后方窗口、系统栏、键盘。surface_box和控件box均为0..1000坐标[x1,y1,x2,y2]。
 先独立判断最后一张图的输入层surface_kind：page普通页面、dialog对话框、popup下拉/菜单、unknown不能确认；surface_box只框当前接管输入的那一层。下拉选项仍展开就是popup，不能因下一步想点背景而报告已收起。需操作后方内容时先back收起，再根据新图定位。

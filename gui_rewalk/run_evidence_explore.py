@@ -11,6 +11,7 @@ from gui_rewalk.src.core.explore import agent as transport
 from gui_rewalk.src.core.explore.api_config import load_explore_api_config,local_explore_api_config_path
 from gui_rewalk.src.core.evidence_explore.runtime import EvidenceRuntime
 from gui_rewalk.src.core.evidence_explore.protocol import PROMPT
+from gui_rewalk.src.core.evidence_explore.response import final_response_body
 
 
 def main():
@@ -84,12 +85,19 @@ time.sleep(.5)
             if used or len(http)>=args.max_calls:raise RuntimeError('model HTTP budget/retry rejected')
             if kw['json']['model']!='gpt-5.6-luna':raise RuntimeError('model upgrade rejected')
             used=True;kw['json']['max_output_tokens']=6500
+            kw['json']['text']['verbosity']='low'
             row=dict(call=runtime.calls,started=time.time());http.append(row);runtime.store.write('http.json',http)
             try:
                 response=native(*a,**kw);body=response.json();row.update(status=response.status_code,usage=body.get('usage'),model=body.get('model'))
                 safe=json.dumps(body,ensure_ascii=False).replace(cfg.api_key,'<redacted>') if cfg.api_key else json.dumps(body,ensure_ascii=False)
                 safe=safe.replace(cfg.base_url,'<endpoint>')
                 runtime.store.write(f'calls/{runtime.calls:04d}/transport_response.json',json.loads(safe))
+                if 200 <= response.status_code < 300:
+                    selected=final_response_body(body)
+                    runtime.store.write(f'calls/{runtime.calls:04d}/response_selection.json',dict(
+                        phase='final_answer_or_single_unphased',original_messages=sum(
+                            item.get('type')=='message' for item in body.get('output',[]))))
+                    response.json=lambda: selected
                 return response
             finally:row['seconds']=time.time()-row['started'];runtime.store.write('http.json',http)
         transport.requests.post=post

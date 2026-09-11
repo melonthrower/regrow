@@ -477,3 +477,7 @@ Luna 可用 next_operation_ref 改选当前可见的开放待办，旧待办保�
 2026-09-11独立实验：core/evidence_explore及run_evidence_explore.py不经过旧State/Task链；当前图和动作证据不可变，Region/自然功能记录与跨帧候选关系单独校验。VLC七步例子中参数下拉和一次Native→Custom条件观察已真实产生相似记录，滚动与Audio替换现已实测并输出关系候选；记录仍有漏项与时序误判，不能算规范共享身份验收，后续就地采集未执行。本版没有规范化身份合并，不把同屏和因果混为一谈；详细代码/边界见modules/evidence_explore.md。
 
 2026-09-11：新内核panorama.py/panorama_runtime.py及run_region_panorama.py实现区块全景工具，控件地址为地图内像素框+来源，执行用当前图测视口再定位，不以滚动次数当位置。它是单区块已知目标查找原语，不建立无证据跨区因果边，尚未自动接入Region路线与指令采集；VLC一目标拒绝、另一目标定位投递已记录。
+
+## 2026-09-11 API 观察 harness 的当前接线边界
+
+`gui_rewalk/src/core/evidence_explore/observation_harness.py` 提供独立冻结截图的局部观察及控件/Region key 增量登记；`gui_rewalk/run_observation_harness.py` 是有限API试验入口。它可以在同一草稿重写区块成员和 parent，但未做旧图拆分迁移、身份合并或 GUI 跳转边更新；不能将 schema/引用检查通过当功能区域正确。保存帧结果不写入真实动作账本。VLC/Gmail 等既有因果遍历例子的目标设计保持不变，实机共享预算、回执与变化后重定位接线尚未实现。两应用局部定位开发对照和成本见 `api_harness_20260911/REPORT.md`，非完整遍历验收。

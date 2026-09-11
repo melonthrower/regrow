@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-11：新增独立保存帧入口 `run_observation_harness.py`，Luna 可通过原生工具请求局部图、按 key 增量登记并提交；框架管理视图映射/校验/证据/有界调用。两应用5目标定位单次4/5、harness5/5，非完整登记或总体准确率，额外观察有成本。未接实机、未改旧/新遍历默认流程。见[新内核实验](modules/evidence_explore.md)。
+
 2026-09-11：独立新内核CONTROL新增操作box/最小语义context_box；新增显式--known-records/--route-attempts导航模式，框架执行确定步骤，定位/落点不确定回退Luna。只复用选定click/back已观察边，旧框架不变。VLC两次3步实机分别2/1请求；有限样例非总体100%。见[登记与回访](modules/evidence_revisit.md)。
 
 2026-09-11：新证据内核增加可选`run_region_panorama.py`工具（build/recognize/goto），竖向区块拼接后一次识别，在执行时用当前截图定位视口并核对目标像素。VLC有无模型滚动定位/点击投递正例及目标变化拒绝反例，固定ROI/同应用弹层等限制保留，未替换旧框架或普通探索默认路径。见[区块全景](modules/evidence_panorama.md)。

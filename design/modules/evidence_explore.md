@@ -52,3 +52,15 @@ CONTROL新增context_box，描述包含操作box和可读标签的最小语义�
 用户明确授权Luna子代理。它通过临时服务器接口适配器复用EvidenceStore，以原图像素报告，由桥换算坐标、核对前景、投递并保存回执；当前工具列表没有原生computer工具，未改变正式CLI/default。8次真实点击完成Tools→Preferences六分类→Cancel，最终pending为空，6分类关键截图由root核对。跨进程pending别名恢复及反馈字段曾由开发修复，3个被拒观察报告保留，不算GUI动作，不宣称无人干预稳定。
 
 首轮“主要控件”清点明显不足；明确全量任务并逐区复核后，同一Interface图给出32可见控件/8区块、唯一直接归属。原始Close语义框越过前景2px被现有gate拒绝，派生裁边版本入账通过；未修改原文/实机历史。当前值仍部分嵌入label，隐藏内容/值域/条件未探索，非全应用完成。证据artifacts/traversal_goal_20260909/codex_luna_probe_20260911/REPORT.md及live/observed_graph.json。该阶段0私有模型API，Codex自身模型用量未知，不宣称免费或优于API模型。
+
+## API 自主局部观察 harness（2026-09-11，有界保存帧试验）
+
+独立入口 `python -m gui_rewalk.run_observation_harness --image <PNG> --goal <登记范围> --output <新目录> [--max-calls 4] [--one-shot]`，实现位于 `observation_harness.py`。仅用于冻结截图登记，不接实机动作、pending、旧账本或普通探索默认路径。与上文逐帧一调用路径分开。
+
+- 原生 Responses function tools：`inspect_region(view_id,box)` 返回自主选择的局部图；`update_inventory(view_id,patch_json,commit)` 按控件/区块 key upsert，其他指定字段替换，未指定项保留；提交和更新可同次完成。一个 upsert 必须携带该控件/区块的完整字段，不支持删除。
+- 所有视图为保留比例的 1000×1000 画布，灰色补边禁止登记。框架保存视图到原图映射并转换 box/context_box；全局 surface 只能由 v0 指定。错误 schema/枚举/几何 patch 原子拒绝；提交另查引用、父环、唯一直接归属及前景包含。检查通过不证明模型语义正确。
+- 冻结源图不可变，所有视图都来自此图；无 refresh/stale-view 跨帧机制。receipt 必须 null、action 必须 stop，禁止制造动作证据/旧帧 links。不直接调用真实 EvidenceStore.accept，避免将保存帧冒充新 GUI 观察。
+- 每次回传 function_call_output 与原 call_id，新局部图作为工具观察消息送回。显式保留当轮消息和服务端输出（含可回传 reasoning 项），store=false。默认最多4请求、硬范围1..8、每次最多6500输出token；没有隐藏重试/升级。单次对照只暴露 update_inventory。源码配置固定 Luna medium。
+- 产物包含原图、view PNG/映射、原始请求/脱敏响应、完整工具历史、每次 mapped patch、当前 draft、submitted/result 和 HTTP usage。提交错误可保留未接纳草稿供后续改正；无成功提交则 result 不能用于登记。预算约束只限此观察回合，尚未接跨帧共享调用预算。
+
+同模型/同图两应用5目标试验：单次定位4/5，harness5/5；Writer居中从误认其他按钮变为正确，主动3次裁图+1次提交；计算器两组均1次。共7次成功模型HTTP，另1次沙箱连接失败无响应，0新GUI。输入/输出token：单次合计5226/1311，harness24860/3367，不能称省成本或总体100%。指标是操作框中心落入人工标注目标，非完整登记/Region语义准确率；无字图标label填写及等号selected状态仍有疑点。37项局部/相邻测试通过，未实机接入或全门禁。原始证据及详细边界：`artifacts/traversal_goal_20260909/api_harness_20260911/REPORT.md`。

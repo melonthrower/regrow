@@ -164,3 +164,11 @@ python3 /data/shenghonghui/codex_runs/workspace_migration_20260910/setup_worktre
 - 现有实验runner中的15006/15007只适用于Windows转发；在服务器上继续时使用5006/5007，工作树根从当前cwd取得，不能从共享artifacts脚本的真实路径推导回主仓库。新运行用唯一输出目录并保留STOP/retry监督。
 - 本轮只进行了环境/离线测试和控制端截图读取，没有在迁移期间新增付费模型调用或GUI动作。测试通过不是VLC/Writer全图验收。
 - 新项目的OSWorld实际链接经旧仓库指向`/data/shenghonghui/gui-rewalk-deploy/OSWorld`，不能删除这条依赖链。旧`GUI-ReWalk-mobile`尚有47条dirty且有进程使用；`codex_runs`有32个批次，不能整体当垃圾清理。本次目录核查未删除服务器文件。
+
+## 2026-09-12 最新现场：联合VLC试验已结束
+
+VLC5006最终为主窗口Playlist，测试夹具暂停约1:34；没有改动/保存首选项。所有试验runner已停止，discovery/bootstrap/replay/fallback当前records.pending均null。用户已明确允许本次当前/参考VLC测试截图发送到现有Luna API，最后Cancel回退1请求/1点击完成，不能重新执行旧pending或重复整条路线。Writer未操作。
+
+证据根 `artifacts/traversal_goal_20260909/combined_region_traversal_20260911/`：REPORT.md、audit.json、observed_graph.json及四个阶段。总12成功模型HTTP、12GUI；最后落点纯视觉确认。bootstrap/status.json保留较早pending=a1的失败快照，随后receipt_repair用已取得的原回执本地恢复；应结合当前records和derivation读取，不误认为仍有待结算动作。discovery:a1的not_met原回执未改。
+
+本次只复用既有内核和临时区块匹配伴随审计，没有正式合并新框架或更改默认行为；canonical区块身份/完整应用图仍未验收，底栏匹配仍有漏检。详细结果和恢复约束以该REPORT及modules/evidence_revisit.md为准，不执行本文较早batch12的过时续跑计划。原有8项用户代码/测试改动及OSWorld入口保持原样。

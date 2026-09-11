@@ -481,3 +481,5 @@ Luna 可用 next_operation_ref 改选当前可见的开放待办，旧待办保�
 ## 2026-09-11 API 观察 harness 的当前接线边界
 
 `gui_rewalk/src/core/evidence_explore/observation_harness.py` 提供独立冻结截图的局部观察及控件/Region key 增量登记；`gui_rewalk/run_observation_harness.py` 是有限API试验入口。它可以在同一草稿重写区块成员和 parent，但未做旧图拆分迁移、身份合并或 GUI 跳转边更新；不能将 schema/引用检查通过当功能区域正确。保存帧结果不写入真实动作账本。VLC/Gmail 等既有因果遍历例子的目标设计保持不变，实机共享预算、回执与变化后重定位接线尚未实现。两应用局部定位开发对照和成本见 `api_harness_20260911/REPORT.md`，非完整遍历验收。
+
+2026-09-12联合VLC试验：现有EvidenceRuntime首次登记三个设置分类、RouteRuntime回访，并伴随locate_region子控件语义锚点检查。导航跨分类复用候选和内容替换拒绝有实际截图；底栏仍漏检。最后Cancel在视觉拒绝后由Luna定位并实际退出，组合试验完成；共12请求/12点击，非全图自主遍历。区块匹配未接自动canonical身份归并，仍不将同屏包含当因果边。Tools当前动作/远期目标混淆及登记错误阻塞回执均留原始证据，后者只有实验本地分离恢复，未成为默认修复。详见modules/evidence_revisit.md及combined_region_traversal_20260911/REPORT.md。

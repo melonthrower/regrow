@@ -162,3 +162,13 @@ archives.
 - Before cleanup, verify ownership, references, resolved paths, and that the
   producing process has stopped. Delete only confirmed disposable material;
   never follow dependency links such as `OSWorld` or a shared `artifacts` link.
+
+## User communication preferences
+
+- When explaining GUI traversal or visual execution, show the corresponding real
+  screenshot (or an existing evidence crop) for each step, with a short caption.
+  Identify reused frames, blocked actions, and later recovery explicitly; never
+  invent an execution screenshot for a step that did not happen.
+- Keep explanations and documentation brief. Prefer screenshots and concise
+  conclusions to long design documents; maintain only the necessary current
+  contracts and verification records required by this file.

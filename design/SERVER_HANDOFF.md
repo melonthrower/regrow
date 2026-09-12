@@ -1,5 +1,7 @@
 # 服务器续接工作
 
+2026-09-12 UTC：default_workflow_20260912两批Luna实机已结束，root5010为VLC Video首选项，Deinterlacing下拉仍展开，pending空；未选择新值或保存，Calc留后台。live01为16HTTP/5GUI，finish02为9HTTP/0GUI，均未完成退出。之后按用户要求暂停新调用，并收敛为无额外审核、预算仅框架管理的单调用版本；该最终版只有106项离线检查，尚未实机验收。代码在/data/shenghonghui/codex_runs/graph_self_review_20260912，证据见主项目artifacts/traversal_goal_20260909/default_workflow_20260912/REPORT.md。不要重投历史pending或将旧失败当作新版本结果。
+
 2026-09-11最新现场：Codex Luna子代理通过临时桥完成Tools→Preferences六分类→Cancel，共8点击，回VLC主窗口、pending=null，无参数改动。root仅修复桥的pending恢复/反馈并核对图，没有代选现场坐标。证据codex_luna_probe_20260911/live；后续32控件完整清点使用已保存f3截图，没有再操作GUI或覆盖实机历史。正式CLI不变，未完成全应用图。
 
 2026-09-11最新已知路线试验：VLC两次Audio→Video→Interface→Cancel各3个Agent点击完成，分别2/1模型请求，均无pending；最终仍在Playlist主窗口，未保存设置。操作员两次Ctrl+P及两次Audio点击准备单独记录。证据artifacts/traversal_goal_20260909/revisit_runtime_20260911/live/{route,repeat}；新模式可用已完成records和显式attempt列表，不恢复旧停止批或自动重投递。其余登记/回退保存帧模型测试10请求，合计13请求；所有试验进程已结束。

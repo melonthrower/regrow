@@ -172,3 +172,10 @@ archives.
 - Keep explanations and documentation brief. Prefer screenshots and concise
   conclusions to long design documents; maintain only the necessary current
   contracts and verification records required by this file.
+
+- Prefer one maintained execution path. Do not add CLI feature switches unless
+  explicitly requested; consolidate accepted experimental behavior and remove
+  superseded branches instead of retaining parallel legacy variants.
+
+- Keep API and GUI budgets in framework accounting and enforcement; do not put
+  remaining-budget counters into Luna prompts.

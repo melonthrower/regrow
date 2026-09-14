@@ -1,11 +1,22 @@
 # Region-function collection research prototype
 
+## 2026-09-14 旧 VLC 图采集小试（失败如实保留）
+
+用户允许先选旧图已核对功能做小试，取代此前暂停新增生成/采集的阶段限制；不代表全应用遍历完成。
+复用现有生成器与RegionGuidedCollector，从coverage_graph旧图的相关6个区块生成“媒体提示Never、自动置前Never并保存”一条指令，实际执行仍使用完整原图。
+12HTTP（1生成、11采集/终验）、7GUI。Luna把展开列表误报为第一个设置完成，框架推进目标；自动置前设置成功，Save已点击。
+终验正确发现媒体提示仍为When minimized，success=false；1个no_effect动作未committed，SFT整条拒绝、0样本。
+原图哈希未变，没有人工救援；阶段完成判断与失败后的恢复仍待解决。详情及逐步截图见[本轮报告](../../artifacts/traversal_goal_20260909/instruction_collection_pilot_20260914_01/REPORT.md)。
+正式CLI引用验证、37帧可读性/统计/原图哈希检查与实际导出通过；不是GUI任务成功、持久值重开核验或全框架门禁。
+本轮未改框架；运行使用工作区已有未提交采集代码及已保存的环境适配/transport包装，不能当成某个干净提交的整体认证。
+
+
 已有条件任务正例：`android_collection_20260909_alarm_context_fixed_evidence`包含两次真实执行，
 true分支6GUI/12HTTP、false分支3GUI/9HTTP，原帧分别确认振动由开到关、由关到开，且均确认Sep10/2026、7:15和启用。
 这是同一任务的两种实际初态接线，不是匹配初态的正式性能比较；原两轮失败均保留。
 导出点击历史现保留原action_spec.target，不再只剩CLICK/click类型；不使用事后verification.reason。
 条件任务导出9条，连同此前双端各4条共17条不同动作样本，汇总在`artifacts/traversal_goal_20260909/sft_pilot_17/`。
-用户最新要求先完成双端遍历，因此暂停新增生成/采集/训练，以上仅记录已完成成果。
+以上为旧试点证据；当前阶段按本页2026-09-14更新执行，训练仍未启动。
 
 后续输入保留已有completed列表的简短Region/goal摘要，避免最近三步动作窗口挤掉已完成分支后再次执行相对指令。
 目标完成时，终验同时保留最近成功动作的提交前截图与完成截图；这使确认后被隐藏的年份/参数仍有原始证据，

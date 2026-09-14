@@ -186,3 +186,11 @@ VLC5006最终为主窗口Playlist，测试夹具暂停约1:34；没有改动/保
 VLC5006最终回主窗口Playlist，夹具仍暂停约1:34；所有runner停止，各阶段pending为空。Input滚动曾将缓存策略Custom变成Normal，未保存；Cancel后重开Input，recheck:f7实图确认Custom恢复，然后再次Cancel退出。Writer未操作。不要把历史Normal截图当当前值。
 
 证据 `artifacts/traversal_goal_20260909/settings_traversal_20260912/`：REPORT、catalog、observed_graph、audit，batch1失败入口/batch2六类首轮、独立截图补登记和recheck分别保留。21API/17GUI；root参与逐动作放行、选已知入口续接、补登记/无动作格式规范化和恢复核验，不能当自主成功。用户最新要求后续仅目标/预算后观察记录，不主动替agent救场或补清单；自主失败与后续救援须分开统计。本轮没有改框架代码。
+
+## 2026-09-14 最新现场：旧 VLC 图采集小试已结束
+
+VLC5006原窗口从Draw后台激活，仍有暂停1:34的测试媒体；Draw文档窗口保留，未重启/重置VM。
+一条指令要求媒体提示Never、自动置前Never并保存。12HTTP/7GUI结束，首个目标误判完成，终验拒绝；0合格SFT。
+Save确已点击并关闭偏好窗口；提交前媒体提示仍When minimized、自动置前已Never。本次未重新打开或播放核验，不重放最后Save。
+证据artifacts/traversal_goal_20260909/instruction_collection_pilot_20260914_01/REPORT.md及status.json；runner已退出，原图不变，无人工补操作。
+Markor5690仅截图/前景读取，未新增GUI；用户本次选的是旧VLC图。源代码前置修改保留，下一步需讨论阶段完成误判的修正及失败恢复，不能把本条算自主成功。

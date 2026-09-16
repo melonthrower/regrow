@@ -1,5 +1,7 @@
 # Region 遍历、经验复用与图指导采集：设计对齐及代码位置
 
+2026-09-16：`TaskScheduler.choose` 将既有不可达焦点让位检查覆盖到新选任务，避免结算后先派发无绑定/无可信路线的旧目标、下一轮才考虑眼前待办。保留身份、路线、未完成目标与预算；batch14原输入离线回放及假环境续探通过，尚无修后实机持续性证据。详见[操作任务](modules/explore_kernel/operation_tasks.md)。本次不改变Gmail分支采集目标或实现状态。
+
 2026-09-11：独立evidence内核的登记使用操作box＋最小语义context_box；reidentify.py回访控件及由子控件支持Region，route.py按显式已观察导航边执行并回退Luna。已有来源图片/关系及定位纠正可持久保存，未迁移旧canonical图。Gmail月报if/else例子的条件判断、业务结果仍属于语义阶段，不能因导航落点图像匹配就认定分支或任务成功；本次仅验证VLC选定click/back路径，未实现该例子的自动全图规划。详见modules/evidence_revisit.md。
 
 2026-09-10：通用分区/前景/能力合同统一；新清单与已知State复用增加视觉核验，同帧page_report_edits保留未改候选内容，原证据不变。恢复邻居锚点和父子候选补充已接线。5应用17张保存图中，Clock导航及展开子区/返回、Contacts值变化、Files数据网格、Writer相同容器/不同字段组的12项定点检查通过；这是开发迭代与同源账本重放，不是一次独立benchmark或真实遍历。Luna-only未达稳定，本仓库openai_api配置改Sol medium；标题栏关闭按钮归属仍可漂移，截图不证明所有点击效果，未恢复采集/训练。详细图与名称见artifacts/traversal_goal_20260909/general_partition_20260910/REPORT.md。

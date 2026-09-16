@@ -356,6 +356,48 @@ class TaskScheduler:
         return selected
 
     def choose(self, ledger: ExplorationLedger, *, automatic_operation_selection: bool = True) -> Optional[Task]:
+        held = self._choose_task(
+            ledger, automatic_operation_selection=automatic_operation_selection)
+        if not automatic_operation_selection:
+            return held
+        # Apply the existing reachability gate to both retained and newly
+        # selected tasks, before the Agent can spend a turn on a detour.
+        state = ledger.states.get(ledger.current_state_id)
+        if (held is not None and held.status == "active"
+                and held.kind == "explore_operation"
+                and state is not None and state.survey_complete
+                and not any(a.outcome == "pending" for a in ledger.attempts.values())):
+            from .status import current_operation_binding
+            from .region_routes import plan_region_route
+            operation = ledger.operations.get(held.operation_id)
+            if operation is not None and current_operation_binding(ledger, held.operation_id) is None:
+                route = plan_region_route(ledger, current_state_id=ledger.current_state_id,
+                    target_region_id=operation.region_id, target_operation_id=operation.operation_id)
+                if route["status"] != "ready":
+                    local = []
+                    for candidate in ledger.tasks.values():
+                        if candidate.kind != "explore_operation" or candidate.status != "pending":
+                            continue
+                        binding = current_operation_binding(ledger, candidate.operation_id)
+                        identity = ledger.canonical_operations.get(
+                            binding.canonical_operation_id if binding else "")
+                        if (binding is not None and binding.status == "pending"
+                                and identity is not None and identity.region_id == binding.region_id):
+                            local.append(candidate)
+                    if local:
+                        selected = min(local, key=lambda candidate: candidate.created_seq)
+                        held.status = "pending"
+                        if operation.status == "active":
+                            operation.status = "pending"
+                        selected.status = "active"
+                        ledger.current_task_id = selected.task_id
+                        ledger.event("unreachable_focus_parked", task_id=held.task_id,
+                            selected_task_id=selected.task_id, state_id=ledger.current_state_id,
+                            reason="No current owner or verified route; visit another visible pending function.")
+                        return selected
+        return held
+
+    def _choose_task(self, ledger: ExplorationLedger, *, automatic_operation_selection: bool) -> Optional[Task]:
         ledger.coalesce_operation_tasks()
         _reconcile_terminal_operation_tasks(ledger)
         _suppress_verified_canonical_siblings(ledger)
@@ -407,39 +449,6 @@ class TaskScheduler:
                 ledger.current_task_id = candidate_task.task_id
                 held = candidate_task
                 break
-        state = ledger.states.get(ledger.current_state_id)
-        if (held is not None and held.status == "active"
-                and held.kind == "explore_operation"
-                and state is not None and state.survey_complete
-                and not any(a.outcome == "pending" for a in ledger.attempts.values())):
-            from .status import current_operation_binding
-            from .region_routes import plan_region_route
-            operation = ledger.operations.get(held.operation_id)
-            if operation is not None and current_operation_binding(ledger, held.operation_id) is None:
-                route = plan_region_route(ledger, current_state_id=ledger.current_state_id,
-                    target_region_id=operation.region_id, target_operation_id=operation.operation_id)
-                if route["status"] != "ready":
-                    local = []
-                    for candidate in ledger.tasks.values():
-                        if candidate.kind != "explore_operation" or candidate.status != "pending":
-                            continue
-                        binding = current_operation_binding(ledger, candidate.operation_id)
-                        identity = ledger.canonical_operations.get(
-                            binding.canonical_operation_id if binding else "")
-                        if (binding is not None and binding.status == "pending"
-                                and identity is not None and identity.region_id == binding.region_id):
-                            local.append(candidate)
-                    if local:
-                        selected = min(local, key=lambda candidate: candidate.created_seq)
-                        held.status = "pending"
-                        if operation.status == "active":
-                            operation.status = "pending"
-                        selected.status = "active"
-                        ledger.current_task_id = selected.task_id
-                        ledger.event("unreachable_focus_parked", task_id=held.task_id,
-                            selected_task_id=selected.task_id, state_id=ledger.current_state_id,
-                            reason="No current owner or verified route; visit another visible pending function.")
-                        return selected
         if held is not None and held.status == "active":
             return held
         current_survey = ledger.survey_task(ledger.current_state_id)

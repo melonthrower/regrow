@@ -178,13 +178,13 @@ def test_taskless_recovery_stops_after_two_no_effect_attempts(tmp_path):
     result = runtime.run(runtime.env._get_obs())
 
     assert result.status == "partial"
-    assert result.stop_reason == "recovery_no_effect_budget_exhausted"
-    assert len(runtime.env.actions) == 2
+    assert result.stop_reason == "action_result_unconfirmed"
+    assert len(runtime.env.actions) == 1
     assert len(runtime.ledger.tasks) == task_count
     assert runtime.pending_attempt_id == ""
-    assert all(a.outcome == "no_effect" for a in runtime.ledger.attempts.values())
-    assert result.gaps and "恢复" in result.gaps[-1]
-    assert any(event["kind"] == "taskless_recovery_exhausted"
+    assert all(a.outcome == "uncertain" for a in runtime.ledger.attempts.values())
+    assert not result.gaps
+    assert any(event["kind"] == "action_result_unconfirmed"
                for event in runtime.ledger.events)
 
 

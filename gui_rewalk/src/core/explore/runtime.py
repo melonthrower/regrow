@@ -22,7 +22,6 @@ from .anchors import (
     compare_action_effects,
     relocate_click_anchor,
     visible_change_ratio,
-    identical_decoded_pixels,
 )
 from .artifacts import ArtifactStore
 from .bundle import compile_modular_bundle
@@ -804,17 +803,8 @@ class ExplorationRuntime:
             attempt.attempt_id, screenshot)
         settled_operation_refs: Sequence[str] = ()
         framework_settled = not report.outcome
-        unchanged_pixels = identical_decoded_pixels(self.pending_before, screenshot)
         delivery_error = str(
             getattr(self, "pending_action_error", "") or "")
-        zero_movement_scroll = bool(
-            str(attempt.action.get("kind") or "") == "scroll"
-            and unchanged_pixels
-        )
-        unchanged_click = bool(
-            str(attempt.action.get("kind") or "") == "click"
-            and unchanged_pixels
-        )
         if delivery_error:
             report = replace(
                 report,
@@ -830,23 +820,6 @@ class ExplorationRuntime:
                 attempt_id=attempt.attempt_id,
                 action_kind=str(attempt.action.get("kind") or ""),
                 error=delivery_error,
-            )
-        elif zero_movement_scroll or unchanged_click:
-            report = replace(
-                report,
-                element_actions=(),
-                region_actions=(),
-                parameter_info=None,
-                outcome="no_effect",
-                task_result="retry",
-                visible_result=report.reason,
-            )
-            self.ledger.event(
-                ("scroll_no_movement_overrode_completion"
-                 if zero_movement_scroll else
-                 "click_no_movement_overrode_completion"),
-                attempt_id=attempt.attempt_id,
-                identical_decoded_pixels=True,
             )
         elif framework_settled:
             settlement = settle_completed_actions(self.ledger, attempt, report)
@@ -865,7 +838,7 @@ class ExplorationRuntime:
                 outcome=(
                     "success" if (
                         settled_operation_refs or unbound_visible_effect) else
-                    "no_effect" if unchanged_pixels else "uncertain"
+                    "uncertain"
                 ),
                 task_result="completed" if primary_completed else "retry",
                 visible_result=report.reason,
@@ -1756,7 +1729,7 @@ class ExplorationRuntime:
         unresolved = self._unconfirmed_current_binding(action.operation_ref) if action.operation_ref else None
         if unresolved is not None:
             return (f'{unresolved.attempt_id} 的同源绑定仍为 uncertain；fresh 或 Back只恢复前景，'
-                    '不代表原失败已解决。不能原样重发未知结果的动作；先核对结果或通过合法准备取得新的适用来源/绑定。')
+                    '不代表原失败已解决。不能立即原样重复未知结果的动作；先核对结果或通过合法准备取得新的适用来源/绑定。')
         issue = validate_for_platform(action, platform=self.platform)
         if issue:
             return issue

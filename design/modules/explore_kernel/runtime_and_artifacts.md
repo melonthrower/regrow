@@ -130,9 +130,8 @@ Reviewer 还必须给出组件结构关系。runtime 对整批回复做原子校
 首份不完整 page_report 允许 action=null，先分配 Region/Operation ref。后续调查滚动必须绑定当前 Region owner，
 由框架解析对应方向的 RegionOperation；同一 State 后续增量清点可继续携带已登记 Region 的调查滚动。
 已有清单后，重复不完整报告且没有观察动作会被拒绝。Luna确认覆盖充分时提交完整 page_report，不重复空转。
-整屏像素变化不能证明目标操作成功；runtime 不再因大面积变化否决主 Agent 的 no_effect 判断。
-live schema 不要求模型输出 outcome。Region scroll 的 completed 由主 Agent根据前后图报告；框架只在变化像素比例
-不超过 0.01% 时覆盖为 no_effect。原“completed=false 但画面有变化”的隔离分支已删除，其余结果和当前观察由 Luna判断。
+整屏像素变化不能证明目标操作成功；同尺寸像素一致也不能单独证明点击或滚动无效果。runtime 仅依据交付错误、结构化动作回执和现有落点审核结算；证据不足时保留 `uncertain`。
+live schema 不要求模型输出 outcome。Region scroll 的 completed 由主 Agent根据前后图和结构化落点报告；框架不以像素比例覆盖结算结果。原“completed=false 但画面有变化”的隔离分支已删除，其余结果和当前观察由 Luna判断。
 Android 每次 scroll 投递前另用系统 `input_method` shown flag 做只读检查；软键盘仍显示时拒绝 scroll，要求先 Back
 隐藏键盘并基于 fresh frame 从应用内容区重新定位，防止 Gboard 把滑动解释为 glide typing。
 调查滚动按“要查看的内容方向”解释 `direction`。同一调查在同一 Region 最近三次同方向滚动若都为 `no_effect`，第 4 次

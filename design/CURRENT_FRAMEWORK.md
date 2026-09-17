@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-17：modular explore 自动探索按工作Region的声明直属范围成轮；上下文树从现有图派生，前景不代替工作范围。视图/调度/覆盖共用判断，子区块独立；不改变回复或ledger schema。适用绑定与Chapter纠正接线见[Region工作范围](modules/explore_kernel/region_work.md)。286项聚焦离线回归通过；VLC实机返回后主Agent与State审核误认旧子菜单，监督停止，直属1/3未增加，尚未通过Region实机验收。
+
 2026-09-14：旧VLC局部图生成1条并采集，12HTTP/7GUI；阶段完成误判漏选媒体提示，终验正确拒绝，SFT为0。已保存失败证据，未改框架；该路径阶段完成判断仍有风险，见[采集试点](modules/region_function_collection_research.md)。
 
 

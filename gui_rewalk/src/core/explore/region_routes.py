@@ -235,6 +235,7 @@ def plan_region_route(
         return any(
             item.region_id == target_region_id
             and item.canonical_operation_id == target_canonical
+            and item.status not in {"deferred", "failed", "cancelled"}
             for item in _state_operations(ledger, state_id)
         )
 
@@ -260,6 +261,8 @@ def plan_region_route(
     while queue:
         state_id, path = queue.popleft()
         for operation in _state_operations(ledger, state_id):
+            if operation.status in {"deferred", "failed", "cancelled"}:
+                continue
             candidates = by_canonical.get((
                 operation.region_id,
                 operation.canonical_operation_id,

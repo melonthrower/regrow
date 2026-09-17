@@ -1,5 +1,7 @@
 # Region 可见性关系与路由
 
+2026-09-17：goal_reached与路径扩展排除deferred/failed/cancelled本地操作，避免“当前有同一canonical但此状态不适用”被当作到达。Task卡同时不发布deferred当前owner。Alarm用例保留已选中时的no_effect，通过已有World Clock适用绑定/路线，原生假环境导航→Alarm执行→结算成功；无可信路线则保持阻塞，不伪造导航边。
+
 2026-09-09：已成功的准备/导航不因同Focus旧记录被禁止重做；完整路线尚不明确时可按当前合法绑定逐步探索。
 每次仍用fresh截图投递、结算实际落点，不从未知或歧义路线继承结果；近重复无效果与任务预算仍受限。
 

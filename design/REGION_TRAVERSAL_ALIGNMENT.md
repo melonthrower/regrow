@@ -1,5 +1,7 @@
 # Region 遍历、经验复用与图指导采集：设计对齐及代码位置
 
+2026-09-17 当前遍历验收：图仍为底层事实，树用于主Agent理解任务、环境和未探索兄弟；工作Region与当前前景分开。每轮覆盖声明直属一层，保留子区块待办，再实际推进另一Region；不穷举参数组合，不递归等待全子树。Allow/Criteria派生视图及Alarm适用状态的原生用例已通过，Region实机验收仍未通过，不能勾选全应用/跨应用目标。实现边界见[Region工作范围](modules/explore_kernel/region_work.md)，Gmail月报if/else示例及采集语义验收保持原要求。
+
 2026-09-17：修正预览保留原控件observation，原审核接收逐项编辑事实和同图/Attempt的有界历史候选/意见；只呈现证据，不按名称自动补项或合并身份。独立Luna诊断补齐此前5组缺项且保留旧条目，最终仍因卡片/列表表述被拒，原a207未恢复。详见[增量纠正](modules/explore_kernel/report_edits.md)；Gmail分支目标与状态不变。
 
 2026-09-17：补通pending审核的具体拒绝理由到主Agent纠正卡，保留当前候选对应的路径及原预算/安全限制；不扩展新的纠错或身份系统。a207保存帧验证确认模型按意见增量修单，但仍漏项并耗尽剩余纠正，未继续实机；详见[报告纠正](modules/explore_kernel/report_correction_flow.md)。Gmail分支示例与采集合同未变。

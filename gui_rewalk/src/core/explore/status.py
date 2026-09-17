@@ -567,6 +567,13 @@ def build_task_view(
         source_states = sorted(task_source_states(ledger, task))
         current_binding = current_operation_binding(
             ledger, task.operation_id)
+        unavailable_sources = {state_id for state_id in source_states
+            if (candidate := current_operation_binding(ledger, task.operation_id, state_id=state_id)) is not None
+            and candidate.status == 'deferred'}
+        source_states = [state_id for state_id in source_states if state_id not in unavailable_sources]
+        if current_binding is not None and current_binding.status == 'deferred':
+            result['current_binding_unavailable'] = current_binding.reason
+            current_binding = None
         operation = current_binding or source_operation
         region = ledger.regions.get(
             source_operation.region_id) if source_operation else None
@@ -601,6 +608,8 @@ def build_task_view(
                 and operation.parameter_status == "unknown"),
         })
         result["source_state_refs"] = source_states
+        if unavailable_sources:
+            result['conditional_source_state_refs'] = sorted(unavailable_sources)
         source_bindings = []
         for state_id in source_states:
             if state_id == ledger.current_state_id:

@@ -1,5 +1,13 @@
 # 服务器续接工作
 
+## 2026-09-17 Region短批停止点（最新）
+
+证据`artifacts/region_work_20260917_01/live`，原source为`artifacts/vlc_continuous_20260917_01/explore`且哈希未改。复用VLC容器`cc30740b4f62`、本机控制5006/查看8109；没有重置或启动设备。模型gpt-5.6-luna medium，13HTTP/1GUI。
+
+新a8为一次Esc：Chapter子菜单实际关闭，Playback父菜单仍在（final.png）。主Agent及原State审核却声称三个章节仍可见并接受s6；原生结算a8为success，但visible_result包含无效果描述，落点不可信。无pending不代表可安全续跑。call0014仅保存请求未发送；两次Region ID冒充点击owner均被拒绝未投递。
+
+Media/r8声明co39/co40/co41，覆盖仍1/3，未完成轮次/转区。新账本保留现场误认，续跑前必须重新核对位置，不能重放a8/a7、重置次数或修改旧结果。旧a207与测试s82没有混入。执行源代码见live/frozen_source；后续deferred任务卡补充仅离线验。两个保存/投递补丁继续暂停。
+
 2026-09-17最新连续批：`artifacts/vlc_continuous_20260917_01`从上一新live账本经原restore接续，VLC5006未重启；29HTTP/6新GUI/约36分8秒，目标正式成功3/5：a2 Open File、a3 Files of type、a6 Playback。a4/a5为收起下拉/关闭文件选择器的导航，已返回并进入另一分支；2、3目标检查点后均继续。a7 Chapter确实展开但报告三次失败（漏项/集合→混用edits与screen/回执→重复追加），最终partial/report_correction_exhausted、a7 uncertain、t38/o64 failed、pending空。未达到5目标，不进入Android，不改机制。
 
 现场停在Playback+Chapter子菜单，第二章保持选中、媒体暂停。账本current_state=s5是拒绝前来源，不代表未入账Chapter层已完整确认；不要重放a7。旧a207/测试s82未导入，源`view_description_finish_20260917_01/live`SHA不变。后续先读本批ASTRA_REVIEW.md及calls/0025–0029，按新图核对恢复；原有两个可靠性补丁仍未实施。

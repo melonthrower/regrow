@@ -308,6 +308,22 @@ def task_source_states(ledger: ExplorationLedger, task: Task) -> Set[str]:
 
 
 class TaskScheduler:
+    def __init__(self):
+        self.work_region_id = ''
+        self.region_declarations = {}
+        self.closed_region_signatures = {}
+        self.last_region_exit = {}
+
+    def declare_region(self, region_id, *, operations=None, restricted=None, conditions=None, exit_operations=(), label=''):
+        """Internal experiment scope, fixed before this Region round; not a CLI/model switch."""
+        declaration = {'operations': operations, 'restricted': restricted or {}, 'conditions': conditions or {},
+                       'exit_operations': list(exit_operations), 'label': label}
+        if region_id == self.work_region_id and region_id in self.region_declarations and self.region_declarations[region_id] != declaration:
+            raise ValueError('Cannot change the declared operation scope during a Region round')
+        self.region_declarations[region_id] = declaration
+        self.work_region_id = region_id
+        self.closed_region_signatures.pop(region_id, None)
+
     """Choose work only from persisted task state and verified transitions."""
 
     @staticmethod
@@ -356,8 +372,40 @@ class TaskScheduler:
         return selected
 
     def choose(self, ledger: ExplorationLedger, *, automatic_operation_selection: bool = True) -> Optional[Task]:
+        from .region_work import choose_region_task, region_signature
+        if self.work_region_id and self.work_region_id not in ledger.regions:
+            old_ref = self.work_region_id
+            for event in ledger.events:
+                if event['kind'] == 'regions_reused' and self.work_region_id in event['payload']['current_region_ids']:
+                    self.work_region_id = event['payload']['known_region_id']
+            if old_ref in self.region_declarations and self.work_region_id != old_ref:
+                self.region_declarations[self.work_region_id] = self.region_declarations.pop(old_ref)
+            if self.work_region_id not in ledger.regions:
+                self.work_region_id = ''
+        ledger.coalesce_operation_tasks()
+        _reconcile_terminal_operation_tasks(ledger)
+        _suppress_verified_canonical_siblings(ledger)
+        can_select_direct = (bool(ledger.current_state_id) and ledger.states[ledger.current_state_id].survey_complete
+                             or self.work_region_id in self.region_declarations)
+        if automatic_operation_selection and can_select_direct and not any(
+                a.outcome == 'pending' for a in ledger.attempts.values()):
+            task = choose_region_task(self, ledger)
+            if task is not None:
+                return task
+        excluded = {ref for ref, signature in self.closed_region_signatures.items()
+                    if region_signature(ledger, ref) == signature}
+        task = self._choose_operation(ledger, automatic_operation_selection=automatic_operation_selection,
+                                      excluded_regions=excluded)
+        if automatic_operation_selection and task is not None and task.operation_id in ledger.operations:
+            region_id = ledger.operations[task.operation_id].region_id
+            if not self.work_region_id:
+                self.work_region_id = region_id
+                ledger.event('region_work_selected', region_ref=region_id, task_ref=task.task_id)
+        return task
+
+    def _choose_operation(self, ledger: ExplorationLedger, *, automatic_operation_selection=True, excluded_regions=()) -> Optional[Task]:
         held = self._choose_task(
-            ledger, automatic_operation_selection=automatic_operation_selection)
+            ledger, automatic_operation_selection=automatic_operation_selection, excluded_regions=excluded_regions)
         if not automatic_operation_selection:
             return held
         # Apply the existing reachability gate to both retained and newly
@@ -378,6 +426,8 @@ class TaskScheduler:
                     for candidate in ledger.tasks.values():
                         if candidate.kind != "explore_operation" or candidate.status != "pending":
                             continue
+                        if ledger.operations.get(candidate.operation_id) and ledger.operations[candidate.operation_id].region_id in excluded_regions:
+                            continue
                         binding = current_operation_binding(ledger, candidate.operation_id)
                         identity = ledger.canonical_operations.get(
                             binding.canonical_operation_id if binding else "")
@@ -397,7 +447,7 @@ class TaskScheduler:
                         return selected
         return held
 
-    def _choose_task(self, ledger: ExplorationLedger, *, automatic_operation_selection: bool) -> Optional[Task]:
+    def _choose_task(self, ledger: ExplorationLedger, *, automatic_operation_selection: bool, excluded_regions=()) -> Optional[Task]:
         ledger.coalesce_operation_tasks()
         _reconcile_terminal_operation_tasks(ledger)
         _suppress_verified_canonical_siblings(ledger)
@@ -459,11 +509,13 @@ class TaskScheduler:
         candidates = [
             task for task in ledger.tasks.values()
             if task.status == "pending"
+            and (task.operation_id not in ledger.operations or ledger.operations[task.operation_id].region_id not in excluded_regions)
         ]
         if not candidates:
             candidates = [
                 task for task in ledger.tasks.values()
                 if task.status == "deferred"
+                and (task.operation_id not in ledger.operations or ledger.operations[task.operation_id].region_id not in excluded_regions)
             ]
         if not candidates:
             ledger.current_task_id = ""
@@ -650,6 +702,15 @@ class TaskScheduler:
                 gaps.append(
                     f"{identity.canonical_operation_id} parameter_unknown: "
                     f"{summary}")
+        rounds = {}
+        for event in ledger.events:
+            if event['kind'] == 'region_work_closed':
+                rounds[event['payload']['region_ref']] = event['payload']
+        for ref, last in rounds.items():
+            from .region_work import region_coverage
+            coverage = region_coverage(ledger, ref, last.get('declaration'))
+            if not coverage['direct_complete'] and (coverage['observed_only'] or coverage['unknown_identity'] or coverage['unknown_declared_refs']):
+                gaps.append(f"{ref} direct_region_scope: {last['reason']}")
         return gaps
 
 

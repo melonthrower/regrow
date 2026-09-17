@@ -841,14 +841,16 @@ def test_runtime_can_release_current_operation_without_another_action(tmp_path):
     assert result.stop_reason == "terminal_gaps"
     assert len(result.gaps) == 2
     assert result.actions_used == 0
+    # A blocked Region round does not immediately reopen a deferred obligation
+    # without new applicability evidence merely because other tasks ran out.
     assert [runtime.ledger.operations[item].status for item in ("o1", "o2")] == [
-        "failed", "failed"]
+        "deferred", "failed"]
     settled = [
         item for item in runtime.ledger.events
         if item["kind"] == "current_task_settled"
     ]
     assert [item["payload"]["result"] for item in settled] == [
-        "deferred", "failed", "failed"]
+        "deferred", "failed"]
 
 
 def test_runtime_accepts_natural_same_page_state_with_open_task(tmp_path):

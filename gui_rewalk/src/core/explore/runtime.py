@@ -220,6 +220,9 @@ class ExplorationRuntime:
         self.pending_attempt_id = ""
         self.pending_before = b""
         self.resume_region_rediscovery_required = True
+        self.scheduler.work_region_id = ''
+        self.scheduler.closed_region_signatures = {}
+        self.scheduler.last_region_exit = {}
         self.retained_effect_inventory = None
         self.retained_partition_screen = None
         self.report_repair_base = None
@@ -264,6 +267,24 @@ class ExplorationRuntime:
                            if getattr(self, "context_lookup_scope", "")
                            == (self.pending_attempt_id or "state:" + self.ledger.current_state_id) else ""),
         )
+        from .region_work import region_coverage, environment_view
+        scheduler = getattr(self, 'scheduler', None)
+        region_ref = getattr(scheduler, 'work_region_id', '')
+        if not region_ref and task is not None and task.operation_id in self.ledger.operations:
+            region_ref = self.ledger.operations[task.operation_id].region_id
+        declaration = getattr(scheduler, 'region_declarations', {}).get(region_ref)
+        if region_ref:
+            direct_coverage = region_coverage(self.ledger, region_ref, declaration)
+            context['工作区块'] = {'region_ref': region_ref,
+                'coverage': {key: value for key, value in direct_coverage.items() if key != 'operations'},
+                'last_exit': getattr(scheduler, 'last_region_exit', {}),
+                'instruction': '工作Region的直属一层优先；子Region待办独立保留，前景变化不是工作范围自动切换。'
+                               '已登记不等于交互验证，当前无待办不等于完成；不要为补覆盖无条件执行受限或缺条件操作。'
+                               '临时进入子前景只是验证父操作，结算后按当前图安全返回工作Region继续；无安全返回则保留阻塞。'
+                               '关闭/取消通常在其他适用直属操作之后，安全需要可提前退出并说明。'}
+            context['任务相对环境'] = environment_view(self.ledger, region_ref, task,
+                scale=getattr(self, 'context_view_scale', 'region'), declaration=declaration,
+                pending=bool(self.pending_attempt_id))
         if getattr(self, "defer_partition_review", False):
             context["分区复核策略"] = (
                 "本轮延后整页分区预审，分区质量保留待复核缺口，不代表图完整。"
@@ -634,6 +655,17 @@ class ExplorationRuntime:
             "correction_count": count,
             "correction_limit": budget.limit,
         }
+        base = getattr(self, 'report_repair_base', None)
+        if base is not None and base[:2] == (attempt_id, screenshot):
+            import hashlib
+            binding = (attempt_id, hashlib.sha256(screenshot).hexdigest(),
+                       hashlib.sha256(json.dumps(base[2], sort_keys=True, ensure_ascii=False).encode()).hexdigest())
+            previous = self.pending_report_correction.get('unresolved_inventory')
+            if inventory_correction:
+                card['unresolved_inventory'] = {'binding': binding, 'required_change': str(error)}
+            elif previous and tuple(previous['binding']) == binding:
+                card['unresolved_inventory'] = previous
+                card['inventory_note'] = '格式/回执约束仍须修正；同一未修改候选的以下清单问题也尚未解决，不要重复追加已有条目。'
         self.pending_report_correction = card
         self.ledger.event(
             "completed_action_report_rejected",
@@ -1614,6 +1646,14 @@ class ExplorationRuntime:
         return distance_squared <= DETOUR_POINT_REPEAT_RADIUS_1000 ** 2
 
     def _validate_action(self, task: Optional[Task], action: ActionRequest) -> str:
+        operation = self.ledger.operations.get(action.operation_ref)
+        declaration = getattr(getattr(self, 'scheduler', None), 'region_declarations', {}).get(
+            operation.region_id if operation else '', {})
+        if operation is not None:
+            ref = operation.canonical_operation_id or operation.operation_id
+            for field in ('restricted', 'conditions'):
+                if ref in declaration.get(field, {}):
+                    return f"工作范围中的操作仍受限/待条件：{declaration[field][ref]}；不因树中可见而获得执行许可。"
         issue = validate_for_platform(action, platform=self.platform)
         if issue:
             return issue
@@ -2236,6 +2276,7 @@ class ExplorationRuntime:
                     attempt_ref=self.pending_attempt_id, edit_trace=partition_edits,
                     force=repair_base is not None and repair_base[:2] == (self.pending_attempt_id, screenshot))
                 if partition_reason:
+                    self.pending_report_correction.pop('unresolved_inventory', None)
                     self.retained_partition_screen = None
                     self.ledger.event("partition_visually_confirmed",
                         screenshot_ref=frame_ref, reason=partition_reason)

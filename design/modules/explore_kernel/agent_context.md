@@ -1,5 +1,7 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+2026-09-17：最终主Agent请求新增“工作区块”和“任务相对环境”，共用region_coverage；树仅是图的只读投影。支持operation/region两种展示尺度，保留任务、工作路径、当前本地绑定、折叠兄弟及已观察条件。未知取值不编造，不把State名称推断为因果规则。pending仅呈现来源位置，当前落点/owner留空；deferred当前绑定不作为可用点击owner，适用来源另列。见[工作范围](region_work.md)。
+
 2026-09-10：清单纠正增加短索引卡和page_report_edits。普通轮null，编辑轮旧位置/回执/完整清单/action留null，由框架继承同帧候选并继续原校验；接口规则见report_edits.md。主Prompt仍受8500字符限制，编辑模式新增Schema不等于该字符上限包含Schema或图像。分区预审输入仅保留结构、控件观察和动作目标，去掉与该判断无关的参数/历史文字；编辑不会新增模型角色，但审核及后续纠正照常计HTTP。
 
 2026-09-10：Region/Element数组说明增加输出前容器、直接父区、静态内容及前景归属检查；不固定区块数。内置模型新增review_known_state方法，沿用Region审核角色，专门比较拟复用State的两张图；与主Agent清单纠正及Region/Operation审核分开计实际HTTP。详见location.md。

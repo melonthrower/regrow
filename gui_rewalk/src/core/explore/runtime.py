@@ -851,11 +851,9 @@ class ExplorationRuntime:
         elif framework_settled:
             settlement = settle_completed_actions(self.ledger, attempt, report)
             settled_operation_refs = settlement.operation_refs
-            primary_operation_ref = str(
-                attempt.action.get("operation_ref") or "")
-            primary_completed = bool(
-                primary_operation_ref
-                and primary_operation_ref in settled_operation_refs)
+            # Reuse the authoritative task settlement, not the service
+            # operation's success, for the focus receipt and progress.
+            primary_completed = attempt.task_id in settlement.task_refs
             # Accepted functional landing/effects, never image differences,
             # support an unbound navigation result. Unknown evidence stays unknown.
             unbound_visible_effect = bool(
@@ -1247,6 +1245,18 @@ class ExplorationRuntime:
         )
         return True
 
+    def _unconfirmed_current_binding(self, operation_ref: str) -> Optional[ActionAttempt]:
+        for attempt in reversed(self.ledger.attempts.values()):
+            if (attempt.action.get('kind') in {'back', 'wait'}
+                    and not attempt.action.get('operation_ref')):
+                continue
+            if (attempt.outcome == 'uncertain'
+                    and attempt.source_state_id == self.ledger.current_state_id
+                    and attempt.action.get('operation_ref') == operation_ref):
+                return attempt
+            break
+        return None
+
     def _progress_phase(self, task: Optional[Task]) -> Dict[str, Any]:
         """Choose the control phase; the Agent still verifies pixels and safety."""
         work = getattr(getattr(self, 'scheduler', None), 'work_region_id', '')
@@ -1261,6 +1271,10 @@ class ExplorationRuntime:
         if operation is None:
             return {**result, 'phase':'observe', 'instruction':'补充本次需要的观察；不要求无关清单全部完整。'}
         binding = current_operation_binding(self.ledger, operation.operation_id)
+        unresolved = self._unconfirmed_current_binding(binding.operation_id) if binding else None
+        if unresolved is not None:
+            return {**result, 'phase':'observe', 'unconfirmed_attempt_ref':unresolved.attempt_id,
+                    'instruction':'同源绑定的上一动作结果仍uncertain；fresh位置确认不是动作结果恢复。禁止原样重发，先核对当前证据，必要时只做合法恢复/准备；不能追改旧结果或伪造完成。'}
         if binding is not None and binding.status not in {'deferred','failed','cancelled'}:
             return {**result, 'phase':'execute', 'operation_ref':binding.operation_id,
                     'owner_ref':binding.element_id or binding.region_id,
@@ -1739,6 +1753,10 @@ class ExplorationRuntime:
             for field in ('restricted', 'conditions'):
                 if ref in declaration.get(field, {}):
                     return f"工作范围中的操作仍受限/待条件：{declaration[field][ref]}；不因树中可见而获得执行许可。"
+        unresolved = self._unconfirmed_current_binding(action.operation_ref) if action.operation_ref else None
+        if unresolved is not None:
+            return (f'{unresolved.attempt_id} 的同源绑定仍为 uncertain；fresh 或 Back只恢复前景，'
+                    '不代表原失败已解决。不能原样重发未知结果的动作；先核对结果或通过合法准备取得新的适用来源/绑定。')
         issue = validate_for_platform(action, platform=self.platform)
         if issue:
             return issue

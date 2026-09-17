@@ -379,7 +379,7 @@ class TaskScheduler:
         return selected
 
     def choose(self, ledger: ExplorationLedger, *, automatic_operation_selection: bool = True) -> Optional[Task]:
-        from .region_work import choose_region_task, region_signature
+        from .region_work import choose_region_task, region_signature, region_coverage
         if self.work_region_id and self.work_region_id not in ledger.regions:
             old_ref = self.work_region_id
             for event in ledger.events:
@@ -394,6 +394,12 @@ class TaskScheduler:
         _suppress_verified_canonical_siblings(ledger)
         if automatic_operation_selection and not any(
                 a.outcome == 'pending' for a in ledger.attempts.values()):
+            if (self.work_region_id in ledger.regions
+                    and region_coverage(ledger, self.work_region_id,
+                        self.region_declarations.get(self.work_region_id))['pending'] == 0):
+                # Settle the parent's own scope before inspecting an unfinished
+                # child surface; the existing helper records complete vs blocked.
+                choose_region_task(self, ledger)
             # An established work Region is a scheduling boundary, not a rank
             # in the global queue. A new foreground may need observation first,
             # but its survey must not release the working Region.

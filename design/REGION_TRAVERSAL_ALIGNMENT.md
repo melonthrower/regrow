@@ -1,5 +1,7 @@
 # Region 遍历、经验复用与图指导采集：设计对齐及代码位置
 
+2026-09-17：补通pending审核的具体拒绝理由到主Agent纠正卡，保留当前候选对应的路径及原预算/安全限制；不扩展新的纠错或身份系统。a207保存帧验证确认模型按意见增量修单，但仍漏项并耗尽剩余纠正，未继续实机；详见[报告纠正](modules/explore_kernel/report_correction_flow.md)。Gmail分支示例与采集合同未变。
+
 2026-09-16：`TaskScheduler.choose` 将既有不可达焦点让位检查覆盖到新选任务，避免结算后先派发无绑定/无可信路线的旧目标、下一轮才考虑眼前待办。保留身份、路线、未完成目标与预算；batch14原输入离线回放及假环境续探通过，尚无修后实机持续性证据。详见[操作任务](modules/explore_kernel/operation_tasks.md)。本次不改变Gmail分支采集目标或实现状态。
 
 2026-09-11：独立evidence内核的登记使用操作box＋最小语义context_box；reidentify.py回访控件及由子控件支持Region，route.py按显式已观察导航边执行并回退Luna。已有来源图片/关系及定位纠正可持久保存，未迁移旧canonical图。Gmail月报if/else例子的条件判断、业务结果仍属于语义阶段，不能因导航落点图像匹配就认定分支或任务成功；本次仅验证VLC选定click/back路径，未实现该例子的自动全图规划。详见modules/evidence_revisit.md。

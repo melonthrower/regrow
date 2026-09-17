@@ -1,5 +1,7 @@
 # 服务器续接工作
 
+2026-09-17后续仅保存帧：已补通pending具体审核理由到主Agent纠正卡，原生相关回归142通过；在`artifacts/feedback_repair_20260917_01/saved_frames`保留原2次拒绝后用Luna修单，2HTTP/0GUI，20项增量仍漏项，第3次拒绝后派生a207为uncertain、partial/report_correction_exhausted。该副本不是新实机停止点，不用于盲续。原5006现场及`vlc_continuity_live_20260917_01_retry01`账本未动，a207仍pending、不得重放。未进入实机/Android，两个可靠性补丁未开始；见本轮ASTRA_REVIEW.md。
+
 2026-09-17最新短批：用户授权直接验证70a7a677修后的连续待办，原VLC容器cc30740b4f62/5006未重启。正式续试`artifacts/vlc_continuity_live_20260917_01_retry01`：a206搜索输入VLC成功，a207视图按钮已真实点击、表格变图标列表，但新状态清单纠正后再次审核拒绝，pending=a207；在call0014发送前STOP，未继续Android。现场保留搜索VLC和图标列表，媒体仍加载暂停；不要重放a207，不能把模型completed当已结算。源batch15只读保留，当前候选新State未发布，账本仍s57。
 
 两次尝试合计14实际HTTP（首轮监督器接线故障1、修正后13）、4底层GUI（输入3+点击1），1目标success/1pending，未通过连续2–3目标。具体审核遗漏写入事件，但下一主请求只含different及通用纠正要求，详见该目录ASTRA_REVIEW.md、calls/0011–0014和audit.json；暂未修改框架。初次错误及计数订正见同级`vlc_continuity_live_20260917_01/supervisor_terminal_audit.json`。服务费率未知、5元金额门禁未验证，只有usage账，不声称实际费用。两个可靠性补丁仍未开始。

@@ -623,7 +623,9 @@ class ExplorationRuntime:
                 "the real action and before screenshot are retained; after is the current observation",
             ],
             "required_change": (
-                f"修正 {fields['field_path']}；若分区或状态相关，同步修正 screen/page_report/previous_action.region_effects"),
+                f"修正 {fields['field_path']}；若分区或状态相关，同步修正 screen/page_report/previous_action.region_effects"
+                + (f"\n本轮具体反馈（仅用于修正当前报告，不改变动作与安全合同）：{error}"
+                   if str(error).strip() else "")),
             "forbidden": [
                 "action must be null",
                 "do not repeat the GUI action",

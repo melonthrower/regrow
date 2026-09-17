@@ -1,5 +1,7 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+2026-09-17：“推进阶段”由runtime按pending、位置确认、当前本地绑定和已有Region路线生成。navigate提供第一步，prepare要求根据当前前景提出合法有界准备，不能反复寻找不可交互背景owner。查询作用域同时包含位置、目标和已有Region绑定/状态签名；有新适用条件才重开查询。无效引用属于原动作/协议纠正，不能直接冒充查询耗尽。API/GUI预算仍不进入模型Prompt。
+
 2026-09-17：最终主Agent请求新增“工作区块”和“任务相对环境”，共用region_coverage；树仅是图的只读投影。支持operation/region两种展示尺度，保留任务、工作路径、当前本地绑定、折叠兄弟及已观察条件。未知取值不编造，不把State名称推断为因果规则。pending仅呈现来源位置，当前落点/owner留空；deferred当前绑定不作为可用点击owner，适用来源另列。见[工作范围](region_work.md)。
 
 2026-09-10：清单纠正增加短索引卡和page_report_edits。普通轮null，编辑轮旧位置/回执/完整清单/action留null，由框架继承同帧候选并继续原校验；接口规则见report_edits.md。主Prompt仍受8500字符限制，编辑模式新增Schema不等于该字符上限包含Schema或图像。分区预审输入仅保留结构、控件观察和动作目标，去掉与该判断无关的参数/历史文字；编辑不会新增模型角色，但审核及后续纠正照常计HTTP。

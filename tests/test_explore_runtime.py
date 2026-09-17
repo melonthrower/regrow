@@ -126,14 +126,15 @@ def test_runtime_preserves_action_reason_across_taskless_recovery(tmp_path):
 
     result = runtime.run(runtime.env._get_obs())
 
-    assert result.status == "complete"
+    assert result.status == "partial"
+    assert result.stop_reason == "action_result_unconfirmed"
     assert len(runtime.env.actions) == 2
     assert len(runtime.ledger.tasks) == original_task_count
     assert runtime.ledger.operation_task("o1").attempt_count == 1
     assert runtime.ledger.operations["o1"].status == "verified"
     assert runtime.ledger.attempts["a2"].task_id == ""
     assert runtime.ledger.attempts["a2"].purpose == "recover"
-    assert runtime.ledger.attempts["a2"].outcome == "success"
+    assert runtime.ledger.attempts["a2"].outcome == "uncertain"
     assert runtime.ledger.attempts["a2"].after_ref
     key = "动作前说明（含预测，不是已验证事实）"
     assert agent.contexts[1][key] == "预计控制区保留，运行内容出现。"
@@ -1030,7 +1031,7 @@ def test_unbound_route_ignores_reported_operation_completion(
     runtime._settle_pending(
         turn, screenshot=b"after", frame_ref="screenshots/after.png")
 
-    assert attempt.outcome == "success"
+    assert attempt.outcome == "uncertain"
     assert ledger.operations[task.operation_id].status == "pending"
     assert task.status == "active"
     assert runtime.pending_attempt_id == ""
@@ -1112,7 +1113,8 @@ def test_runtime_keeps_main_agent_observation_after_incomplete_region_scroll(
 
     result = runtime.run(env._get_obs())
 
-    assert result.status == "complete"
+    assert result.status == "partial"
+    assert result.stop_reason == "action_result_unconfirmed"
     assert result.actions_used == 1
     assert runtime.ledger.attempts["a1"].outcome == "uncertain"
     assert "异步更新" in runtime.ledger.regions["r1"].memory

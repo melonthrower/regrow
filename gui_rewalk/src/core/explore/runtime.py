@@ -83,6 +83,10 @@ UNCHANGED_FRAME_RATIO = 0.0001
 DETOUR_POINT_REPEAT_RADIUS_1000 = 25.0
 
 
+class ContextLookupExhausted(ValueError):
+    """A repeated/budgeted lookup, distinct from an invalid query reference."""
+
+
 @dataclass(frozen=True)
 class ExplorationResult:
     status: str
@@ -266,7 +270,7 @@ class ExplorationRuntime:
             exploration_goal=getattr(self, "exploration_goal", ""),
             context_query=(getattr(self, "context_lookup_query", "")
                            if getattr(self, "context_lookup_scope", "")
-                           == (self.pending_attempt_id or "state:" + self.ledger.current_state_id) else ""),
+                           == self._context_lookup_scope() else ""),
         )
         from .region_work import region_coverage, environment_view
         scheduler = getattr(self, 'scheduler', None)
@@ -286,6 +290,7 @@ class ExplorationRuntime:
             context['任务相对环境'] = environment_view(self.ledger, region_ref, task,
                 scale=getattr(self, 'context_view_scale', 'region'), declaration=declaration,
                 pending=bool(self.pending_attempt_id))
+        context['推进阶段'] = self._progress_phase(task)
         if getattr(self, "defer_partition_review", False):
             context["分区复核策略"] = (
                 "本轮延后整页分区预审，分区质量保留待复核缺口，不代表图完整。"
@@ -566,6 +571,14 @@ class ExplorationRuntime:
                 or attempt.action.get("operation_ref") not in baseline.operations
                 or turn.previous_action.attempt_ref != attempt.attempt_id):
             return False
+        if getattr(error, 'code', '') == 'PARTITION_VISUAL_UNCONFIRMED':
+            # A foreground/partition dispute is not an independent missing item.
+            return False
+        if callable(getattr(self.agent, 'review_known_state', None)):
+            import hashlib
+            proof = getattr(self, 'known_state_review_key', ())
+            if len(proof) < 3 or proof[0] != target.state_id or proof[2] != hashlib.sha256(screenshot).hexdigest():
+                return False  # never bypass current visual admission via a bad inventory
         known_regions = {item.region_id for item in baseline.state_occurrences(target.state_id)}
         if any(item.region_ref not in known_regions for item in turn.page_report.regions):
             return False
@@ -1041,6 +1054,10 @@ class ExplorationRuntime:
         if not self.pending_attempt_id:
             return
         attempt = self.ledger.attempts[self.pending_attempt_id]
+        if attempt.outcome == 'uncertain':
+            self.report_correction_stop_reason = 'action_result_unconfirmed'
+            self.ledger.event('action_result_unconfirmed', attempt_ref=attempt.attempt_id,
+                state_ref=self.ledger.current_state_id, reason='No trustworthy action result; stop this application before another GUI delivery')
         task = self.ledger.tasks.get(attempt.task_id)
         self._fail_repeated_no_effect_recovery(task)
         self._fail_repeated_no_effect_operation(task)
@@ -1230,8 +1247,63 @@ class ExplorationRuntime:
         )
         return True
 
+    def _progress_phase(self, task: Optional[Task]) -> Dict[str, Any]:
+        """Choose the control phase; the Agent still verifies pixels and safety."""
+        work = getattr(getattr(self, 'scheduler', None), 'work_region_id', '')
+        result = {'work_region_ref': work}
+        if self.pending_attempt_id:
+            return {**result, 'phase':'settle', 'instruction':'先观察并结算已投递动作，不投递新动作或重复查询目标。'}
+        if (getattr(self, 'resume_region_rediscovery_required', False)
+                or getattr(self, 'confirmed_state_id', '') != self.ledger.current_state_id
+                or not self.ledger.current_state_id):
+            return {**result, 'phase':'observe', 'instruction':'先确认当前可交互前景和位置；历史来源不是当前位置。'}
+        operation = self.ledger.operations.get(task.operation_id) if task else None
+        if operation is None:
+            return {**result, 'phase':'observe', 'instruction':'补充本次需要的观察；不要求无关清单全部完整。'}
+        binding = current_operation_binding(self.ledger, operation.operation_id)
+        if binding is not None and binding.status not in {'deferred','failed','cancelled'}:
+            return {**result, 'phase':'execute', 'operation_ref':binding.operation_id,
+                    'owner_ref':binding.element_id or binding.region_id,
+                    'instruction':'目标已有适用本地绑定，核对当前截图和动作安全后执行；不另选独立任务。'}
+        route = plan_region_route(self.ledger, current_state_id=self.ledger.current_state_id,
+                                  target_region_id=operation.region_id, target_operation_id=operation.operation_id)
+        if route['status']=='ready' and route['steps']:
+            return {**result, 'phase':'navigate', 'next_step':route['steps'][0],
+                    'instruction':'程序已选定路线第一步；只定位此步当前owner，不再查询目标在本屏的绑定。导航后先核对落点，再继续原任务。'}
+        return {**result, 'phase':'prepare', 'route_status':route['status'],
+                'instruction':'目标无当前适用绑定且无可信路线；不要反复查找被前景接管的背景控件owner。'
+                    '先根据当前图判断是否能安全收起前景；如可，提议一次无owner的back或已绑定的准备动作，仍须原动作校验及落点结算。'
+                    '这是服务当前工作Region的准备，不是放弃目标，也不是重放旧Attempt。没有安全准备就说明缺条件，不为凑动作伪造绑定或完成。'}
+
+    def _context_lookup_scope(self) -> str:
+        if self.pending_attempt_id:
+            return self.pending_attempt_id
+        import hashlib
+        from .region_work import region_signature
+        task = self.ledger.current_task()
+        operation = self.ledger.operations.get(task.operation_id) if task else None
+        evidence = region_signature(self.ledger, operation.region_id) if operation else ()
+        digest = hashlib.sha256(repr(evidence).encode()).hexdigest()[:16]
+        return (f'state:{self.ledger.current_state_id}:task:{task.task_id if task else ""}'
+                f':knowledge:{len(self.ledger.operations)}:{len(self.ledger.transitions)}:{digest}')
+
+
+    def _handle_context_lookup_exhaustion(self, task: Optional[Task], *, reason: str, frame_ref: str) -> bool:
+        if (self.pending_attempt_id or self.resume_region_rediscovery_required
+                or not self.ledger.current_state_id
+                or self.confirmed_state_id != self.ledger.current_state_id
+                or self._report_budget().count or task is None or task.kind != 'explore_operation'):
+            return False
+        self.scheduler.settle(self.ledger, task, result='deferred', reason='查询未带来新绑定/路线，局部暂挂：'+reason)
+        self.ledger.event('task_lookup_deferred', task_ref=task.task_id,
+            work_region_ref=self.scheduler.work_region_id, state_ref=self.ledger.current_state_id,
+            screenshot_ref=frame_ref, reason=reason, retry_requires='new applicable binding, route or corrected evidence')
+        self.correction='当前目标缺口已保留；继续本区其他适用直属操作，确实全部受阻才换区。'
+        self.last_context_task_id=None
+        return True
+
     def _request_context_lookup(self, turn: AgentTurn, *, frame_ref: str) -> None:
-        scope = self.pending_attempt_id or "state:" + self.ledger.current_state_id
+        scope = self._context_lookup_scope()
         if self.context_lookup_scope != scope:
             self.context_lookup_scope, self.context_lookup_queries = scope, []
         if isinstance(turn.context_query, dict):
@@ -1242,8 +1314,18 @@ class ExplorationRuntime:
             query = json.dumps(turn.context_query, ensure_ascii=False, sort_keys=True).casefold()
         else:
             query = " ".join(turn.context_query.casefold().split())
-        if query in self.context_lookup_queries or len(self.context_lookup_queries) >= 2:
-            raise ValueError("本观察阶段的检索查询重复或已达两次上限；保留pending，不原样重复请求。")
+        phase = self._progress_phase(self.ledger.current_task())
+        needs_navigation = phase['phase'] in {'navigate','prepare'} and bool(self.context_lookup_queries)
+        if needs_navigation and getattr(self, 'context_navigation_redirect', '') != scope:
+            self.context_navigation_redirect=scope
+            self.correction=phase['instruction']
+            self.last_context_task_id=None
+            self.ledger.event('context_lookup_redirected', phase=phase['phase'],
+                task_ref=self.ledger.current_task_id, screenshot_ref=frame_ref,
+                reason='Same position/target/knowledge: continue navigation or bounded preparation, not another lookup')
+            return
+        if needs_navigation or query in self.context_lookup_queries or len(self.context_lookup_queries) >= 2:
+            raise ContextLookupExhausted("本观察阶段的检索查询重复或已达两次上限；保留pending，不原样重复请求。")
         self.context_lookup_queries.append(query)
         self.context_lookup_query = turn.context_query
         self.ledger.event("context_lookup_requested", query=turn.context_query,
@@ -1438,6 +1520,22 @@ class ExplorationRuntime:
         targets = task_source_states(self.ledger, task)
         if not current or current in targets or not targets:
             return None
+        operation = self.ledger.operations.get(task.operation_id)
+        if operation is not None:
+            route = plan_region_route(self.ledger, current_state_id=current,
+                target_region_id=operation.region_id, target_operation_id=operation.operation_id)
+            if route['status'] == 'ready' and route['steps']:
+                first = route['steps'][0]
+                transition = next((t for t in self.ledger.transitions
+                    if t.transition_id == first['evidence_transition_ref']), None)
+                attempt = self.ledger.attempts.get(first['evidence_attempt_ref'])
+                if (transition is not None and attempt is not None and attempt.outcome == 'success'
+                        and attempt.anchor_ref and len(attempt.anchor_offset_px) == 2
+                        and transition.action.get('kind') == 'click'):
+                    return transition
+                # The graph still selects this step; the Agent supplies its
+                # current visual location when no reusable anchor is available.
+                return None
         adjacency: Dict[str, List[Transition]] = {}
         for transition in self.ledger.transitions:
             attempt = self.ledger.attempts.get(transition.attempt_id)
@@ -2149,10 +2247,17 @@ class ExplorationRuntime:
             if turn.context_query and system_scope != "external" and turn.app_scope == "target_app":
                 try:
                     self._request_context_lookup(turn, frame_ref=frame_ref)
-                except ValueError as exc:
+                except ContextLookupExhausted as exc:
                     self.ledger.event("context_lookup_exhausted", reason=str(exc), screenshot_ref=frame_ref)
+                    if self._handle_context_lookup_exhaustion(task, reason=str(exc), frame_ref=frame_ref):
+                        self.artifacts.checkpoint(self.ledger)
+                        observation = self.env._get_obs() or observation
+                        continue
                     stop_reason = "context_lookup_exhausted"
                     break
+                except ValueError as exc:
+                    self.ledger.event('context_lookup_invalid', reason=str(exc), screenshot_ref=frame_ref)
+                    self._record_action_rejection(task, str(exc))
                 self.artifacts.checkpoint(self.ledger)
                 observation = self.env._get_obs() or observation
                 continue
@@ -2556,6 +2661,9 @@ class ExplorationRuntime:
                     self.artifacts.checkpoint(self.ledger)
                     continue
             self._finish_pending_settlement()
+            if getattr(self, 'report_correction_stop_reason', ''):
+                stop_reason = self.report_correction_stop_reason
+                break
             if self.taskless_recovery_error:
                 stop_reason = "recovery_no_effect_budget_exhausted"
                 break

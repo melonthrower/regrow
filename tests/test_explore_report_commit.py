@@ -442,7 +442,7 @@ def test_pending_correction_accepts_incomplete_existing_state_without_action(tmp
                                  output_root=str(tmp_path), agent=agent, max_actions=1)
     result = runtime.run(env._get_obs())
 
-    assert result.stop_reason == "action_limit"
+    assert result.stop_reason == "action_result_unconfirmed"
     assert runtime.pending_attempt_id == ""
     assert runtime.ledger.attempts["a1"].outcome == "uncertain"
     assert runtime.ledger.states["s1"].survey_complete is False

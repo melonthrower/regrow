@@ -1,5 +1,7 @@
 # 内部 Operation Task 与探索焦点
 
+2026-09-17 自主推进衔接：runtime依据pending、fresh位置确认、当前适用绑定与原Region路线给出settle/observe/execute/navigate/prepare阶段，工作Region不由模型重新选择。已有路线优先复用证据点击锚点；没有锚点由主Agent定位程序选定的第一步。相同位置/任务/知识下查询不重复扩展；无绑定时转导航/有界准备，继续查询而无新条件则仅defer当前目标并交回现有同区调度。待结算、位置不可信或仍有报告纠正时不进行这种局部释放；gap保留，不能假complete。
+
 2026-09-17 调度约束补强：选定工作Region后，是否已完整清点当前前景不再决定是否进入全局独立任务选择。未清点时保留本区活动焦点及原有限准备/恢复，必要当前survey仍属于本区工作；无活动焦点也先选择本区适用直属目标。最短路径只用于到达该目标。主Agent的next_operation_ref同时不得越过活动工作Region或声明范围；只有原region_work_closed记录complete/blocked及未完成覆盖后，才允许自动换区。显式exploration_goal且未建立自动工作Region的原语义不变。
 
 2026-09-17：自动探索先在工作Region内选适用的直属Task，复用当前绑定与原Region路线；同区直属操作先于无关旧待办，子前景临时出现不切换工作Region。直属覆盖完成或确实无安全可达待办才结束该轮（complete/blocked分开）。blocked轮未变化时不立即重开，保留原Task及失败/延期事实；已登记未验证仍为缺口。跨轮仍用既有选择与不可达让位。详见[工作范围](region_work.md)。

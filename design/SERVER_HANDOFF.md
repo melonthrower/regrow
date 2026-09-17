@@ -1,5 +1,9 @@
 # 服务器续接工作
 
+2026-09-17 自主推进首轮：现有runtime新增程序阶段判定及查询→导航/准备→局部暂挂衔接，复用Region调度与独立清单gap；位置/动作结果不可信仍停止相应应用。四个授权代表应用同一冻结核心版本顺序运行，60模型HTTP、8次遍历GUI投递：VLC退出原查询死循环并返回Media（仍1/3）；Calc一目标成功、另一回执矛盾停止；Clock完成单入口工具栏r1，经一次安全暂挂干预后在另一Region成功打开Settings；Android Settings完成两次调查滚动后到限。没有证明全应用或完全无人监督遍历。最终129项聚焦测试通过；实跑后的非法查询分类/新条件重查及提示清理仅离线验证。结果见artifacts/autonomous_flow_20260917_01/ASTRA_REVIEW.md。锁定清单34个应用中4个已尝试、30个未运行，跨应用组合另计；两个保存/投递补丁仍暂停。
+
+最新现场：VLC5006为Media菜单s2，co40绑定已就绪未点击；Calc5007为budget_working.xlsx的Data Form，最后Next Record回到Coffee但回执矛盾，保留uncertain；emulator-5690为Clock Settings页面s3，Screen saver未投递；emulator-5692为系统Settings已滚动目录。所有pending为空。各账本在本批vlc/calc/clock_continue/settings/explore，不要以Clock初段残留running状态当作进程仍活着：该段退出143，原因未定，另有reconciled_status及最近完备快照。两个模拟器均附着使用，未启动/重置；只按已授权只读范围执行。新批不能把旧uncertain回执追改成成功。
+
 2026-09-17 Codex重新接手：a8候选已保留备份后修正，去掉像素变化成功兜底及“图片不同即拒绝”；现有State审核只看最新图、逐区核对历史控件证据。97项聚焦测试通过；Luna保存帧原生纠正s6→s5成功，旧a8/a7未改。实机从原live fresh恢复到s5、Media工作r8/t25保持，但连续查询不可用的顶部Media绑定，原框架以context_lookup_exhausted停止：Media仍1/3，0新GUI，未完成Region验收。最新证据`artifacts/a8_landing_20260917_01/ASTRA_REVIEW.md`及其live/explore。共12模型HTTP、0新GUI；无清理/重启。根盘普通用户可用0，但设备root保留约43GiB，设备/guest小量fsync及/data证据落盘实测通过后才续跑。两个保存/投递补丁仍暂停。
 
 接续以新live为最新账本：当前位置s5（Playback父菜单，Chapter子菜单已关闭），下一t25/o40 Open Multiple Files属于r8，旧a8仍保留其历史错误目标s6，不能据该旧attempt覆盖fresh位置。新批没有实际投递，所有旧attempt字段逐项一致。无需重演a8；新阻塞证据在calls/0003–0007。

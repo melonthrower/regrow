@@ -33,6 +33,74 @@ def test_region_keeps_direct_sibling_before_older_other_region():
     assert scheduler.choose(ledger).task_id=='tb2'
 
 
+def test_model_focus_request_cannot_escape_active_work_region():
+    ledger=two_regions();scheduler=TaskScheduler();scheduler.choose(ledger)
+    before=deepcopy(ledger.snapshot())
+    with pytest.raises(ValueError,match='工作Region'):
+        scheduler.select_visible_operation(ledger,ledger.operations['o1'].canonical_operation_id,'New nearby branch')
+    assert ledger.snapshot()==before
+    assert scheduler.select_visible_operation(ledger,'cb2','Continue direct sibling').task_id=='tb2'
+
+
+def test_foreground_survey_serves_work_region_without_releasing_it():
+    ledger=two_regions();scheduler=TaskScheduler();scheduler.choose(ledger)
+    ledger.tasks['tb1'].status='done';ledger.operations['b1'].status='verified';ledger.current_task_id=''
+    ledger.states['s1'].survey_complete=False
+    survey=ledger.survey_task('s1');survey.status='pending'
+    assert scheduler.choose(ledger) is survey
+    assert scheduler.work_region_id=='r2'
+    survey.status='done';ledger.states['s1'].survey_complete=True
+    assert scheduler.choose(ledger).task_id=='tb2'
+    assert not any(e['kind']=='region_work_closed' for e in ledger.events)
+
+
+@pytest.mark.parametrize('surveyed', [True, False])
+@pytest.mark.parametrize('declared', [True, False])
+def test_work_region_keeps_routed_target_over_older_zero_hop_external_task(surveyed, declared):
+    from .explore_fixtures import _contextual_region_route_ledger
+    from gui_rewalk.src.core.explore.region_routes import plan_region_route
+    ledger=_contextual_region_route_ledger()
+    ledger.current_state_id='s-alarm';ledger.current_page_id='p-alarm'
+    ledger.operations['o-duration'].status='pending'
+    source=ledger.operations['o-alarm']
+    ledger.operations['outside']=replace(source,operation_id='outside',canonical_operation_id='co-outside',
+        element_id='outside-owner',status='pending',target='Independent local task')
+    ledger.elements['outside-owner']=replace(ledger.elements[source.element_id],element_id='outside-owner',operation_ids=['outside'])
+    ledger.canonical_operations['co-outside']=CanonicalOperation('co-outside',source.region_id,source.action,'Independent local task',['outside'])
+    ledger.region_variants[source.variant_id].operation_ids.append('outside')
+    ledger.region_variants[source.variant_id].element_ids.append('outside-owner')
+    ledger.regions[source.region_id].operation_ids.append('outside')
+    ledger.regions[source.region_id].element_ids.append('outside-owner')
+    target=Task('target','explore_operation','active','s-alarm-editor','o-duration',created_seq=100)
+    external=Task('external','explore_operation','pending','s-alarm','outside',created_seq=1)
+    ledger.tasks[target.task_id]=target;ledger.tasks[external.task_id]=external
+    ledger.current_task_id=target.task_id
+    scheduler=TaskScheduler();assert scheduler.choose(ledger) is target
+    work=ledger.operations['o-duration'].region_id
+    if declared:
+        scheduler.declare_region(work,operations=[ledger.operations['o-duration'].canonical_operation_id])
+    target.status='pending';ledger.current_task_id=''
+    ledger.states['s-alarm'].survey_complete=surveyed
+    route=plan_region_route(ledger,current_state_id='s-alarm',target_region_id=work,target_operation_id='o-duration')
+    assert route['status']=='ready' and len(route['steps'])>0
+    from gui_rewalk.src.core.explore.status import current_operation_binding
+    assert current_operation_binding(ledger,'outside') is not None
+    assert current_operation_binding(ledger,'o-duration') is None
+    assert scheduler.choose(ledger) is target
+    assert scheduler.work_region_id==work
+    assert external.status=='pending'
+    assert not any(e['kind']=='region_work_closed' for e in ledger.events)
+
+
+def test_model_cannot_expand_declared_direct_scope():
+    ledger=two_regions();scheduler=TaskScheduler()
+    scheduler.declare_region('r2',operations=['cb1'])
+    scheduler.choose(ledger);before=deepcopy(ledger.snapshot())
+    with pytest.raises(ValueError,match='工作Region'):
+        scheduler.select_visible_operation(ledger,'cb2','New same-Region task outside this round')
+    assert ledger.snapshot()==before
+
+
 def test_runtime_exposes_work_region_separate_from_frontground(tmp_path):
     ledger=two_regions()
     runtime=ExplorationRuntime(env=_Env(_png('white'),_png('white')),app_name='fixture',platform='desktop',

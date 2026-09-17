@@ -73,7 +73,7 @@ def test_model_can_change_visible_focus_without_completing_old_work():
     operation = ledger.operations[old.operation_id]
     ledger.operations["o-next"] = replace(operation, operation_id="o-next", canonical_operation_id="co-next")
     ledger.tasks["t-next"] = Task("t-next", "explore_operation", "pending", "s1", "o-next")
-    selected = TaskScheduler.select_visible_operation(ledger, "co-next", "The other visible branch adds new information")
+    selected = TaskScheduler().select_visible_operation(ledger, "co-next", "The other visible branch adds new information")
     assert selected.task_id == "t-next"
     assert old.status == "pending"
     assert not ledger.attempts
@@ -88,7 +88,7 @@ def test_selecting_current_focus_keeps_task_even_before_survey_finishes():
     ledger.states["s1"].survey_complete = False
     ref = ledger.operations[held.operation_id].canonical_operation_id
     before = deepcopy(vars(ledger))
-    assert TaskScheduler.select_visible_operation(ledger, ref, "continue") is held
+    assert TaskScheduler().select_visible_operation(ledger, ref, "continue") is held
     assert vars(ledger) == before
 
 
@@ -116,7 +116,7 @@ def test_task_selection_feedback_names_field_cause_and_continuation(case, detail
     else:
         ledger.tasks["t-copy"] = replace(held, task_id="t-copy")
     with pytest.raises(ValueError) as caught:
-        TaskScheduler.select_visible_operation(ledger, ref, "switch")
+        TaskScheduler().select_visible_operation(ledger, ref, "switch")
     message = str(caught.value)
     assert "next_operation_ref" in message
     assert detail in message
@@ -162,7 +162,7 @@ def test_survey_selection_correction_is_in_next_model_context(tmp_path):
                                  output_root=str(tmp_path), agent=_Agent([]), max_actions=1)
     runtime.ledger = ledger
     with pytest.raises(ValueError) as caught:
-        TaskScheduler.select_visible_operation(ledger, "co1", "scroll to see more")
+        TaskScheduler().select_visible_operation(ledger, "co1", "scroll to see more")
     runtime._record_action_rejection(task, str(caught.value))
     context = runtime._context(task, "target")
     assert "next_operation_ref 留空" in context["状态栏"]

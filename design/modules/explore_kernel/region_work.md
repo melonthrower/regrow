@@ -1,5 +1,7 @@
 # Region工作范围与派生视图
 
+2026-09-17 调度约束补强：选定工作Region后，是否已完整清点当前前景不再决定是否进入全局独立任务选择。未清点时保留本区活动焦点及原有限准备/恢复，必要当前survey仍属于本区工作；无活动焦点也先选择本区适用直属目标。最短路径只用于到达该目标。主Agent的next_operation_ref同时不得越过活动工作Region或声明范围；只有原region_work_closed记录complete/blocked及未完成覆盖后，才允许自动换区。显式exploration_goal且未建立自动工作Region的原语义不变。
+
 2026-09-17。实现：`core/explore/region_work.py`，接入TaskScheduler、runtime上下文和既有进度gaps。唯一主入口仍为`run_visual_traversal.py --modular-explore`。
 
 - `region_coverage`按Region直属canonical操作聚合合法本地绑定。区分verified、observed_only、pending、pending_condition、restricted、blocked_unclassified、failed、unknown_identity、out_of_scope。延期自然语言不自动归因为权限或条件。

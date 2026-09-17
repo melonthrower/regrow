@@ -326,9 +326,16 @@ class TaskScheduler:
 
     """Choose work only from persisted task state and verified transitions."""
 
-    @staticmethod
-    def select_visible_operation(ledger, canonical_ref, reason):
+    def select_visible_operation(self, ledger, canonical_ref, reason):
         """Honor an explicit model choice without completing the old task."""
+        identity = ledger.canonical_operations.get(canonical_ref)
+        scope = self.region_declarations.get(self.work_region_id, {}).get('operations')
+        if (self.work_region_id and identity is not None
+                and (identity.region_id != self.work_region_id
+                     or scope is not None and canonical_ref not in scope)):
+            raise ValueError(
+                f"next_operation_ref={canonical_ref}：工作Region {self.work_region_id} 的本轮范围尚未释放；"
+                "继续本区直属操作，必要准备/导航保留当前焦点；确实受阻须先结算阻塞，由调度器记录原因后切换。")
         old = ledger.current_task()
         old_operation = ledger.operations.get(old.operation_id) if old else None
         if (old is not None and old.status == "active" and old_operation is not None
@@ -385,10 +392,27 @@ class TaskScheduler:
         ledger.coalesce_operation_tasks()
         _reconcile_terminal_operation_tasks(ledger)
         _suppress_verified_canonical_siblings(ledger)
-        can_select_direct = (bool(ledger.current_state_id) and ledger.states[ledger.current_state_id].survey_complete
-                             or self.work_region_id in self.region_declarations)
-        if automatic_operation_selection and can_select_direct and not any(
+        if automatic_operation_selection and not any(
                 a.outcome == 'pending' for a in ledger.attempts.values()):
+            # An established work Region is a scheduling boundary, not a rank
+            # in the global queue. A new foreground may need observation first,
+            # but its survey must not release the working Region.
+            state = ledger.states.get(ledger.current_state_id)
+            survey = ledger.survey_task(ledger.current_state_id)
+            held = ledger.current_task()
+            held_operation = ledger.operations.get(held.operation_id) if held else None
+            if (self.work_region_id and state is not None and not state.survey_complete
+                    and held is not None and held.status == 'active' and held_operation is not None
+                    and held_operation.region_id == self.work_region_id):
+                # Keep the existing focus while observing/preparing its route.
+                return held
+            if (self.work_region_id and state is not None and not state.survey_complete
+                    and survey is not None and survey.status in {'pending', 'active'}):
+                if held is not None and held is not survey and held.status == 'active':
+                    held.status = 'pending'
+                survey.status = 'active'
+                ledger.current_task_id = survey.task_id
+                return survey
             task = choose_region_task(self, ledger)
             if task is not None:
                 return task

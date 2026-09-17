@@ -39,7 +39,7 @@ def test_new_state_reuses_task_and_exposes_current_binding():
     assert len([t for t in ledger.tasks.values() if t.kind == "explore_operation"]) == 1
     assert ledger.operation_task(alias.operation_id).task_id == task_id
     assert task_source_states(ledger, ledger.tasks[task_id]) == {"s1", "s2"}
-    chosen = TaskScheduler.select_visible_operation(ledger, "co1", "use current visible binding")
+    chosen = TaskScheduler().select_visible_operation(ledger, "co1", "use current visible binding")
     assert chosen.task_id == task_id
     assert current_operation_binding(ledger, chosen.operation_id).operation_id == alias.operation_id
     assert not ledger.attempts

@@ -1,5 +1,9 @@
 # 服务器续接工作
 
+2026-09-17最新现场：同样本描述由主Agent分两轮改6处，原审核最终same（4HTTP/0GUI）；独立测试Attempt通过原生入账/一次结算，不改旧a207。随后在旧VLC容器5006新开独立账本`artifacts/view_description_finish_20260917_01/live`，9HTTP/1GUI：新a1打开Media菜单，后台栏误登记经过模型remove纠正、分区same、真实Region身份审核通过后正式success。现停Media菜单，当前s2、下一t24/el38/o39 Open File已选但未执行，pending空。因剩余3HTTP不足完整下个弹窗结算，在call0010发送前停；尚未完成连续2–3目标。
+
+旧`vlc_continuity_live_20260917_01_retry01`a207仍pending，旧耗尽副本仍uncertain，两者与旧ZIP字节一致；不可重放或混入新批。当前真实画面已改变为Media菜单，后续以新live目录及fresh截图为准，不用合成测试s82。报告`artifacts/view_description_finish_20260917_01/ASTRA_REVIEW.md`，合计13HTTP/1GUI，无新框架修改、未启动Android或两个可靠性补丁。
+
 2026-09-17再后续为独立只读修单诊断：`artifacts/repair_continuity_20260917_01/diagnostic`，3HTTP/0GUI。新的原项observation、编辑before/after、同帧历史候选/意见输入使此前缺项以13add全部补齐、旧项保留，原审核确认；但最终因原有“卡片/列表”描述仍different。184原生检查通过，未结算或恢复原a207，不把诊断候选当实机恢复点。5006现场及原pending保持，两个可靠性补丁未实施；详见该任务ASTRA_REVIEW.md。
 
 2026-09-17后续仅保存帧：已补通pending具体审核理由到主Agent纠正卡，原生相关回归142通过；在`artifacts/feedback_repair_20260917_01/saved_frames`保留原2次拒绝后用Luna修单，2HTTP/0GUI，20项增量仍漏项，第3次拒绝后派生a207为uncertain、partial/report_correction_exhausted。该副本不是新实机停止点，不用于盲续。原5006现场及`vlc_continuity_live_20260917_01_retry01`账本未动，a207仍pending、不得重放。未进入实机/Android，两个可靠性补丁未开始；见本轮ASTRA_REVIEW.md。

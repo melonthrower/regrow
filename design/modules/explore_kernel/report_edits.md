@@ -1,5 +1,7 @@
 # 同帧清单的增量纠正
 
+2026-09-17后续验证：同一候选由主Agent修正6处视图描述后原审核same；独立测试Attempt可原生入账并结算一次，原a207不改。新VLC短批另有一次真实“反馈→remove后台栏→审核/身份通过→正式结算→选下一待办”，9HTTP/1GUI；尚未验证连续2–3目标全部完成。详见本月记录及view_description_finish_20260917_01证据。
+
 `report_edits.py` 提供候选清单内部的 JSON Pointer 编辑，`contracts.py` 解析，`runtime.py` 管理同帧缓存和提交。它不编辑已提交账本，也不替代 region_refinement。
 
 ## 触发与输入

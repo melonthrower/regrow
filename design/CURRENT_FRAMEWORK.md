@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-17：a8导航结算不再用像素差异兜底成功或拒绝身份；有效同尺寸解码像素完全相同仅作无可见变化证据。原State角色以最新图和历史控件清单作逐区证据审核。97项聚焦测试及Luna保存帧纠正链通过；实机已恢复正确s5，但因Media导航绑定重复查询停止，仍1/3，未通过Region验收。见[位置合同](modules/explore_kernel/location.md)和最新SERVER_HANDOFF。
+
 2026-09-17：工作Region是实际调度边界，未完整清点的前景不能绕回全局选择；next_operation_ref也遵守本轮范围。140项聚焦离线测试通过，未新增实机结果，见[操作任务](modules/explore_kernel/operation_tasks.md)。
 
 2026-09-17：modular explore 自动探索按工作Region的声明直属范围成轮；上下文树从现有图派生，前景不代替工作范围。视图/调度/覆盖共用判断，子区块独立；不改变回复或ledger schema。适用绑定与Chapter纠正接线见[Region工作范围](modules/explore_kernel/region_work.md)。286项聚焦离线回归通过；VLC实机返回后主Agent与State审核误认旧子菜单，监督停止，直属1/3未增加，尚未通过Region实机验收。

@@ -586,11 +586,11 @@ def test_region_action_maps_by_current_variant_and_direction():
 
 
 @pytest.mark.parametrize(
-    ("change_ratio", "expected_outcome", "expected_operation_status"),
-    [(0.0, "no_effect", "pending"), (0.001, "success", "verified")],
+    ("changed", "expected_outcome", "expected_operation_status"),
+    [(False, "no_effect", "pending"), (True, "success", "verified")],
 )
-def test_framework_only_vetoes_region_scroll_when_frame_is_effectively_unchanged(
-    monkeypatch, change_ratio, expected_outcome, expected_operation_status,
+def test_framework_only_vetoes_region_scroll_when_decoded_pixels_are_identical(
+    changed, expected_outcome, expected_operation_status,
 ):
     class _Artifacts:
         @staticmethod
@@ -625,13 +625,16 @@ def test_framework_only_vetoes_region_scroll_when_frame_is_effectively_unchanged
     runtime.scheduler = TaskScheduler()
     runtime.artifacts = _Artifacts()
     runtime.pending_attempt_id = "a1"
-    runtime.pending_before = b"before"
+    from io import BytesIO
+    from PIL import Image
+    image = Image.new('RGB', (120, 80), 'white')
+    first = BytesIO(); image.save(first, format='PNG', compress_level=0)
+    if changed:
+        image.putpixel((0, 0), (254, 255, 255))  # one pixel, outside old cropped threshold
+    second = BytesIO(); image.save(second, format='PNG', compress_level=9)
+    runtime.pending_before = first.getvalue()
     runtime.state_identity_rechecks = set()
     runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
-    monkeypatch.setattr(
-        "gui_rewalk.src.core.explore.runtime.visible_change_ratio",
-        lambda *_args: change_ratio,
-    )
     report = PreviousActionReport(
         attempt_ref="a1",
         region_actions=(CompletedRegionAction("r1", "scroll", True, "down"),),
@@ -646,7 +649,7 @@ def test_framework_only_vetoes_region_scroll_when_frame_is_effectively_unchanged
     )
 
     runtime._settle_pending(
-        turn, screenshot=b"after", frame_ref="screenshots/after.png")
+        turn, screenshot=second.getvalue(), frame_ref="screenshots/after.png")
 
     assert ledger.attempts["a1"].outcome == expected_outcome
     assert ledger.operations["o2"].status == expected_operation_status
@@ -912,7 +915,7 @@ def test_third_pending_report_error_releases_attempt_without_new_action(
     assert runtime.pending_attempt_id == ""
     assert runtime.actions_used == 1
     assert len(runtime.ledger.attempts) == 1
-    assert runtime.ledger.attempts["a1"].outcome == "no_effect"
+    assert runtime.ledger.attempts["a1"].outcome == "uncertain"
     assert runtime.ledger.operations["o1"].status == "failed"
     assert runtime.ledger.tasks["t1"].status == "failed"
     assert runtime.pending_report_correction == {}
@@ -1014,15 +1017,12 @@ def test_identical_frame_click_is_no_effect_even_when_model_marks_owner_complete
     runtime.scheduler = TaskScheduler()
     runtime.artifacts = _Artifacts()
     runtime.pending_attempt_id = "a1"
-    runtime.pending_before = b"before"
+    from .explore_fixtures import _png
+    runtime.pending_before = _png("white")
     runtime.state_identity_rechecks = set()
     runtime.restart_recovery_task_id = ""
     runtime.restarted_recovery_task_ids = set()
     runtime._reconcile_verified_operation_reuse = lambda _operation_ref: None
-    monkeypatch.setattr(
-        "gui_rewalk.src.core.explore.runtime.visible_change_ratio",
-        lambda *_args: 0.0,
-    )
     report = PreviousActionReport(
         attempt_ref="a1",
         element_actions=(CompletedElementAction("el1", "click", True),),
@@ -1035,7 +1035,7 @@ def test_identical_frame_click_is_no_effect_even_when_model_marks_owner_complete
     )
 
     runtime._settle_pending(
-        turn, screenshot=b"after", frame_ref="screenshots/after.png")
+        turn, screenshot=runtime.pending_before, frame_ref="screenshots/after.png")
 
     assert runtime.ledger.attempts["a1"].outcome == "no_effect"
     assert runtime.ledger.operations["o1"].status == "active"
@@ -1087,7 +1087,7 @@ def test_unbound_parameter_info_is_ignored_when_owner_is_not_completed(
     runtime._settle_pending(
         turn, screenshot=b"after", frame_ref="screenshots/after.png")
 
-    assert runtime.ledger.attempts["a1"].outcome == "no_effect"
+    assert runtime.ledger.attempts["a1"].outcome == "uncertain"
     assert operation.status == "active"
     assert operation.parameter_status == "unknown"
     assert runtime.pending_attempt_id == ""

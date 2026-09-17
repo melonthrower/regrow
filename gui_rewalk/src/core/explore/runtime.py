@@ -22,6 +22,7 @@ from .anchors import (
     compare_action_effects,
     relocate_click_anchor,
     visible_change_ratio,
+    identical_decoded_pixels,
 )
 from .artifacts import ArtifactStore
 from .bundle import compile_modular_bundle
@@ -748,15 +749,6 @@ class ExplorationRuntime:
         report = turn.previous_action
         unbound_action = not str(
             attempt.action.get("operation_ref") or "")
-        ignored_unbound_completed_owners = False
-        unbound_explicitly_incomplete = bool(
-            unbound_action
-            and any(
-                not item.completed
-                for item in (
-                    tuple(report.element_actions)
-                    + tuple(report.region_actions)
-                )))
         if (unbound_action
                 and any(
                     item.completed
@@ -764,7 +756,6 @@ class ExplorationRuntime:
                         tuple(report.element_actions)
                         + tuple(report.region_actions)
                     ))):
-            ignored_unbound_completed_owners = True
             report = replace(
                 report,
                 element_actions=(),
@@ -777,7 +768,7 @@ class ExplorationRuntime:
                 purpose=attempt.purpose,
                 reason=(
                     "该动作没有绑定 Operation；误填的 completed owner 不参与"
-                    "操作结算，保留前后截图判断动作是否产生可见变化。"),
+                    "操作结算，由已确认落点和区块效果结算，不以像素差异证明成功。"),
             )
         if (not report.outcome
                 and report.parameter_info is not None
@@ -800,18 +791,16 @@ class ExplorationRuntime:
             attempt.attempt_id, screenshot)
         settled_operation_refs: Sequence[str] = ()
         framework_settled = not report.outcome
-        change_ratio = visible_change_ratio(self.pending_before, screenshot)
+        unchanged_pixels = identical_decoded_pixels(self.pending_before, screenshot)
         delivery_error = str(
             getattr(self, "pending_action_error", "") or "")
         zero_movement_scroll = bool(
             str(attempt.action.get("kind") or "") == "scroll"
-            and change_ratio is not None
-            and change_ratio <= UNCHANGED_FRAME_RATIO
+            and unchanged_pixels
         )
         unchanged_click = bool(
             str(attempt.action.get("kind") or "") == "click"
-            and change_ratio is not None
-            and change_ratio <= UNCHANGED_FRAME_RATIO
+            and unchanged_pixels
         )
         if delivery_error:
             report = replace(
@@ -844,7 +833,7 @@ class ExplorationRuntime:
                  if zero_movement_scroll else
                  "click_no_movement_overrode_completion"),
                 attempt_id=attempt.attempt_id,
-                changed_pixel_ratio=round(change_ratio, 7),
+                identical_decoded_pixels=True,
             )
         elif framework_settled:
             settlement = settle_completed_actions(self.ledger, attempt, report)
@@ -854,20 +843,18 @@ class ExplorationRuntime:
             primary_completed = bool(
                 primary_operation_ref
                 and primary_operation_ref in settled_operation_refs)
+            # Accepted functional landing/effects, never image differences,
+            # support an unbound navigation result. Unknown evidence stays unknown.
             unbound_visible_effect = bool(
                 unbound_action
                 and (self.ledger.current_state_id != attempt.source_state_id
-                     or ((ignored_unbound_completed_owners
-                          or not unbound_explicitly_incomplete)
-                         and change_ratio is not None
-                         and change_ratio >= 0.002)))
+                     or any(effect.get("cause") == "action" for effect in report.region_effects or ())))
             report = replace(
                 report,
                 outcome=(
                     "success" if (
                         settled_operation_refs or unbound_visible_effect) else
-                    "no_effect" if change_ratio is not None
-                    and change_ratio < 0.002 else "uncertain"
+                    "no_effect" if unchanged_pixels else "uncertain"
                 ),
                 task_result="completed" if primary_completed else "retry",
                 visible_result=report.reason,

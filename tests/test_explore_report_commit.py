@@ -444,7 +444,7 @@ def test_pending_correction_accepts_incomplete_existing_state_without_action(tmp
 
     assert result.stop_reason == "action_limit"
     assert runtime.pending_attempt_id == ""
-    assert runtime.ledger.attempts["a1"].outcome == "success"
+    assert runtime.ledger.attempts["a1"].outcome == "uncertain"
     assert runtime.ledger.states["s1"].survey_complete is False
     assert len(env.actions) == 1
     assert agent.contexts[3]["合同纠正卡"]["field_path"] == "page_report.regions[0].region_ref"

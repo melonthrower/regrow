@@ -21,7 +21,9 @@ class Reviewer:
         self.calls = []
     def review_known_state(self, **kwargs):
         self.calls.append(kwargs)
-        return {'decision': self.decision, 'reason': 'Observed structure comparison'}
+        return {'decision': self.decision, 'reason': 'Observed structure comparison',
+                'region_checks':[{'region_ref':r['region_ref'],'presence':'present',
+                    'current_controls':['Observed control']} for r in kwargs['payload']['historical_regions']]}
 
 
 @pytest.mark.parametrize('decision', ['different', 'uncertain', 'invented'])
@@ -33,7 +35,7 @@ def test_failed_visual_reuse_does_not_change_graph(tmp_path, decision):
         verify_known_state(ledger, reviewer, artifacts, screen=screen,
                            screenshot=b'expanded frame', frame_ref='current.png')
     assert ledger.snapshot() == before
-    assert reviewer.calls[0]['screenshots'] == [b'old frame', b'expanded frame']
+    assert reviewer.calls[0]['screenshots'] == [b'expanded frame']
     assert reviewer.calls[0]['payload']['state_ref'] == 's1'
 
 
@@ -51,12 +53,13 @@ def test_same_state_value_change_is_approved_once_for_same_pair(tmp_path):
     assert len(reviewer.calls) == 2
 
 
-def test_identical_frame_needs_no_model_review(tmp_path):
+def test_identical_frame_does_not_prove_old_state_annotation(tmp_path):
     ledger, artifacts, screen = setup_case(tmp_path)
     reviewer = Reviewer('different')
-    verify_known_state(ledger, reviewer, artifacts, screen=screen,
-                       screenshot=b'old frame', frame_ref='same.png')
-    assert not reviewer.calls
+    with pytest.raises(ValueError, match='screen'):
+        verify_known_state(ledger, reviewer, artifacts, screen=screen,
+                           screenshot=b'old frame', frame_ref='same.png')
+    assert len(reviewer.calls)==1
 
 
 def test_missing_representative_image_does_not_confirm_known_state(tmp_path):
@@ -105,7 +108,10 @@ def test_visual_state_rejection_preserves_pending_receipt_until_corrected(tmp_pa
     from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
     class Agent(_Agent):
         def review_known_state(self, **kwargs):
-            return {'decision':'different','reason':'Independent new result controls'}
+            if kwargs['screenshots'][0] == _png('white'):
+                return {'decision':'same','reason':'Same visible controls',
+                    'region_checks':[{'region_ref':'r1','presence':'present','current_controls':['Start']}]}
+            return {'decision':'different','reason':'Independent new result controls', 'region_checks':[]}
         def decide(self, **kwargs):
             if len(self.contexts)==3:
                 assert runtime.pending_attempt_id=='a1'

@@ -40,6 +40,16 @@ class EffectMatch:
     area_ratio: float = 0.0
 
 
+def identical_decoded_pixels(before: bytes, after: bytes) -> bool:
+    """Only a valid, full-size exact match establishes no visible frame change."""
+    try:
+        with Image.open(BytesIO(before)) as left, Image.open(BytesIO(after)) as right:
+            return (left.size == right.size and left.convert('RGBA').tobytes()
+                    == right.convert('RGBA').tobytes())
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def visible_change_ratio(before: bytes, after: bytes) -> Optional[float]:
     """Return the changed-pixel ratio outside narrow system-bar margins."""
     try:

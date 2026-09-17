@@ -1,5 +1,9 @@
 # 服务器续接工作
 
+2026-09-17最新连续批：`artifacts/vlc_continuous_20260917_01`从上一新live账本经原restore接续，VLC5006未重启；29HTTP/6新GUI/约36分8秒，目标正式成功3/5：a2 Open File、a3 Files of type、a6 Playback。a4/a5为收起下拉/关闭文件选择器的导航，已返回并进入另一分支；2、3目标检查点后均继续。a7 Chapter确实展开但报告三次失败（漏项/集合→混用edits与screen/回执→重复追加），最终partial/report_correction_exhausted、a7 uncertain、t38/o64 failed、pending空。未达到5目标，不进入Android，不改机制。
+
+现场停在Playback+Chapter子菜单，第二章保持选中、媒体暂停。账本current_state=s5是拒绝前来源，不代表未入账Chapter层已完整确认；不要重放a7。旧a207/测试s82未导入，源`view_description_finish_20260917_01/live`SHA不变。后续先读本批ASTRA_REVIEW.md及calls/0025–0029，按新图核对恢复；原有两个可靠性补丁仍未实施。
+
 2026-09-17最新现场：同样本描述由主Agent分两轮改6处，原审核最终same（4HTTP/0GUI）；独立测试Attempt通过原生入账/一次结算，不改旧a207。随后在旧VLC容器5006新开独立账本`artifacts/view_description_finish_20260917_01/live`，9HTTP/1GUI：新a1打开Media菜单，后台栏误登记经过模型remove纠正、分区same、真实Region身份审核通过后正式success。现停Media菜单，当前s2、下一t24/el38/o39 Open File已选但未执行，pending空。因剩余3HTTP不足完整下个弹窗结算，在call0010发送前停；尚未完成连续2–3目标。
 
 旧`vlc_continuity_live_20260917_01_retry01`a207仍pending，旧耗尽副本仍uncertain，两者与旧ZIP字节一致；不可重放或混入新批。当前真实画面已改变为Media菜单，后续以新live目录及fresh截图为准，不用合成测试s82。报告`artifacts/view_description_finish_20260917_01/ASTRA_REVIEW.md`，合计13HTTP/1GUI，无新框架修改、未启动Android或两个可靠性补丁。

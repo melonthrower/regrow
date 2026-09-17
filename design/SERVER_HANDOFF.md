@@ -1,5 +1,9 @@
 # 服务器续接工作
 
+2026-09-17最新短批：用户授权直接验证70a7a677修后的连续待办，原VLC容器cc30740b4f62/5006未重启。正式续试`artifacts/vlc_continuity_live_20260917_01_retry01`：a206搜索输入VLC成功，a207视图按钮已真实点击、表格变图标列表，但新状态清单纠正后再次审核拒绝，pending=a207；在call0014发送前STOP，未继续Android。现场保留搜索VLC和图标列表，媒体仍加载暂停；不要重放a207，不能把模型completed当已结算。源batch15只读保留，当前候选新State未发布，账本仍s57。
+
+两次尝试合计14实际HTTP（首轮监督器接线故障1、修正后13）、4底层GUI（输入3+点击1），1目标success/1pending，未通过连续2–3目标。具体审核遗漏写入事件，但下一主请求只含different及通用纠正要求，详见该目录ASTRA_REVIEW.md、calls/0011–0014和audit.json；暂未修改框架。初次错误及计数订正见同级`vlc_continuity_live_20260917_01/supervisor_terminal_audit.json`。服务费率未知、5元金额门禁未验证，只有usage账，不声称实际费用。两个可靠性补丁仍未开始。
+
 2026-09-12 UTC：default_workflow_20260912两批Luna实机已结束，root5010为VLC Video首选项，Deinterlacing下拉仍展开，pending空；未选择新值或保存，Calc留后台。live01为16HTTP/5GUI，finish02为9HTTP/0GUI，均未完成退出。之后按用户要求暂停新调用，并收敛为无额外审核、预算仅框架管理的单调用版本；该最终版只有106项离线检查，尚未实机验收。代码在/data/shenghonghui/codex_runs/graph_self_review_20260912，证据见主项目artifacts/traversal_goal_20260909/default_workflow_20260912/REPORT.md。不要重投历史pending或将旧失败当作新版本结果。
 
 2026-09-11最新现场：Codex Luna子代理通过临时桥完成Tools→Preferences六分类→Cancel，共8点击，回VLC主窗口、pending=null，无参数改动。root仅修复桥的pending恢复/反馈并核对图，没有代选现场坐标。证据codex_luna_probe_20260911/live；后续32控件完整清点使用已保存f3截图，没有再操作GUI或覆盖实机历史。正式CLI不变，未完成全应用图。

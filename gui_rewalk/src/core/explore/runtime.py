@@ -223,6 +223,7 @@ class ExplorationRuntime:
         self.retained_effect_inventory = None
         self.retained_partition_screen = None
         self.report_repair_base = None
+        self.partition_review_cache = {}
         self.confirmed_state_id = ""
         self.confirmed_screenshot = b""
         self.artifacts.archive_completion()
@@ -301,7 +302,7 @@ class ExplorationRuntime:
         if isinstance(report, dict) and isinstance(report.get("regions"), list):
             self.report_repair_base = (self.pending_attempt_id, screenshot, deepcopy(report), previous)
 
-    def _materialize_report_edits(self, turn, screenshot, frame_ref):
+    def _materialize_report_edits(self, turn, screenshot, frame_ref, *, edit_trace=None):
         from .contracts import _parse_page_report
         from .report_edits import apply_report_edits
         base = getattr(self, "report_repair_base", None)
@@ -322,7 +323,7 @@ class ExplorationRuntime:
                     if ((edit.get("op") in {"add", "remove"} and any(i >= index for i in indexed))
                             or (edit.get("op") == "replace" and index in indexed)):
                         raise ValueError("page_report_edits会改变回执引用的Region索引；保持这些行或提交同步修改的完整清单与回执")
-        edited = apply_report_edits(base[2], turn.page_report_edits)
+        edited = apply_report_edits(base[2], turn.page_report_edits, trace=edit_trace)
         # Keep the edited proposal even if a field still fails parsing, so the
         # next correction's indices refer to the candidate actually inspected.
         self.report_repair_base = (base[0], base[1], edited, base[3])
@@ -2013,6 +2014,10 @@ class ExplorationRuntime:
                 context["清单增量纠正"] = {
                     **repair_preview(repair_base[2]),
                     "instruction": "优先page_report_edits，仅提交要改的字段；未列内容由框架保留。"
+                                   "缺其他独立入口时，先核对原条目的name/observation/operations；"
+                                   "原条目正确则保留并add缺项，不能把补缺项误作replace原条目。"
+                                   "确实混写多个物理控件才拆分并保留各成员；原条目错误才有依据地replace/remove。"
+                                   "是否已修以实际edits和修后清单为准，不以reason自述代替。"
                                    "路径基于这份候选的0起始index。新增控件用/regions/i/elements/-，"
                                    "删除数组项从大到小，新区块追加/regions/-。screen/previous_action/page_report/action=null；"
                                    "缓存回执不改，不能重做GUI。已知引用不变，新region_ref/element_ref留空。"}
@@ -2058,9 +2063,10 @@ class ExplorationRuntime:
                 self.artifacts.checkpoint(self.ledger)
                 continue
             self.model_turns += 1
+            partition_edits = []
             if turn.page_report_edits is not None:
                 try:
-                    turn = self._materialize_report_edits(turn, screenshot, frame_ref)
+                    turn = self._materialize_report_edits(turn, screenshot, frame_ref, edit_trace=partition_edits)
                 except (TypeError, ValueError) as exc:
                     error = SettlementContractError(code="PAGE_REPORT_EDIT_INVALID", field_path="page_report",
                         expected="valid same-frame page_report_edits", received=str(exc), message="修正增量清单字段；缓存提议未发布")
@@ -2227,6 +2233,7 @@ class ExplorationRuntime:
                 repair_base = getattr(self, "report_repair_base", None)
                 partition_reason = None if getattr(self, "defer_partition_review", False) else verify_partition(self.agent, report=turn.page_report,
                     screenshot=screenshot, cache=self.partition_review_cache,
+                    attempt_ref=self.pending_attempt_id, edit_trace=partition_edits,
                     force=repair_base is not None and repair_base[:2] == (self.pending_attempt_id, screenshot))
                 if partition_reason:
                     self.retained_partition_screen = None

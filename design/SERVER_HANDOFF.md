@@ -1,5 +1,7 @@
 # 服务器续接工作
 
+2026-09-17再后续为独立只读修单诊断：`artifacts/repair_continuity_20260917_01/diagnostic`，3HTTP/0GUI。新的原项observation、编辑before/after、同帧历史候选/意见输入使此前缺项以13add全部补齐、旧项保留，原审核确认；但最终因原有“卡片/列表”描述仍different。184原生检查通过，未结算或恢复原a207，不把诊断候选当实机恢复点。5006现场及原pending保持，两个可靠性补丁未实施；详见该任务ASTRA_REVIEW.md。
+
 2026-09-17后续仅保存帧：已补通pending具体审核理由到主Agent纠正卡，原生相关回归142通过；在`artifacts/feedback_repair_20260917_01/saved_frames`保留原2次拒绝后用Luna修单，2HTTP/0GUI，20项增量仍漏项，第3次拒绝后派生a207为uncertain、partial/report_correction_exhausted。该副本不是新实机停止点，不用于盲续。原5006现场及`vlc_continuity_live_20260917_01_retry01`账本未动，a207仍pending、不得重放。未进入实机/Android，两个可靠性补丁未开始；见本轮ASTRA_REVIEW.md。
 
 2026-09-17最新短批：用户授权直接验证70a7a677修后的连续待办，原VLC容器cc30740b4f62/5006未重启。正式续试`artifacts/vlc_continuity_live_20260917_01_retry01`：a206搜索输入VLC成功，a207视图按钮已真实点击、表格变图标列表，但新状态清单纠正后再次审核拒绝，pending=a207；在call0014发送前STOP，未继续Android。现场保留搜索VLC和图标列表，媒体仍加载暂停；不要重放a207，不能把模型completed当已结算。源batch15只读保留，当前候选新State未发布，账本仍s57。

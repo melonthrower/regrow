@@ -1,5 +1,6 @@
 """Reject semantic partition defects before publishing a new inventory."""
 import pytest
+import json
 from gui_rewalk.src.core.explore.partition_review import verify_partition
 from gui_rewalk.src.core.explore.contracts import parse_turn
 from .explore_fixtures import _turn, _known_screen, _report
@@ -11,7 +12,7 @@ def report():
 
 def qualification_reply(*, eligible=False):
     return {'decision': 'same' if eligible else 'different', 'reason': 'Current qualification evidence',
-        'protocol': 'partition_qualification.v2', 'foreground_confirmed': True, 'omission_checks': [],
+        'protocol': 'partition_qualification.v3', 'foreground_confirmed': True, 'omission_checks': [],
         'partition_confirmed': True, 'controls_confirmed': True, 'blocking_issues': [],
         'operation_checks': [{'path': '/regions/0/elements/0/operations/0',
             'action': 'click', 'field': 'handling', 'eligible': eligible,
@@ -520,7 +521,9 @@ def test_parser_failure_also_retains_legal_location_for_runtime_correction(tmp_p
     from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
     first=_turn(screen=_new_screen(),page_report=_report())
     first['page_report']['regions'][0]['elements'][0]['operations']=[]
-    second=_turn(screen={**_known_screen(),'page_ref':'p404','state_ref':'s404'},page_report=_report())
+    second={'app_scope': 'target_app', 'strategy': 'Repair the missing action', 'reason': 'Observed action retained',
+            'page_report_edits': [{'op': 'replace', 'path': '/regions/0/elements/0/operations',
+                'value_json': json.dumps(_turn(screen=_new_screen(), page_report=_report())['page_report']['regions'][0]['elements'][0]['operations'])}]}
     replies=iter([first,second]);main_inputs=[]
     agent=object.__new__(QwenExplorerAgent)
     def call(**kwargs):

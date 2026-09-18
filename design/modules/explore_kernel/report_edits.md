@@ -1,5 +1,7 @@
 # 同帧清单的增量纠正
 
+2026-09-18：运行时从当前帧/Attempt的缓存生成`inventory_edits`合同，主请求system/user/Schema、状态栏、纠正卡及解析共用。非法混填按实际非null字段、类型和值摘要反馈，不再默认previous_action。路径非法整批不应用；编辑成功但候选解析失败时保存新候选并明确“已应用到暂存候选、未发布”。退出编辑用所有提交字段null并说明reason，先撤下缓存，下一轮重判；不能在edits轮填写screen.identity=uncertain。
+
 2026-09-17后续验证：同一候选由主Agent修正6处视图描述后原审核same；独立测试Attempt可原生入账并结算一次，原a207不改。新VLC短批另有一次真实“反馈→remove后台栏→审核/身份通过→正式结算→选下一待办”，9HTTP/1GUI；尚未验证连续2–3目标全部完成。详见本月记录及view_description_finish_20260917_01证据。
 
 `report_edits.py` 提供候选清单内部的 JSON Pointer 编辑，`contracts.py` 解析，`runtime.py` 管理同帧缓存和提交。它不编辑已提交账本，也不替代 region_refinement。
@@ -19,9 +21,9 @@
 
 ## 证据和边界
 
-缓存绑定当前截图字节和pending Attempt；换帧、换Attempt、恢复或纠正通过后失效。显式uncertain可放弃位置保留，重新判断位置。位置保留只适用于清单解析/分区预审错误，不冻结Element身份审核中需要重新判断的来源。
+缓存绑定当前截图字节和pending Attempt；换帧、换Attempt、恢复或纠正通过后失效。先退出编辑阶段，下一轮才可用uncertain重新判断位置。位置保留只适用于清单解析/分区预审错误，不冻结Element身份审核中需要重新判断的来源。
 
-缓存回执只是一份原候选，仍须原结算校验。增量不能继承缺失或其他Attempt的回执。会移动或替换回执`report_index`所指Region行的编辑被拒绝；需要这种更改时提交同步纠正的完整清单与回执，不能默默改因果归属。
+缓存回执只是一份原候选，仍须原结算校验。增量不能继承缺失或其他Attempt的回执。会移动或替换回执`report_index`所指Region行的编辑被拒绝；需要这种更改时先退出编辑，再提交同步纠正的完整清单与回执，不能默默改因果归属。
 
 `page_report_edits_applied`记录当前截图、实际编辑和`published=false`；只有后续正常提交才形成正式图记录。`partition_correction_screen_retained`同时保存被忽略的位置改写与保留提议。原模型回复与图片不修改，不生成GUI动作或虚构边。
 

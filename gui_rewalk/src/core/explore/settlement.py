@@ -156,14 +156,27 @@ def resolve_action_operation(
             direction=direction,
             owner_path=owner_path,
         )
+    operation = ledger.operations.get(owner_ref)
+    owner_type = 'Operation' if operation else ('CanonicalOperation' if owner_ref in ledger.canonical_operations else 'unknown')
+    candidate = ''
+    if operation and operation.variant_id in _source_variants(ledger, state_id):
+        associated_owner = operation.element_id if operation.scope == 'element' else operation.region_id
+        try:
+            if resolve_action_operation(ledger, state_id=state_id, owner_ref=associated_owner,
+                    action=action, direction=direction) == operation.operation_id:
+                candidate = associated_owner
+        except SettlementContractError:
+            pass
     raise SettlementContractError(
         code="UNKNOWN_OWNER",
         field_path=owner_path,
-        expected="known Element or Region in the current source Variant",
-        received=owner_ref,
+        expected=("Region owner with the current scroll direction" if action == 'scroll'
+                  else "Element owner applicable to this action in the current source Variant"),
+        received=f'{owner_ref} (type={owner_type})',
         message=(f"unknown owner {owner_ref} in current source Variant；"
-                 "owner_ref 只能引用实际控件 el 或区块 r，不能填 co、任务编号或名称；"
-                 "新控件先提交 page_report 取得引用"),
+                 + (f"真实图关联候选={candidate}；须核对当前图及绑定后使用，不猜ID。" if candidate
+                    else "当前没有已确认的适用关联，使用原定位/登记路径，不猜ID。")
+                 + "原提案未投递；本错误本身不表示发生任何替代GUI。"),
     )
 
 

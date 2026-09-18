@@ -117,6 +117,7 @@ class ExplorationRuntime:
         save_environment: Any = None,
         delete_environment: Any = None,
         exploration_goal: str = "",
+        execution_scope: str = "",
         defer_partition_review: bool = False,
     ) -> None:
         self.env = env
@@ -124,6 +125,7 @@ class ExplorationRuntime:
         self.platform = platform
         self.output_root = output_root
         self.exploration_goal = str(exploration_goal or "")
+        self.execution_scope = str(execution_scope or exploration_goal or "")
         self.defer_partition_review = bool(defer_partition_review)
         self.agent = agent
         self.max_actions = int(max_actions)
@@ -270,7 +272,12 @@ class ExplorationRuntime:
             app_name=self.app_name,
             platform=self.platform,
             pending_attempt_id=self.pending_attempt_id,
-            correction=self.correction,
+            correction=(str({key: self.pending_report_correction[key]
+                             for key in ('field_path', 'received', 'unresolved_inventory')
+                             if key in self.pending_report_correction})
+                        if (getattr(self, 'current_submission', {}).get('phase') == 'inventory_edits'
+                            and self.pending_report_correction)
+                        else self.correction),
             rejection_count=(
                 self.rejection_streak
                 if task is not None and task.task_id == self.rejection_task_id
@@ -279,6 +286,7 @@ class ExplorationRuntime:
             pending_report_correction=getattr(self, "pending_report_correction", {}),
             rediscovering=getattr(self, "resume_region_rediscovery_required", False),
             exploration_goal=getattr(self, "exploration_goal", ""),
+            submission=getattr(self, "current_submission", None),
             context_query=(getattr(self, "context_lookup_query", "")
                            if getattr(self, "context_lookup_scope", "")
                            == self._context_lookup_scope() else ""),
@@ -303,7 +311,10 @@ class ExplorationRuntime:
             context['任务相对环境'] = environment_view(self.ledger, region_ref, task,
                 scale=getattr(self, 'context_view_scale', 'region'), declaration=declaration,
                 pending=bool(self.pending_attempt_id))
-        context['推进阶段'] = self._progress_phase(task)
+        context['推进阶段'] = (context['本轮提交合同'] if context['本轮提交合同']['phase'] == 'inventory_edits'
+                            else self._progress_phase(task))
+        if getattr(self, 'execution_scope', ''):
+            context['探索范围'] = {'goal': self.execution_scope, 'source': 'runtime configuration'}
         if getattr(self, "defer_partition_review", False):
             context["分区复核策略"] = (
                 "本轮延后整页分区预审，分区质量保留待复核缺口，不代表图完整。"
@@ -324,7 +335,7 @@ class ExplorationRuntime:
             }
         return {
             "error_code": "UNMAPPED_REPORT_CONTRACT_ERROR",
-            "field_path": "previous_action",
+            "field_path": "unclassified",
             "expected": "框架未能定位具体子字段；请保留真实动作事实，不能根据未分类异常猜测控件身份或成功结果",
             "received": str(error)[:300],
         }
@@ -339,6 +350,7 @@ class ExplorationRuntime:
             return
         self.retained_partition_screen = (self.pending_attempt_id, screenshot, screen)
         self.report_repair_base = None
+        self.report_edit_application = '位置/回执/清单仅暂存，尚未发布；没有本轮编辑应用事实'
         if isinstance(report, dict) and isinstance(report.get("regions"), list):
             self.report_repair_base = (self.pending_attempt_id, screenshot, deepcopy(report), previous)
 
@@ -362,14 +374,19 @@ class ExplorationRuntime:
                     index = int(parts[2])
                     if ((edit.get("op") in {"add", "remove"} and any(i >= index for i in indexed))
                             or (edit.get("op") == "replace" and index in indexed)):
-                        raise ValueError("page_report_edits会改变回执引用的Region索引；保持这些行或提交同步修改的完整清单与回执")
+                        raise ValueError("page_report_edits会改变回执引用的Region索引；保持这些行，或先退出编辑阶段再同步重判清单与回执")
         edited = apply_report_edits(base[2], turn.page_report_edits, trace=edit_trace)
         # Keep the edited proposal even if a field still fails parsing, so the
         # next correction's indices refer to the candidate actually inspected.
         self.report_repair_base = (base[0], base[1], edited, base[3])
-        report = _parse_page_report(edited)
         self.ledger.event("page_report_edits_applied", screenshot_ref=frame_ref,
             edits=deepcopy(turn.page_report_edits), published=False)
+        self.report_edit_application = '编辑已应用到暂存候选，尚未发布；以当前候选索引继续核验'
+        try:
+            report = _parse_page_report(edited)
+        except (TypeError, ValueError) as error:
+            error.edit_application = self.report_edit_application
+            raise
         return replace(turn, screen=screen, previous_action=base[3], page_report=report, page_report_edits=None)
 
     def _partition_screen_for_frame(self, screenshot: bytes):
@@ -660,7 +677,7 @@ class ExplorationRuntime:
         self._flush_report_corrections()
         fields = self._report_error_fields(error)
         inventory_correction = fields["field_path"].startswith("page_report")
-        correction_target = "page_report" if inventory_correction else "previous_action"
+        correction_target = "page_report" if inventory_correction else fields["field_path"]
         if fields["field_path"].startswith("screen"):
             correction_target = "screen"
         card: Dict[str, Any] = {
@@ -729,6 +746,7 @@ class ExplorationRuntime:
         screenshot: bytes,
         frame_ref: str,
     ) -> bool:
+        self.report_edit_application = getattr(error, 'edit_application', '整批编辑未应用，缓存候选未变化')
         screen_candidate = getattr(error, "screen_candidate", None)
         if screen_candidate is not None:
             self._remember_report_repair(screen_candidate, getattr(error, "page_report_candidate", None),
@@ -1678,12 +1696,64 @@ class ExplorationRuntime:
                     regions[index] = replace(region, parent_ref=matches[0])
         return replace(report, regions=tuple(regions))
 
+    def _partition_scope(self, report, context):
+        from .partition_review import operation_paths
+        scope = dict(context.get('探索范围', {}))
+        limits = []
+        declarations = getattr(self.scheduler, 'region_declarations', {})
+        for path, proposal in operation_paths(report).items() if report else []:
+            operation = self.ledger.operations.get(proposal.operation_ref)
+            reference = operation.canonical_operation_id if operation else proposal.operation_ref
+            for declaration in declarations.values():
+                for field in ('restricted', 'conditions'):
+                    if reference and reference in declaration.get(field, {}):
+                        limits.append({'path': path, 'constraint': field, 'reason': declaration[field][reference]})
+        if limits:
+            scope['operation_limits'] = limits
+        return scope
+
+    def _known_action_candidate(self, task, screenshot):
+        if (self.pending_attempt_id or not screenshot
+                or self.confirmed_state_id != self.ledger.current_state_id
+                or self.confirmed_screenshot != screenshot):
+            return None
+        phase = self._progress_phase(task)
+        operation_ref = (phase.get('operation_ref') if phase['phase'] == 'execute'
+                         else phase.get('next_step', {}).get('operation_ref'))
+        operation = self.ledger.operations.get(operation_ref)
+        if operation is None or operation.action in {'input_text', 'back', 'wait'}:
+            return None
+        if operation.status in {'deferred', 'failed', 'cancelled'}:
+            return None
+        owner = operation.element_id if operation.scope == 'element' else operation.region_id
+        try:
+            resolved = resolve_action_operation(self.ledger, state_id=self.ledger.current_state_id,
+                owner_ref=owner, action=operation.action, direction=operation.direction)
+        except ValueError:
+            return None
+        if resolved != operation.operation_id:
+            return None
+        return {'state_ref': self.ledger.current_state_id, 'task_ref': task.task_id if task else '',
+            'image_sha256': hashlib.sha256(screenshot).hexdigest(),
+            'operation_ref': operation.operation_id, 'owner_ref': owner,
+            'kind': operation.action, 'target': operation.target, 'direction': operation.direction}
+
     def _bind_action(
         self,
         task: Optional[Task],
         action: ActionRequest,
     ) -> ActionRequest:
         """Turn the model's owner action into framework-internal routing data."""
+        if action.owner_ref == '@current':
+            offered = getattr(self, 'offered_action_candidate', None)
+            current = self._known_action_candidate(task, self.confirmed_screenshot)
+            if (not offered or current != offered or action.purpose or action.operation_ref
+                    or action.kind != offered['kind'] or action.target != offered['target']
+                    or action.direction != offered['direction'] or action.text):
+                raise ValueError('action.owner_ref=@current：候选失效、不唯一或动作/目标/参数不匹配；未投递，不替换成其他目标。')
+            action = replace(action, owner_ref=offered['owner_ref'])
+            self.ledger.event('known_action_confirmed', protocol='owner_confirmation.v1',
+                candidate=offered, model_confirmation='@current', generated_owner=action.owner_ref)
         if action.purpose:
             return action
         if action.owner_ref:
@@ -1745,6 +1815,8 @@ class ExplorationRuntime:
         if action.operation_ref in qualification_gaps(self.ledger):
             return '当前本地操作资格仍有审核缺口；先复查身份和资格，不能投递。'
         operation = self.ledger.operations.get(action.operation_ref)
+        if operation is not None and operation.status == 'deferred':
+            return f'当前操作仍暂缓，先取得原前提/范围内的新资格证据：{operation.reason}'
         declaration = getattr(getattr(self, 'scheduler', None), 'region_declarations', {}).get(
             operation.region_id if operation else '', {})
         if operation is not None:
@@ -2062,6 +2134,11 @@ class ExplorationRuntime:
         self.actions_used += 1
         self.pending_attempt_id = attempt_id
         self.pending_before = screenshot
+        if self.correction:
+            self.ledger.event('correction_superseded_by_delivery', attempt_id=attempt_id,
+                prior_correction=self.correction, next_step='settle actual delivered action; do not replay rejected proposal')
+        self.correction = ""
+        self.pending_report_correction = {}
         after = (observation or {}).get('screenshot')
         if isinstance(after, bytes) and after:
             attempt.after_ref = self.artifacts.save_attempt_after(attempt_id, after)
@@ -2160,8 +2237,22 @@ class ExplorationRuntime:
                 [self.pending_before, screenshot]
                 if self.pending_attempt_id else [screenshot]
             )
+            retained_partition_screen = self._partition_screen_for_frame(screenshot)
+            repair_base = getattr(self, "report_repair_base", None)
+            from .contracts import submission_contract
+            self.current_submission = submission_contract(self.pending_attempt_id,
+                edits=retained_partition_screen is not None and repair_base is not None,
+                correction_field=self.pending_report_correction.get('field_path', ''))
             try:
                 context = self._context(task, system_scope)
+                self.offered_action_candidate = (None if self.current_submission['phase'] == 'inventory_edits'
+                    else self._known_action_candidate(task, screenshot))
+                if self.offered_action_candidate:
+                    candidate = self.offered_action_candidate
+                    context['当前动作候选'] = {'protocol': 'owner_confirmation.v1',
+                        **{key: candidate[key] for key in ('kind', 'target', 'direction')},
+                        'instruction': '仅在当前图确认此目标匹配且安全可定位时，action.owner_ref填@current并原样使用kind/target/direction，填写当前视觉落点。'
+                            '框架生成内部绑定，不需抄其他ID。不匹配则不用@current；action=null说明缺口，或沿原路径明确选择其他owner。'}
             except ContextBudgetExceeded as exc:
                 self.ledger.event("context_budget_exceeded", reason=str(exc), screenshot_ref=frame_ref)
                 stop_reason = "context_budget_exceeded"
@@ -2170,14 +2261,14 @@ class ExplorationRuntime:
             if retained_partition_screen is not None:
                 context["保留的合法位置提议"] = {
                     "screen": asdict(retained_partition_screen),
-                    "instruction": "同一截图只纠正被拒的page_report，沿用此结构合法的位置提议，尚未发布到图。"
-                                   "确需重判位置时用screen.identity=uncertain并说明，不因改控件回退为旧State。"}
+                    "instruction": "同一截图的结构合法位置提议，仅暂存，尚未发布；提交方式见本轮提交合同。"}
             repair_base = getattr(self, "report_repair_base", None)
             if retained_partition_screen is not None and repair_base is not None:
                 from .report_edits import repair_preview
                 context["清单增量纠正"] = {
                     **repair_preview(repair_base[2]),
-                    "instruction": "优先page_report_edits，仅提交要改的字段；未列内容由框架保留。"
+                    'application_result': getattr(self, 'report_edit_application', '候选仅暂存，未发布'),
+                    "instruction": "仅提交page_report_edits；未列内容由框架保留。"
                                    "缺其他独立入口时，先核对原条目的name/observation/operations；"
                                    "原条目正确则保留并add缺项，不能把补缺项误作replace原条目。"
                                    "确实混写多个物理控件才拆分并保留各成员；原条目错误才有依据地replace/remove。"
@@ -2185,6 +2276,12 @@ class ExplorationRuntime:
                                    "路径基于这份候选的0起始index。新增控件用/regions/i/elements/-，"
                                    "删除数组项从大到小，新区块追加/regions/-。screen/previous_action/page_report/action=null；"
                                    "缓存回执不改，不能重做GUI。已知引用不变，新region_ref/element_ref留空。"}
+                card = context.get('合同纠正卡')
+                if card:
+                    card = dict(card)
+                    card['required_change'] = self.current_submission['instruction']
+                    card['application_state'] = getattr(self, 'report_edit_application', '候选仅暂存，未发布')
+                    context['合同纠正卡'] = card
             retained_inventory = self._effect_inventory_for_frame(screenshot)
             if retained_inventory is not None:
                 context["保留的已校验清单"] = {
@@ -2227,13 +2324,23 @@ class ExplorationRuntime:
                 self.artifacts.checkpoint(self.ledger)
                 continue
             self.model_turns += 1
+            if (self.current_submission['phase'] == 'inventory_edits'
+                    and turn.page_report_edits is None and turn.screen is None):
+                self.retained_partition_screen = None
+                self.report_repair_base = None
+                self.pending_report_correction = {}
+                self.correction = '已退出缓存编辑，候选未发布；重新观察并提交位置及真实动作回执，不重做GUI。'
+                self.ledger.event('report_edits_abandoned', reason=turn.reason, pending_attempt_id=self.pending_attempt_id)
+                self.artifacts.checkpoint(self.ledger)
+                continue
             partition_edits = []
             if turn.page_report_edits is not None:
                 try:
                     turn = self._materialize_report_edits(turn, screenshot, frame_ref, edit_trace=partition_edits)
                 except (TypeError, ValueError) as exc:
-                    error = SettlementContractError(code="PAGE_REPORT_EDIT_INVALID", field_path="page_report",
+                    error = SettlementContractError(code="PAGE_REPORT_EDIT_INVALID", field_path="page_report_edits",
                         expected="valid same-frame page_report_edits", received=str(exc), message="修正增量清单字段；缓存提议未发布")
+                    error.edit_application = getattr(exc, 'edit_application', '整批编辑未应用，缓存候选未变化')
                     self._handle_agent_decide_failure(task=task, error=error, screenshot=screenshot, frame_ref=frame_ref)
                     self.artifacts.checkpoint(self.ledger)
                     continue
@@ -2411,7 +2518,8 @@ class ExplorationRuntime:
                     screenshot=screenshot, cache=self.partition_review_cache,
                     attempt_ref=self.pending_attempt_id, edit_trace=partition_edits,
                     force=bool(active_qualification_gaps or inventory_gaps) or repair_base is not None and repair_base[:2] == (self.pending_attempt_id, screenshot),
-                    gaps=active_qualification_gaps, inventory_gaps=inventory_gaps)
+                    gaps=active_qualification_gaps, inventory_gaps=inventory_gaps,
+                    run_scope=self._partition_scope(turn.page_report, context), corrections=self._report_budget())
                 qualification_review = self.partition_review_cache.get('qualification') if partition_reason else None
                 if qualification_review:
                     validate_qualification_dependencies(turn.page_report, qualification_review, self.ledger, turn.previous_action)
@@ -2423,6 +2531,10 @@ class ExplorationRuntime:
                     self.ledger.event("partition_partially_admitted" if qualification_review and qualification_review['decision'] == 'different' else "partition_visually_confirmed",
                         screenshot_ref=frame_ref, reason=partition_reason)
             except (OSError, TypeError, ValueError) as exc:
+                if getattr(exc, 'recipient', '') == 'partition_reviewer':
+                    self._end_report_corrections(turn, task, exc, frame_ref=frame_ref)
+                    self.artifacts.checkpoint(self.ledger)
+                    continue
                 if bind_screen(self.ledger, turn.screen, screenshot_ref=frame_ref).ok:
                     self.retained_partition_screen = (self.pending_attempt_id, screenshot, turn.screen)
                 self.ledger.event("partition_visual_review_rejected",

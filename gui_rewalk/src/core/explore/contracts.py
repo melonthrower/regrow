@@ -39,6 +39,51 @@ SCREEN_IDENTITIES = frozenset({
     "new_page", "new_state", "known", "uncertain",
 })
 OPERATION_HANDLING = frozenset({"explore", "record", "defer"})
+HANDLING_GUIDANCE = (
+    "可见/启用是视觉事实，不等于获准执行。explore是待调查义务，不是立即投递授权；"
+    "record只保存观察，不算交互验证，也不表示禁用；安全规范禁止探测的风险操作仍只记录。"
+    "defer是仍欠验证但当前前提、资格或本批范围不满足，须给具体reason；可见启用也可暂缓。"
+    "reason是待核对解释，框架scope才是权威范围；理由不能自行增加禁令或扩大权限。"
+    "eligible是当前前提及范围内的执行资格，审核true不覆盖门禁。"
+    "重启/换图/新路线不解除限制。验证必须有真实动作与结果证据。"
+)
+EDIT_NULL_FIELDS = ("screen", "previous_action", "page_report", "action",
+                    "region_refinement", "representative_probe")
+EDIT_EMPTY_FIELDS = ("context_query", "next_operation_ref", "current_task_result")
+
+
+def submission_contract(pending_attempt_id="", *, edits=False, correction_field=""):
+    if edits:
+        return {"phase": "inventory_edits", "null_fields": list(EDIT_NULL_FIELDS),
+                "empty_fields": list(EDIT_EMPTY_FIELDS),
+                "instruction": "本轮只提交page_report_edits；screen/previous_action/page_report/action=null，不查询或切换任务。"
+                    "位置、回执和清单仅暂存，尚未最终准入。路径只按当前候选。"
+                    "若位置或回执也需重判，先用全部提交字段null（含page_report_edits）、reason说明退出编辑；"
+                    "框架切换到重新观察阶段，下一轮再提交位置/回执。",
+                "executed_attempt": pending_attempt_id}
+    return {"phase": "settlement" if pending_attempt_id else "observe_act",
+            "instruction": "app_scope=target_app时screen描述最新观察；" + (
+                f"previous_action必须结算{pending_attempt_id}，不得重放已执行动作。"
+                if pending_attempt_id else "没有待结算动作，previous_action必须为null。") + (
+                "纠正报告时action=null，只修改当前错误及直接依赖。" if correction_field else ""),
+            "executed_attempt": pending_attempt_id}
+
+
+def validate_edit_submission(raw):
+    conflicts = {key: raw[key] for key in EDIT_NULL_FIELDS if raw.get(key) is not None}
+    conflicts.update({key: raw[key] for key in EDIT_EMPTY_FIELDS if raw.get(key) not in (None, "")})
+    edits = raw.get("page_report_edits")
+    if raw.get("app_scope") != "target_app":
+        conflicts["app_scope"] = raw.get("app_scope")
+    if edits is not None and (not isinstance(edits, list) or not 1 <= len(edits) <= 64):
+        conflicts["page_report_edits"] = edits
+    if conflicts:
+        from .settlement import SettlementContractError
+        raise SettlementContractError(code="PAGE_REPORT_EDIT_CONTRACT", field_path="page_report_edits",
+            expected=submission_contract(edits=True)["instruction"],
+            received=json.dumps({key: {'type': type(value).__name__, 'value': repr(value)[:120]}
+                                 for key, value in conflicts.items()}, ensure_ascii=False),
+            message="冲突字段=" + ", ".join(conflicts) + "；整批编辑未应用，缓存候选未变化")
 PARAMETER_STATUSES = frozenset({"unknown", "none", "observed"})
 ACTION_KINDS = frozenset({
     "click", "double_click", "right_click", "long_press", "input_text",
@@ -615,6 +660,7 @@ def parse_turn(
     *,
     has_pending_action: bool,
     pending_attempt_id: str = "",
+    submission: Optional[Mapping[str, Any]] = None,
 ) -> AgentTurn:
     if not isinstance(raw, Mapping):
         raise ValueError("response must be one JSON object")
@@ -622,22 +668,29 @@ def parse_turn(
     if app_scope not in APP_SCOPES:
         raise ValueError(f"app_scope={app_scope!r} is invalid；请使用 {sorted(APP_SCOPES)}。")
     edits = raw.get("page_report_edits")
+    if (submission or {}).get("phase") == "inventory_edits":
+        validate_edit_submission(raw)
+        if edits is None:
+            return AgentTurn(app_scope=app_scope,
+                strategy=_text(raw.get("strategy"), required=True, limit=240, name="strategy"),
+                screen=None, previous_action=None, page_report=None, action=None, current_task_result="",
+                reason=_text(raw.get("reason"), required=True, name="reason"))
     if edits is not None:
-        if (app_scope != "target_app" or not isinstance(edits, list) or not 1 <= len(edits) <= 64
-                or any(raw.get(key) is not None for key in ("screen", "previous_action", "page_report", "action",
-                    "region_refinement", "representative_probe"))
-                or any(raw.get(key) not in (None, "") for key in ("context_query", "next_operation_ref", "current_task_result"))):
-            raise ValueError("page_report_edits requires 1..64 edits only; screen/previous_action/page_report/action=null, no lookup or task switch")
+        validate_edit_submission(raw)
         normalized_edits = []
-        for edit in edits:
+        from .settlement import SettlementContractError
+        for index, edit in enumerate(edits):
             if not isinstance(edit, dict):
-                raise ValueError("page_report_edits entries must be objects")
+                raise SettlementContractError(code='PAGE_REPORT_EDIT_TYPE', field_path=f'page_report_edits[{index}]',
+                    expected='edit object', received=repr(edit), message='整批编辑未应用')
             item = {"op": edit.get("op"), "path": edit.get("path")}
             if item["op"] != "remove":
                 try:
                     item["value"] = json.loads(edit.get("value_json"))
                 except (TypeError, ValueError) as exc:
-                    raise ValueError("page_report_edits value_json must encode one JSON value") from exc
+                    raise SettlementContractError(code='PAGE_REPORT_EDIT_VALUE', field_path=f'page_report_edits[{index}].value_json',
+                        expected='JSON encoded value', received=repr(edit.get('value_json'))[:300],
+                        message='整批编辑未应用，候选未变化') from exc
             normalized_edits.append(item)
         return AgentTurn(app_scope=app_scope,
             strategy=_text(raw.get("strategy"), required=True, limit=240, name="strategy"),

@@ -1,5 +1,7 @@
 # Region 遍历、经验复用与图指导采集：设计对齐及代码位置
 
+2026-09-18 协议接线：`contracts`维护handling和唯一阶段提交规范；`partition_review.verify_partition`按角色接收reason/权威范围；`runtime._known_action_candidate/_bind_action`复用原绑定器处理唯一候选的当前视觉确认。父子身份不折叠检查保持原路径。不改变下方Gmail条件任务、完整业务原子及图引导采集目标；假环境通过不等于Luna已可靠完成Region或全应用。
+
 2026-09-18 V2核验：恢复时仅record且从未尝试的精确当前绑定可按新适用依据进入原Task；独立漏项沿清点gap留存，未知数量不能视为0。Clock真实新增Bedtime/Clock点击并继续到Settings，r3账面5/5含旧辅助a9，不宣称“先自主complete再切区”。当前真实图的原生能力编译仍只产出到达画面的候选，不等于完整业务原子；本批生成指令/采集均0。功能粒度及Gmail if/else示例保持原要求，见`artifacts/traversal_v2_20260918_01/ASTRA_REVIEW.md`。
 
 2026-09-18：现有modular链补齐局部资格隔离、事件持久缺口、新可信路线触发原Task回访、恢复声明与重新审核绑定。实现位于partition_review/inventory/tasks/region_work/runtime，不新增补探内核。贯穿假环境2/3→3/3不代表实机完成；未知结果不归为未执行缺口重放，Gmail月报if/else任务及采集验收仍保持原边界。

@@ -1,5 +1,7 @@
 # 动作、自动结算与连接
 
+2026-09-18：`owner_confirmation.v1`沿用owner_ref，唯一可信当前任务/路线候选用`@current`表示Luna在现有请求中的视觉确认；kind/target/direction须与候选一致，程序填owner/Operation/purpose。输入文字等缺少确定参数的分支不提供该候选。绑定时重查任务、State、帧、真实图关联和唯一性，随后走原平台、范围、前景及动作检查；模型选其他owner不会被替换。原回复与生成绑定事件分别保存，旧owner格式及历史动作不改。Operation误填owner时反馈真实类型及适用图关联，不按数字后缀推导；替代动作真实投递后旧错误只留历史，当前只结算新Attempt。
+
 2026-09-09：显式exploration_goal下不再自动派发旧Operation待办或替换焦点；保留已选活动任务和必要survey，其余由主Agent按范围用next_operation_ref或实际owner动作选择。无Task时可用当前唯一recorded/verified绑定恢复，仍保留绑定与近重复检查。无动作、无新事实的范围决策以scope_idle/partial结束，不冒充全应用完成。无exploration_goal时沿用原自动调度。
 
 最后更新：2026-09-09

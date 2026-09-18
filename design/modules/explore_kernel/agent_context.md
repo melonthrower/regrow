@@ -1,5 +1,7 @@
 # 提示词、模型合同与 Semantic Exploration Focus
 
+2026-09-18：`contracts.HANDLING_GUIDANCE`是主Agent/分区Reviewer的共享语义来源；`submission_contract`生成唯一阶段说明，状态栏及`submission_schema`/解析器共用。编辑阶段只修改缓存，不再同时要求填写screen/previous_action；所有提交字段null仅表示先退出编辑，下一轮按观察合同重判。操作拒绝在真实后续投递后退出当前纠正列表，原事件仍保留。必要输入：主Agent看阶段和实际动作；分区审核看当前组成、父子、observation、handling/reason及框架scope；身份审核保留原父子不可复用约束，不增加范围全文或几何。结果仍依据原动作前后证据，不把预测当现场。
+
 2026-09-17：“推进阶段”由runtime按pending、位置确认、当前本地绑定和已有Region路线生成。navigate提供第一步，prepare要求根据当前前景提出合法有界准备，不能反复寻找不可交互背景owner。查询作用域同时包含位置、目标和已有Region绑定/状态签名；有新适用条件才重开查询。无效引用属于原动作/协议纠正，不能直接冒充查询耗尽。API/GUI预算仍不进入模型Prompt。
 
 2026-09-17：最终主Agent请求新增“工作区块”和“任务相对环境”，共用region_coverage；树仅是图的只读投影。支持operation/region两种展示尺度，保留任务、工作路径、当前本地绑定、折叠兄弟及已观察条件。未知取值不编造，不把State名称推断为因果规则。pending仅呈现来源位置，当前落点/owner留空；deferred当前绑定不作为可用点击owner，适用来源另列。见[工作范围](region_work.md)。

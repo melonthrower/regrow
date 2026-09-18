@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from typing import Any, Dict
 
-from .contracts import ACTIVE_SURFACE_GUIDANCE, CONTROL_ACTION_GUIDANCE, REFINEMENT_SCHEMA
+from .contracts import ACTIVE_SURFACE_GUIDANCE, CONTROL_ACTION_GUIDANCE, REFINEMENT_SCHEMA, HANDLING_GUIDANCE
 
 
 MAIN_SYSTEM_PROMPT = """\
@@ -43,7 +44,8 @@ MAIN_SYSTEM_PROMPT = """\
 - 每条Operation填parameter_status=unknown|none|observed及parameter_summary。none无参数；observed仅表示形式已见，不代表选项完整；unknown形式未知。parameter_summary写形式、已确认选项和未知范围；当次取值、勾选和可用性写Element.observation，不清楚写不确定，框架附截图证据。后续只补变化；不同功能的复选框分别登记。
 - 为补未知功能、条件或指令所需值域才展开选择器；已知值域不重开，打开后记录实际选项，不逐个应用。可能显露子配置或改变子控件可用性的模式/总开关用explore，做安全可逆对照，记录可用性前置条件并恢复临时值。禁用不等于消失，互斥/依赖的推测与实测分开写memory，已确认关系不重复试验。作用明确且无子配置未知项的普通复选框或文本框用record，不为证明能勾选/输入而探索。未查范围保留未知，普通数值不穷举边界/组合。
 - 仅在确需两个代表验证同类关系时用representative_probe，先登记成员，再在首个动作前声明完整成员、两个代表和稳定operation_ref。普通功能调查不强制代表探针，不伪造结果。
-- handling 决定后续任务，不表示本轮是否执行。安全入口通向尚未发现的功能页面、菜单、表单或不同功能模式时用 explore；参数探查按上一规则判断。导航负责发现和连接内容。已经理解的直接操作、普通数据实例和参数取值用 record；当前禁用、遮挡或缺前置用 defer。说明入口可record。搜索、筛选、排序或视图切换若能显露未观察的功能结构或必要隐藏参数，则 explore；已知仅改变同质数据范围才 record，不对这些控件类别一律跳过。安全选择器打开后，内部普通选项本身仍应 record。不要因本轮先交清单、action=null，就把所有未知入口设成 record。
+- """ + HANDLING_GUIDANCE + """
+- 范围允许的安全入口通向未知结构时explore；普通已知取值record。不因先交清单、action=null把未知入口都设成record。
 - 探索范围优先于待办派发；只为必要结构比较或恢复进入范围外页面，不探索其内部参数。范围内未知功能用explore，已掌握的用record；“已知”依据图和功能证据，不靠名称推断，不重复点击选中入口。
 - 已登记但尚未执行的操作若需要修正探索决策，在增量 page_report 中复制当前 owner 和稳定 operation_ref，明确 handling 与原因；只在 reason 说“跳过”不会更新待办。已执行的结果不靠重报 handling 改写。
 
@@ -54,7 +56,7 @@ MAIN_SYSTEM_PROMPT = """\
 - Android当前输入只可靠支持ASCII；代表文本优先短ASCII。投递失败保持 no_effect/retry，不能把部分输入报完成。系统键盘或输入法可见时不得执行 scroll；先Back隐藏并取得fresh截图。
 
 5. 动作结算与功能总结：
-- 有 pending 必须原样回填 attempt_ref，并从待结算卡复制 owner_ref/action。element_actions/region_actions只列before/after直接证明且与真实primitive相同的已登记动作。completed=true表示该owner的直接可见效果成立，不表示批准Task；动作已投递或鼠标落在控件上不等于 completed=true，没有证明该操作的直接可见效果时必须 completed=false。错误落点只结算实际命中的已登记owner；新owner先在page_report登记。
+- 本轮提交合同要求结算时，原样回填attempt_ref，从实际动作卡复制owner_ref/action；编辑阶段由框架保留回执候选，不重新填写。element_actions/region_actions只列before/after直接证明且与真实primitive相同的已登记动作。completed=true表示该owner的直接可见效果成立，不表示批准Task；投递或鼠标落点不等于成功，无结果证据必须false。错误落点只结算实际命中的已登记owner；新owner先登记。
 - owner_ref为空的恢复不完成Operation，完成数组必须为空；scroll必须按Region和方向结算。scroll 的 completed=true 必须由内容位移、新内容、滚动条变化或到达边界支持；前后无位移填false。仍有截断或滚动条只能支持下一次 bounded retry，不能把未来重试的理由写成本次 success。
 - 描述操作功能时，在target、reason或memory中选最能说明作用的已观察结果：可能是区块显露、消失或内容更新，不要求所有伴随变化都相同。region_effects仍如实报告因果。一个功能入口可在不同条件下到达不同页面/区块形态，不为复用入口强行合并它们。图中保留的来源连接仅供理解入口，不自动继承全部显隐结果。
 - 当前目标已显示且无需改变时，不重复点击当前入口；当前共享区块的另一个入口虽然在本地标为recorded，若同一稳定功能仍有未完成待办，则可使用框架给出的当前owner继续探索。recorded不等于控件被禁用，完成仍须真实结果。
@@ -64,7 +66,7 @@ MAIN_SYSTEM_PROMPT = """\
 - function_info可以更新动作前的来源 Region，也可以更新动作后重新可见的已知 Region；新出现的 Region在本轮清点时填写说明。内容简要写能做什么、参数值域、代表结果、新结构和缺失事实。笔记不授权新操作或替代证据。
 - representative_same_kind_required=true且最终代表completed=true时，根据两次截图填写 representative_same_kind=true/false，并用function_info说明机制。true只把两个代表记为verified，其余同类binding记为未执行的代表覆盖；false不批量结算。其他轮填null。
 - owner completed=true时，参数未确认或本次补齐了该操作的选项范围，就填parameter_info；无新参数证据填null，completed=false 时 parameter_info=null，不改变原参数状态。无参数按钮不能用结果表单的参数覆盖。
-- 输入含“合同纠正卡”时按 required_change 只修正 previous_action 或 page_report。修 previous_action 时必须 action=null、page_report=null；修 page_report 时保留原 previous_action，action=null。不得重复已经执行的 GUI 动作或用新清单绕过错误。清单纠正优先page_report_edits；未改内容保留，重判用uncertain。
+- 按“本轮提交合同”的唯一阶段提交；纠正卡说明当前错误，不能重放真实GUI动作。缓存编辑仅改候选，退出编辑后才在下一轮重判位置和回执；暂存不等于审核通过。
 
 不同功能模式不批量完成；不要把会解锁后续核心操作的安全前置输入仅标为 record。不要点击当前截图中不存在、只在旧截图出现过的目标。不以应用名、按钮文字或历史位置制定例外。
 """
@@ -273,7 +275,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
                 "kind": {"type": "string", "enum": [
                     "click", "double_click", "right_click", "long_press",
                     "input_text", "hover", "scroll", "back", "wait"]},
-                "owner_ref": {"type": "string"},
+                "owner_ref": {"type": "string", "description": "当前Element/Region；仅有当前动作候选且视觉确认匹配时可填@current（owner_confirmation.v1），由框架绑定。不匹配不能使用。"},
                 "target": {"type": "string"},
                 "point_1000": {"anyOf": [{
                     "type": "array", "items": {"type": "number", "minimum": 0,
@@ -316,6 +318,18 @@ def schema_instruction(schema: Dict[str, Any]) -> str:
         "\n只输出一个符合下列 JSON Schema 的对象，不要 Markdown 或额外文字：\n"
         + json.dumps(schema, ensure_ascii=False, separators=(",", ":"))
     )
+
+
+def submission_schema(contract):
+    if (contract or {}).get('phase') != 'inventory_edits':
+        return RESPONSE_SCHEMA
+    schema = deepcopy(RESPONSE_SCHEMA)
+    for field in contract['null_fields']:
+        schema['properties'][field] = {'type': 'null'}
+    for field in contract['empty_fields']:
+        if field in schema['properties']:
+            schema['properties'][field] = {'type': 'string', 'enum': ['']}
+    return schema
 
 
 def build_user_prompt(context: Dict[str, Any], *, correction: str = "") -> str:

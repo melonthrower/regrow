@@ -7,6 +7,7 @@ import re
 from typing import Any, Dict, List, Mapping, Optional
 
 from .ledger import ExplorationLedger
+from .contracts import submission_contract
 from .models import OPEN_OPERATION_STATES, Operation, Task
 from .region_routes import plan_region_route
 from .tasks import deferred_inventory_reports, directed_state_distances, task_source_states
@@ -107,6 +108,7 @@ def render_status_bar(
     correction: str = "",
     rejection_count: int = 0,
     rejection_limit: int = 0,
+    submission: Optional[Mapping[str, Any]] = None,
 ) -> str:
     page = ledger.pages.get(ledger.current_page_id)
     state = ledger.states.get(ledger.current_state_id)
@@ -119,20 +121,14 @@ def render_status_bar(
     )
     lines.append(f"- 系统前景判断：{system_scope}")
     lines.append(f"- 当前探索焦点：{_task_text(ledger, task)}")
-    lines.append(
-        "- 本轮回填合同：app_scope=target_app 时 screen 必须非空并描述最新截图；"
-        + (
-            f"previous_action 必须结算 {pending_attempt_id}"
-            if pending_attempt_id else "没有待结算动作，previous_action 必须为 null"
-        )
-    )
+    contract = submission or submission_contract(pending_attempt_id)
+    lines.append("- 本轮提交合同：" + contract["instruction"])
     if task and task.strategy and not correction:
         lines.append(f"- 当前思路：{task.strategy}")
     if pending_attempt_id:
         lines.append(
             f"- 待结算动作：{pending_attempt_id} 已由框架真实执行；"
-            f"previous_action.attempt_ref 必须原样填 {pending_attempt_id}；"
-            "比较图1/图2，无可见变化也填 no_effect"
+            "真实动作与前后观察保留，不重复执行。"
         )
     if task and task.attempt_count:
         lines.append(f"- 当前任务已执行尝试：{task.attempt_count} 次")
@@ -774,7 +770,9 @@ def build_agent_context(
     rediscovering: bool = False,
     exploration_goal: str = "",
     context_query: str = "",
+    submission: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
+    submission = submission or submission_contract(pending_attempt_id)
     pending = ledger.attempts.get(pending_attempt_id)
     needs_route = bool(
         task is not None
@@ -795,8 +793,9 @@ def build_agent_context(
         correction=correction,
         rejection_count=rejection_count,
         rejection_limit=rejection_limit,
+        submission=submission,
     )
-    if pending_attempt_id:
+    if pending_attempt_id and submission['phase'] != 'inventory_edits':
         status_bar += (
             "\n- 页面清点证据：page_report 只根据图2；图1只用于"
             "结算，动作前页面的详细控件清单已省略。"
@@ -819,6 +818,7 @@ def build_agent_context(
         "目标应用": app_name,
         "平台": platform,
         "状态栏": status_bar,
+        "本轮提交合同": submission,
         "探索焦点": semantic_exploration_focus(ledger, task),
         "当前任务精确卡": task_view,
         "当前页面已登记内容": (
@@ -871,7 +871,9 @@ def build_agent_context(
     if pending_attempt_id:
         context["待结算动作详情"] = pending_action_record(
             ledger, pending_attempt_id)
-        if not rediscovering:
+        if submission['phase'] == 'inventory_edits':
+            context['当前任务精确卡'] = {'instruction': '任务不变；实际动作已投递。本轮只编辑暂存候选，提交方式见本轮提交合同。'}
+        elif not rediscovering:
             context["当前任务精确卡"]["instruction"] = (
                 "本卡位置、当前绑定与路线来自图1，不代表图2落点。先按图2结算实际动作；"
                 "若已返回已清点State且无新事实，page_report=null。图2确认任务控件可交互时，"

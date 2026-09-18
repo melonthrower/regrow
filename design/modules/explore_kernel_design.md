@@ -146,11 +146,11 @@ Add/Save后 binding消失时，恢复该精确 RegionVariant本身就是后续�
 每个 Region 含 `memory`、`elements[].operations` 和 `region_operations`；前者概括功能、参数值域、
 代表行为和 gap，后两者分别属于明确控件与区块整体。Region 可只含一个 Element。`handling` 只有：
 
-- `explore`：需要真实执行；
-- `record`：对命令有用但功能已清楚，无需专门执行；
-- `defer`：当前禁用、遮挡或缺少具体前置。
+- `explore`：待调查/验证义务，不是立即执行授权；
+- `record`：只保存观察，不等于已验证或禁用，风险类仍不得探测；
+- `defer`：当前条件、资格或本批权威范围不满足，注明具体理由。
 
-模型动作不再携带 purpose 或 Operation ID。非空 `owner_ref` 由框架在当前 Variant 中按 action/direction
+模型动作不再携带 purpose 或 Operation ID。`owner_confirmation.v1`允许当前唯一候选经视觉确认后用`@current`，由原绑定器填内部owner；旧owner格式保留。非空 `owner_ref` 由框架在当前 Variant 中按 action/direction
 唯一解析；所有 scroll 都绑定当前 Region，空 owner 只用于非滚动恢复、Back 或 Wait。首次不完整清单可先 action=null 取得 ref。
 独立功能入口逐项登记，重复数据实例才选代表，参数选项只写参数信息。
 页面清单中的 Operation 另带 `operation_ref`：已知当前绑定复制稳定 `co`，真正新功能留空；已知 State

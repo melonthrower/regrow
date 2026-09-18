@@ -251,6 +251,8 @@ class QwenExplorerAgent:
         correction = ""
         error = ""
         for _attempt in range(1 if corrections is not None else 2):
+            from .prompts import submission_schema
+            schema = submission_schema(context.get('本轮提交合同'))
             user_prompt = build_user_prompt(context, correction=correction)
             from .knowledge_retrieval import check_dynamic_budget
             check_dynamic_budget(user_prompt)
@@ -258,9 +260,10 @@ class QwenExplorerAgent:
                 raw = self._call(
                     role="modular_main_agent",
                     system_prompt=(MAIN_SYSTEM_PROMPT
-                                   + schema_instruction(RESPONSE_SCHEMA)),
+                                   + schema_instruction(schema)),
                     user_prompt=user_prompt,
                     screenshots=screenshots,
+                    response_schema=schema,
                 )
                 if (raw.get("type") == "object"
                         and isinstance(raw.get("properties"), Mapping)):
@@ -281,6 +284,7 @@ class QwenExplorerAgent:
                     raw,
                     has_pending_action=has_pending_action,
                     pending_attempt_id=pending_attempt_id,
+                    submission=context.get("本轮提交合同"),
                 )
             except (TypeError, ValueError) as exc:
                 if corrections is not None:

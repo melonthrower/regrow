@@ -3,11 +3,11 @@ import hashlib
 import json
 from copy import deepcopy
 
-from .contracts import ACTIVE_SURFACE_GUIDANCE, CONTROL_ACTION_GUIDANCE, ReportCorrections
+from .contracts import ACTIVE_SURFACE_GUIDANCE, CONTROL_ACTION_GUIDANCE, ReportCorrections, HANDLING_GUIDANCE, ReportCorrectionExhausted
 from .settlement import SettlementContractError
 from dataclasses import asdict, replace
 
-PROTOCOL = 'partition_qualification.v2'
+PROTOCOL = 'partition_qualification.v3'
 SCHEMA = {'type': 'object', 'properties': {
     'protocol': {'type': 'string', 'enum': [PROTOCOL]},
     'decision': {'type': 'string', 'enum': ['same', 'different', 'uncertain']},
@@ -37,7 +37,7 @@ SCHEMA['properties']['omission_checks'] = {'type': 'array', 'items': {'type': 'o
     'affected_paths', 'independent_operations', 'exit_path', 'exit_evidence'], 'additionalProperties': False}}
 SCHEMA['required'].append('omission_checks')
 
-PROMPT = ACTIVE_SURFACE_GUIDANCE + "\n" + CONTROL_ACTION_GUIDANCE + "\n" + """你是既有界面审核角色，检查主Agent新清单是否准确表达当前截图；不执行GUI、不判断历史身份。
+PROMPT = ACTIVE_SURFACE_GUIDANCE + "\n" + CONTROL_ACTION_GUIDANCE + "\n" + HANDLING_GUIDANCE + "\n" + """你是既有界面审核角色，检查主Agent新清单是否准确表达当前截图；不执行GUI、不判断历史身份。
 编号由框架管理：新region_ref/element_ref留空是正确的，不能要求补编号或编造引用。parent_ref整数为本报告0起始父行，字符串为已有Region引用；不要把父行序号当全局ID。
 只检查影响分区/物理控件识别的明确错误，不争论同义名称或要求唯一分区数量：
 1. 只清点当前接管输入的前景。被接管的后方窗口仅为图像上下文，不能登记Region/Element/Operation，即使标为defer也不允许。
@@ -49,7 +49,8 @@ PROMPT = ACTIVE_SURFACE_GUIDANCE + "\n" + CONTROL_ACTION_GUIDANCE + "\n" + """�
 若有repair_review，它只提供同一Attempt/截图的历史候选、意见和实际编辑事实，不是正确答案或新的动作授权。历史路径仅属于随附的原候选，不能直接当当前路径。对照当前图与page_report，在reason逐项说明此前问题已修、仍缺或证据不足；没有再提到不表示已修。继续检查当前全图和新增错误，特别核对replace/remove是否丢掉原本正确的独立控件。缺其他入口时应保留已正确对应的条目并新增缺项；一条确实混写多个按钮才需拆分；原条目错误才替换/移除，不能一概禁止replace。给主Agent的修改路径只使用当前page_report路径；登记不等于执行，不要求新增合同不支持的动作。
 """
 
-PROMPT += """\n使用partition_qualification.v2。分别确认当前前景、分区、全部已报告控件对应；其余身份/来源/动作结果由原检查处理。
+PROMPT += """\n使用partition_qualification.v3。分别确认当前前景、分区、全部已报告控件对应；其余身份/来源/动作结果由原检查处理。
+按scope及各操作reason核对handling。scope来自框架；reason只是主Agent的解释，不是授权事实。可见启用但当前范围禁止执行时，defer可合理，不因此拒绝清单或要求eligible=true。未明确的范围不能靠reason补造；语义或后果不清说明具体不确定点。
 归属、遮挡、身份或落点依赖不确定放入blocking_issues，不能归为可隔离问题。
 只有独立控件当前操作资格/handling争议可以operation_checks列出：精确到operations数组项的path、action、field=handling、eligible=false、当前可见依据evidence、完整影响范围affected_paths。影响其他操作/定位时必须阻断。
 有独立争议仍输出different，不改为same。没有争议输出same；operation_checks可为空。
@@ -194,9 +195,10 @@ def validate_qualification_dependencies(report, review, ledger, previous_action)
                 message='争议操作参与当前动作结果，不能局部放行。')
 
 
-def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_ref='', edit_trace=None, gaps=None, inventory_gaps=None):
+def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_ref='', edit_trace=None, gaps=None, inventory_gaps=None, run_scope=None, corrections=None):
     cache.pop('qualification', None)
-    scope = (attempt_ref, hashlib.sha256(screenshot).hexdigest())
+    scope = (attempt_ref, hashlib.sha256(screenshot).hexdigest(), PROTOCOL,
+             json.dumps(run_scope or {}, ensure_ascii=False, sort_keys=True))
     if cache.get('scope') != scope:
         cache.clear()
         cache['scope'] = scope
@@ -212,27 +214,34 @@ def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_r
          'name': r.name, 'summary': r.summary,
          'elements': [{'path': f'/regions/{i}/elements/{j}', 'element_ref': e.element_ref, 'name': e.name,
                        'observation': e.observation,
-                       'operations': [{'action': op.action, 'target': op.target, 'handling': op.handling}
+                       'operations': [{'action': op.action, 'target': op.target, 'handling': op.handling, 'reason': op.reason}
                                       for op in e.operations]} for j, e in enumerate(r.elements)],
          'region_operations': [{'path': f'/regions/{i}/region_operations/{index}',
                                 'action': op.action, 'direction': op.direction,
-                                'target': op.target} for index, op in enumerate(r.region_operations)]}
+                                'target': op.target, 'handling': op.handling, 'reason': op.reason}
+                               for index, op in enumerate(r.region_operations)]}
         for i, r in enumerate(report.regions)]}
     key = (json.dumps(proposal, ensure_ascii=False, sort_keys=True),
            json.dumps(edit_trace or [], ensure_ascii=False, sort_keys=True),
-           PROTOCOL, json.dumps(gaps or {}, ensure_ascii=False, sort_keys=True),
+           PROTOCOL, json.dumps(run_scope or {}, ensure_ascii=False, sort_keys=True),
+           json.dumps(gaps or {}, ensure_ascii=False, sort_keys=True),
            json.dumps(inventory_gaps or {}, ensure_ascii=False, sort_keys=True))
     if cache.get('key') == key:
         result = cache['result']
     else:
-        payload = {'page_report': proposal, 'image_sha256': scope[1]}
+        payload = {'page_report': proposal, 'image_sha256': scope[1], 'scope': run_scope or {}, 'protocol': PROTOCOL}
+        if cache.get('reviewer_error'):
+            payload['reviewer_correction'] = cache['reviewer_error']
         payload['qualification_gaps'] = gaps or {}
         payload['inventory_gaps'] = inventory_gaps or {}
         previous = cache.get('reviews', [])
         if previous or edit_trace:
             payload['repair_review'] = {'attempt_ref': attempt_ref, 'image_sha256': scope[1],
                 'previous_reviews': deepcopy(previous), 'edits': deepcopy(edit_trace or [])}
-        result = reviewer(payload=payload, screenshots=[screenshot])
+        try:
+            result = reviewer(payload=payload, screenshots=[screenshot])
+        except (TypeError, ValueError) as error:
+            result = {'decision': 'invalid', 'reason': str(error), 'protocol': PROTOCOL}
         # Only actual reviews enter the same-observation history; a cached
         # rejection neither adds a round nor drops an earlier unmentioned issue.
         cache['reviews'] = [*previous, {'candidate': deepcopy(proposal),
@@ -258,18 +267,48 @@ def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_r
                 valid = False
             if isinstance(path, str):
                 seen.add(path)
-        disputed = any(item.get('eligible') is False for item in checks or [] if isinstance(item, dict))
+        disputed = any(item.get('eligible') is False for item in (checks if isinstance(checks, list) else []) if isinstance(item, dict))
         disputed = disputed or bool(result.get('omission_checks'))
         if valid and reason and ((decision == 'different' and disputed) or (decision == 'same' and not disputed)):
             qualification = {**deepcopy(result), 'candidate': asdict(report), 'image_sha256': scope[1]}
             cache['qualification'] = qualification
-        else:
+        elif not (decision in {'different', 'uncertain'} and reason
+                  and isinstance(result.get('blocking_issues'), list) and result['blocking_issues']
+                  and not result.get('omission_checks') and not checks):
             decision = 'invalid qualification evidence'
     elif isinstance(result, dict) and result.get('protocol'):
         decision = 'unsupported qualification protocol'
+    if (decision not in {'same', 'different', 'uncertain'} or not reason) and corrections is not None:
+        detail = 'Reviewer输出的protocol/decision、operation_checks或独立遗漏证据不符合合同；不是要求主Agent改清单。'
+        field_path = 'reviewer_output'
+        if isinstance(result, dict):
+            if result.get('protocol') != PROTOCOL:
+                field_path = 'protocol'
+            for index, check in enumerate(result.get('operation_checks') if isinstance(result.get('operation_checks'), list) else []):
+                if isinstance(check, dict) and type(check.get('eligible')) is not bool:
+                    field_path = f'operation_checks[{index}].eligible'
+                    detail = f'收到{check.get("eligible")!r}，期望boolean；eligible是当前前提与scope内的执行资格。'
+        omissions = result.get('omission_checks') if isinstance(result, dict) else None
+        for index, omission in enumerate(omissions if isinstance(omissions, list) else []):
+            if isinstance(omission, dict) and omission.get('box_1000') == [0, 0, 1000, 1000]:
+                field_path = f'omission_checks[{index}].box_1000'
+                detail = f'omission_checks[{index}].box_1000收到整屏框；需要真实局部边界及独立性证据，不得编造。'
+        error = SettlementContractError(code='PARTITION_REVIEWER_CONTRACT', field_path=field_path,
+            expected=PROTOCOL, received=str(result)[:600], message=detail)
+        cache['reviewer_error'] = {'responsible_role': 'partition_reviewer', 'error': str(error),
+            'application_state': '审核未准入，主Agent候选未修改', 'next_step': '只修正本Reviewer输出；缺证据则保留阻断'}
+        cache.pop('key', None)
+        if corrections.reject(error, 'partition_reviewer'):
+            return verify_partition(agent, report=report, screenshot=screenshot, cache=cache, force=force,
+                attempt_ref=attempt_ref, edit_trace=edit_trace, gaps=gaps, inventory_gaps=inventory_gaps,
+                run_scope=run_scope, corrections=corrections)
+        exhausted = ReportCorrectionExhausted(str(error))
+        exhausted.recipient = 'partition_reviewer'
+        raise exhausted
+    cache.pop('reviewer_error', None)
     if (decision != 'same' and qualification is None) or not reason:
         if isinstance(result, dict):
-            for index, omission in enumerate(result.get('omission_checks') or []):
+            for index, omission in enumerate(result.get('omission_checks') if isinstance(result.get('omission_checks'), list) else []):
                 if isinstance(omission, dict) and omission.get('box_1000') == [0, 0, 1000, 1000]:
                     reason += (f'；omission_checks[{index}].box_1000 是整屏框，未提供漏项局部边界，'
                         '不能证明独立遗漏准入。主Agent应按当前截图补全清单；'

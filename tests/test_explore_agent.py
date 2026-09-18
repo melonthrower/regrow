@@ -471,9 +471,9 @@ def test_main_prompt_separates_scroll_settlement_from_retry_evidence():
 
 
 def test_main_prompt_requires_visible_effect_for_completed_owner_action():
-    assert "动作已投递或鼠标落在控件上不等于 completed=true" \
+    assert "投递或鼠标落点不等于成功" \
         in MAIN_SYSTEM_PROMPT
-    assert "没有证明该操作的直接可见效果时必须 completed=false" \
+    assert "无结果证据必须false" \
         in MAIN_SYSTEM_PROMPT
 
 
@@ -483,10 +483,10 @@ def test_main_prompt_leaves_parameter_info_null_after_no_effect():
 
 
 def test_main_prompt_makes_contract_correction_report_only():
-    assert "按 required_change 只修正 previous_action 或 page_report" \
+    assert "按“本轮提交合同”的唯一阶段提交" \
         in MAIN_SYSTEM_PROMPT
-    assert "action=null、page_report=null" in MAIN_SYSTEM_PROMPT
-    assert "不得重复已经执行的 GUI 动作" in MAIN_SYSTEM_PROMPT
+    assert "缓存编辑仅改候选" in MAIN_SYSTEM_PROMPT
+    assert "不能重放真实GUI动作" in MAIN_SYSTEM_PROMPT
 
 
 def test_agent_drops_action_attached_to_complete_page_report(tmp_path):
@@ -626,7 +626,7 @@ def test_contract_allows_empty_input_text():
     assert "会解锁后续核心操作的安全前置输入仅标为 record" in MAIN_SYSTEM_PROMPT
     assert "当前截图中不存在、只在旧截图出现过的目标" in MAIN_SYSTEM_PROMPT
     assert "截断、滚动条或连续延伸只说明可调查" in MAIN_SYSTEM_PROMPT
-    assert "普通选项本身仍应 record" in MAIN_SYSTEM_PROMPT
+    assert "普通已知取值record" in MAIN_SYSTEM_PROMPT
     assert "任何scroll都须填已登记且可见的region_ref" \
         in MAIN_SYSTEM_PROMPT
     assert "action 不输出 Operation/Task 编号或动作 purpose" in MAIN_SYSTEM_PROMPT
@@ -637,15 +637,14 @@ def test_contract_allows_empty_input_text():
         ExplorationLedger(), None, system_scope="target",
         pending_attempt_id="a1",
     )
-    assert "app_scope=target_app 时 screen 必须非空" in pending_status
-    assert "previous_action 必须结算 a1" in pending_status
+    assert "app_scope=target_app时screen描述最新观察" in pending_status
+    assert "previous_action必须结算a1" in pending_status
     assert "a1 已由框架真实执行" in pending_status
-    assert "previous_action.attempt_ref 必须原样填 a1" in pending_status
-    assert "无可见变化也填 no_effect" in pending_status
+    assert "真实动作与前后观察保留，不重复执行" in pending_status
 
     idle_status = render_status_bar(
         ExplorationLedger(), None, system_scope="target")
-    assert "没有待结算动作，previous_action 必须为 null" in idle_status
+    assert "没有待结算动作，previous_action必须为null" in idle_status
 
     active_ledger = _seed_ledger()
     active_task = TaskScheduler().choose(active_ledger)

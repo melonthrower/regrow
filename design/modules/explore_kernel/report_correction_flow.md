@@ -1,5 +1,7 @@
 # 报告纠正流程
 
+2026-09-18：阶段提交要求由`contracts.submission_contract`产生，编辑轮不叠加普通结算修法；未知异常标为unclassified，不虚构previous_action字段。分区Reviewer自己的格式/协议/互斥证据错误返回原Reviewer，沿用共享预算；真实视觉拒绝仍交主Agent。编辑应用事实分为整批未应用、已改暂存候选、最终发布，不用“部分接受”代替暂存。替代GUI投递后撤下旧动作提案修正任务，保留历史拒绝和新动作证据。
+
 2026-09-18：新分区协议允许仅独立handling争议在不耗尽纠错前进入受限清单；不使用`_settle_with_deferred_inventory`替新State绕过审核。原State/来源/结算检查照常执行，争议参与pending结果则拒绝；无owner待结算动作无法证明独立时也拒绝。原different及候选保留，旧输出不作新证明。身份、遗漏、归属、结果矛盾继续原有限纠正；Calc真实矛盾回执离线仍uncertain，无新GUI。
 
 2026-09-17：同一当前来源绑定最近结果为uncertain时，fresh位置确认或无owner Back/Wait不能授权原样重投。阶段卡标为observe，动作校验拒绝；合法不同来源/新适用绑定仍可用。旧Attempt结果和次数不改，不新增已settled结果的持久化恢复协议。

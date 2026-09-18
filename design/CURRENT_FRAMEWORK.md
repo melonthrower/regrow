@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-18 协议修复：`contracts.submission_contract`统一阶段、状态栏、编辑Schema及解析；缓存编辑先退出才重判位置。分区协议v3按角色传reason/权威scope并隔离缓存，Reviewer合同错误回原角色；未恢复通用几何输入。`owner_confirmation.v1`在原绑定器中接受当前唯一候选的视觉确认，旧owner格式保留，失效/歧义拒投。离线105项聚焦检查通过，实机结果另见`artifacts/protocol_live_20260918_01/ASTRA_REVIEW.md`；不代表全应用或下游采集验收。
+
 2026-09-18：Region身份提案在Operation审核前复用原合并校验作副本预检；当前候选显式携带已有父子不可折叠约束。独立遗漏整屏框拒绝反馈具体字段，未放宽准入。78项聚焦离线测试通过，原始两处非法提案各避免一次无效依赖审核；没有新实机通过声明。小批历史导航数据、仍未验证的Clock收尾/VLC局部证据及授权边界见`artifacts/overhead_data_20260918_01/ASTRA_REVIEW.md`。
 
 2026-09-18 V2：正式restore新增原投递后帧证据的受限补结算，完成后仍fresh恢复位置；无证据的旧pending保持未知。已知State恢复允许从未尝试的record当前绑定凭新适用依据进入原Task。分区协议v2将有明确边界、逐操作独立性及退出证据的遗漏单列准入，缺项沿现有清点gap保存，不能宣称区块完成。没有新增账本schema、审核角色或内核。实现及验证边界见runtime_and_artifacts/page_inventory/region_work；实机与产物分别见`artifacts/traversal_v2_20260918_01/ASTRA_REVIEW.md`。

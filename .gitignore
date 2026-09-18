@@ -129,6 +129,7 @@ _*.js
 !/design/SERVER_HANDOFF.md
 
 # Local operational notes are evidence/logs, not framework source.
+/to_astra/
 /ops/*_log.md
 /run_synth_batch.sh
 

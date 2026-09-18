@@ -165,6 +165,13 @@ archives.
 
 ## User communication preferences
 
+- After each test round, package the report, referenced screenshots, relevant
+  requests/replies and ledgers, related source/diffs, and verification logs for
+  Astra in `to_astra/<test-name>/`. Include a ZIP with working relative report
+  links and a short contents/version note. Remove credentials and private
+  endpoints from exported copies, preserve original evidence, distinguish frozen
+  runtime source from current source, and never overwrite an older delivery.
+
 - When explaining GUI traversal or visual execution, show the corresponding real
   screenshot (or an existing evidence crop) for each step, with a short caption.
   Identify reused frames, blocked actions, and later recovery explicitly; never

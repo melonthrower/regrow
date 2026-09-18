@@ -1441,6 +1441,37 @@ class _Reviewer:
         }]}
 
 
+def test_parent_child_proposal_is_rejected_before_operation_review(tmp_path):
+    ledger, artifacts = _same_state_candidate(tmp_path)
+    ledger.occurrences['ro2'].parent_occurrence_id = 'ro1'
+    before = ledger.snapshot()
+
+    class Reviewer(_Reviewer):
+        operation_calls = 0
+
+        def correspond_regions(self, **kwargs):
+            current = kwargs['payload']['current_regions'][0]
+            assert current['identity_constraints']['cannot_reuse_region_refs'] == ['r1']
+            if self.calls:
+                assert 'collapses parent and child' in kwargs['correction']
+                self.reuse = False
+            return super().correspond_regions(**kwargs)
+
+        def review_operation_identities(self, **kwargs):
+            self.operation_calls += 1
+            raise AssertionError('Invalid Region proposal must not request dependent review')
+
+    reviewer = Reviewer(True)
+    accepted = review_region_identity(ledger, reviewer, artifacts,
+        state_id='s1', current_region_ids=['r2'], screenshot=_png('white'))
+    assert reviewer.calls == 2
+    assert reviewer.operation_calls == 0
+    assert set(accepted.regions) == {'r1', 'r2'}
+    assert accepted.occurrences['ro2'].parent_occurrence_id == 'ro1'
+    assert ledger.snapshot()['operations'] == before['operations']
+    assert accepted.operations['o2'].canonical_operation_id != 'co1'
+
+
 def test_same_state_complete_reuse_keeps_one_occurrence_and_no_empty_element(tmp_path):
     ledger, artifacts = _same_state_candidate(tmp_path)
     reviewer = _Reviewer(True)

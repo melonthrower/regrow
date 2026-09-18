@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-18：Region身份提案在Operation审核前复用原合并校验作副本预检；当前候选显式携带已有父子不可折叠约束。独立遗漏整屏框拒绝反馈具体字段，未放宽准入。78项聚焦离线测试通过，原始两处非法提案各避免一次无效依赖审核；没有新实机通过声明。小批历史导航数据、仍未验证的Clock收尾/VLC局部证据及授权边界见`artifacts/overhead_data_20260918_01/ASTRA_REVIEW.md`。
+
 2026-09-18 V2：正式restore新增原投递后帧证据的受限补结算，完成后仍fresh恢复位置；无证据的旧pending保持未知。已知State恢复允许从未尝试的record当前绑定凭新适用依据进入原Task。分区协议v2将有明确边界、逐操作独立性及退出证据的遗漏单列准入，缺项沿现有清点gap保存，不能宣称区块完成。没有新增账本schema、审核角色或内核。实现及验证边界见runtime_and_artifacts/page_inventory/region_work；实机与产物分别见`artifacts/traversal_v2_20260918_01/ASTRA_REVIEW.md`。
 
 2026-09-18：原分区Reviewer增加`partition_qualification.v1`，仅在前景/分区/控件对应确认且无必要依赖冲突时隔离独立handling争议；different原样保留。缺口沿现有Operation/Task及events保存，不改ledger schema；新可信路线可唤醒原Task返回复查，当前资格必须经原审核解除后才能投递。普通恢复保留缺口，声明从原运行配置重建。见[清单合同](modules/explore_kernel/page_inventory.md)及[Region工作范围](modules/explore_kernel/region_work.md)。假环境贯穿2/3→保存恢复→原图返回→3/3通过，不能当实机补探成功。

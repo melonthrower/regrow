@@ -55,8 +55,11 @@ def test_omission_admission_checks_references_and_dependencies(defect):
             return reply
     cache = {}
     if defect:
-        with pytest.raises(SettlementContractError):
+        with pytest.raises(SettlementContractError) as rejected:
             verify_partition(Agent(), report=report(), screenshot=b'frame', cache=cache)
+        if defect == 'whole_frame':
+            assert 'omission_checks[0].box_1000' in str(rejected.value)
+            assert '整屏框' in str(rejected.value)
     else:
         verify_partition(Agent(), report=report(), screenshot=b'frame', cache=cache)
         assert cache['result']['decision'] == 'different'

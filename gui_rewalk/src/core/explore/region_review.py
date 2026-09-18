@@ -232,6 +232,24 @@ def build_region_identity_payload(
     ]
     payload["suggested_known_region_refs"] = list(
         dict.fromkeys(suggested_region_ids))
+    parentage_pairs = set()
+    for child in ledger.occurrences.values():
+        parent_id = child.parent_occurrence_id
+        visited = set()
+        while parent_id and parent_id not in visited:
+            visited.add(parent_id)
+            parent = ledger.occurrences.get(parent_id)
+            if parent is None:
+                break
+            parentage_pairs.add((child.region_id, parent.region_id))
+            parentage_pairs.add((parent.region_id, child.region_id))
+            parent_id = parent.parent_occurrence_id
+    for current in payload["current_regions"]:
+        current["identity_constraints"] = {
+            "cannot_reuse_region_refs": sorted(known for child, known in parentage_pairs
+                if child == current["current_region_ref"]),
+            "reason": "已有父子/祖先归属不能通过身份复用折叠；候选仍可用于控件与来源比较。",
+        }
     for region_id, occurrence_id in shortlisted:
         region = ledger.regions[region_id]
         occurrence = ledger.occurrences[occurrence_id]
@@ -704,6 +722,11 @@ def review_region_identity(
                 payload=payload,
                 screenshots=screenshots,
                 correction=correction,
+            )
+            apply_region_identity_result(
+                ledger.clone(), result=result, payload=payload,
+                allowed_known=allowed_known,
+                current_region_ids=current_region_ids,
             )
             reviewed_operation_levels = (
                 _review_operation_identity_candidates(

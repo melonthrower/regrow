@@ -268,6 +268,12 @@ def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_r
     elif isinstance(result, dict) and result.get('protocol'):
         decision = 'unsupported qualification protocol'
     if (decision != 'same' and qualification is None) or not reason:
+        if isinstance(result, dict):
+            for index, omission in enumerate(result.get('omission_checks') or []):
+                if isinstance(omission, dict) and omission.get('box_1000') == [0, 0, 1000, 1000]:
+                    reason += (f'；omission_checks[{index}].box_1000 是整屏框，未提供漏项局部边界，'
+                        '不能证明独立遗漏准入。主Agent应按当前截图补全清单；'
+                        '该Reviewer框不是可执行坐标或已批准的局部证据。')
         raise SettlementContractError(code='PARTITION_VISUAL_UNCONFIRMED',
             field_path='page_report', expected='visible functional containers and concrete controls',
             received=str(decision),

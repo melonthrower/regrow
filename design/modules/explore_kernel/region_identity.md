@@ -1,5 +1,7 @@
 # 区块身份
 
+2026-09-18：Region身份回复先在账本副本通过既有引用、关系组合及合并/父子不变量检查，才调用依赖它的Operation Reviewer；副本结果不提交，正式操作身份仍需原审核。候选输入增加由已有祖先链派生的`identity_constraints.cannot_reuse_region_refs`，保留父区作为上下文候选，不能将子区折叠为父区。原Clock `calls/0007`与`clock2/calls/0013`离线回放均提前拒绝非法提案，避免各一次无效后续审核；原次数/结算不改。77项相关测试及1项合法片段合并回归通过；真实Luna是否据此正确保留子区、继续探索仍待新批验证。
+
 2026-09-10：父容器或内容槽相同只支持召回。不同具体功能字段组仍保持独立，不能以宽泛父级业务目标替代子区功能；数据列表仅更换成员且浏览职责/结构一致时允许Region复用，具体对象的操作另审。保存帧反例先将Paper/Device内容区误合并，修正后保留共同父容器/页签/操作区并将两个字段组分开；Files网格正例仍通过。旧错误判定保留，不改写为通过。
 
 2026-09-10：候选标签可用组内共同描述词归一化补足改称召回，详见knowledge_retrieval。审核中无source_transition不使用trigger_or_result；边界明确不同可用separate/different_component及none或uncertain因果，身份也不明时三项皆uncertain。反馈明确字段组合，避免仅修改causal_relation而反复重审。Writer保存帧旧版三轮关系错误保留，修正后一次身份审核复用属性窗口父容器、页签和按钮区，Paper/Device主体区分开；仅为保存帧开发对照。

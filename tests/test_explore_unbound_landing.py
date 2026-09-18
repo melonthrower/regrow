@@ -177,4 +177,3 @@ def test_legitimate_same_state_change_is_not_rejected(tmp_path, reported_effect)
 
     assert attempt.outcome == ("success" if reported_effect else "uncertain")
     assert runtime.pending_attempt_id == ""
-

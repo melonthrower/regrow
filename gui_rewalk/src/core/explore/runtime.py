@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence
 import time
 import json
+import hashlib
 
 from .actions import action_dict, is_android, to_primitive, validate_for_platform
 from .agent import (
@@ -150,6 +151,7 @@ class ExplorationRuntime:
         self.pending_attempt_id = ""
         self.pending_before = b""
         self.pending_action_error = ""
+        self.restored_delivery = None
         self.context_lookup_scope = ""
         self.context_lookup_query = ""
         self.context_lookup_queries: list[str] = []
@@ -210,7 +212,9 @@ class ExplorationRuntime:
             self.resume_error = f"resume ledger unavailable: {type(exc).__name__}"
             return False
         candidate.coalesce_operation_tasks()
-        prepare_resume_region_rediscovery(candidate)
+        from .resume import resumable_delivery
+        delivery = resumable_delivery(candidate, self.artifacts)
+        prepare_resume_region_rediscovery(candidate, retained_attempt_id=delivery[0] if delivery else '')
         candidate.event(
             "resume_started",
             ledger_path=str(path),
@@ -223,7 +227,15 @@ class ExplorationRuntime:
         self.actions_used = len(candidate.attempts)
         self.pending_attempt_id = ""
         self.pending_before = b""
-        self.resume_region_rediscovery_required = True
+        self.restored_delivery = delivery
+        if delivery:
+            self.pending_attempt_id, self.pending_before, _ = delivery
+            attempt = candidate.attempts[self.pending_attempt_id]
+            candidate.current_state_id = attempt.source_state_id
+            candidate.current_page_id = candidate.states[attempt.source_state_id].page_id
+            candidate.event('resume_delivery_evidence_retained', attempt_id=attempt.attempt_id,
+                reason='Review captured delivery frames only; fresh location required before any new action')
+        self.resume_region_rediscovery_required = not bool(delivery)
         self.scheduler.work_region_id = ''
         self.scheduler.closed_region_signatures = {}
         self.scheduler.last_region_exit = {}
@@ -271,6 +283,8 @@ class ExplorationRuntime:
                            if getattr(self, "context_lookup_scope", "")
                            == self._context_lookup_scope() else ""),
         )
+        if getattr(self, 'restored_delivery', None):
+            context['恢复结算证据'] = '当前双图是原投递同步保存的前后帧，只核验原动作；不是现在的现场。action=null。结算后框架重新观察现场，不沿用该位置投递。'
         from .region_work import region_coverage, environment_view
         scheduler = getattr(self, 'scheduler', None)
         region_ref = getattr(scheduler, 'work_region_id', '')
@@ -759,6 +773,8 @@ class ExplorationRuntime:
             return
         attempt = self.ledger.attempts[self.pending_attempt_id]
         report = turn.previous_action
+        if attempt.outcome != 'pending':
+            raise ValueError('已处理的历史Attempt不能重新结算。')
         unbound_action = not str(
             attempt.action.get("operation_ref") or "")
         if (unbound_action
@@ -1992,6 +2008,8 @@ class ExplorationRuntime:
         screenshot: bytes,
         agent_reason: str = "",
     ) -> Dict[str, Any]:
+        if self.restored_delivery:
+            raise ValueError('保存的投递帧只能结算，必须先重新观察现场。')
         primitive = to_primitive(
             action,
             screenshot=screenshot,
@@ -2044,6 +2062,14 @@ class ExplorationRuntime:
         self.actions_used += 1
         self.pending_attempt_id = attempt_id
         self.pending_before = screenshot
+        after = (observation or {}).get('screenshot')
+        if isinstance(after, bytes) and after:
+            attempt.after_ref = self.artifacts.save_attempt_after(attempt_id, after)
+            self.ledger.event('action_delivery_returned', attempt_id=attempt_id,
+                action=attempt.action, before_ref=before_ref, after_ref=attempt.after_ref,
+                before_sha256=hashlib.sha256(screenshot).hexdigest(),
+                after_sha256=hashlib.sha256(after).hexdigest(), action_error=self.pending_action_error,
+                scope=self.scope.check())
         self.confirmed_state_id = ""
         self.confirmed_screenshot = b""
         return observation or {}
@@ -2059,6 +2085,16 @@ class ExplorationRuntime:
             if self.taskless_recovery_error:
                 stop_reason = "recovery_no_effect_budget_exhausted"
                 break
+            if self.restored_delivery:
+                if self.pending_attempt_id:
+                    observation = {'screenshot': self.restored_delivery[2]}
+                else:
+                    self.restored_delivery = None
+                    prepare_resume_region_rediscovery(self.ledger)
+                    self.resume_region_rediscovery_required = True
+                    self.confirmed_state_id = ''
+                    self.confirmed_screenshot = b''
+                    observation = self.env._get_obs() or {}
             if (self.actions_used >= self.max_actions
                     and not self.pending_attempt_id
                     and self.ledger.states):
@@ -2071,6 +2107,8 @@ class ExplorationRuntime:
             screenshot = bytes(screenshot)
             frame_ref = self.artifacts.save_frame(screenshot)
             system_scope = self.scope.check()
+            if self.restored_delivery:
+                system_scope = 'target'
             if system_scope == "target":
                 self.external_recovery_attempts = 0
             if system_scope == "external" and not self.pending_attempt_id:
@@ -2263,6 +2301,9 @@ class ExplorationRuntime:
                 observation = self.env._get_obs() or observation
                 continue
             if system_scope == "external" or turn.app_scope == "external_app":
+                if self.restored_delivery:
+                    stop_reason = 'restored_delivery_scope_unconfirmed'
+                    break
                 try:
                     self._settle_pending(
                         turn, screenshot=screenshot, frame_ref=frame_ref)
@@ -2365,11 +2406,12 @@ class ExplorationRuntime:
                     self.partition_review_cache = {}
                 repair_base = getattr(self, "report_repair_base", None)
                 active_qualification_gaps = qualification_gaps(self.ledger)
+                inventory_gaps = deferred_inventory_reports(self.ledger)
                 partition_reason = None if getattr(self, "defer_partition_review", False) else verify_partition(self.agent, report=turn.page_report,
                     screenshot=screenshot, cache=self.partition_review_cache,
                     attempt_ref=self.pending_attempt_id, edit_trace=partition_edits,
-                    force=bool(active_qualification_gaps) or repair_base is not None and repair_base[:2] == (self.pending_attempt_id, screenshot),
-                    gaps=active_qualification_gaps)
+                    force=bool(active_qualification_gaps or inventory_gaps) or repair_base is not None and repair_base[:2] == (self.pending_attempt_id, screenshot),
+                    gaps=active_qualification_gaps, inventory_gaps=inventory_gaps)
                 qualification_review = self.partition_review_cache.get('qualification') if partition_reason else None
                 if qualification_review:
                     validate_qualification_dependencies(turn.page_report, qualification_review, self.ledger, turn.previous_action)
@@ -2522,13 +2564,18 @@ class ExplorationRuntime:
                     and not active_qualification_gaps and not qualification_review
                     and self.ledger.states[location.state_id].survey_complete
                     and any(r.elements or r.region_operations for r in page_report.regions)):
-                self.ledger.event("resume_known_state_inventory_ignored", state_id=location.state_id,
+                from .inventory import resume_binding_updates
+                filtered_report = resume_binding_updates(self.ledger, location.state_id, page_report)
+                retained_refs = [operation.operation_ref for region in filtered_report.regions
+                    for element in region.elements for operation in element.operations]
+                self.ledger.event("resume_known_state_bindings_reassessed" if retained_refs
+                    else "resume_known_state_inventory_ignored", state_id=location.state_id,
                     screenshot_ref=frame_ref,
                     unrequested_regions=[asdict(r) for r in page_report.regions
                                          if r.elements or r.region_operations],
-                    reason="Known complete State reuses its existing controls; this phase only confirms Regions.")
-                page_report = replace(page_report, regions=tuple(
-                    replace(r, elements=(), region_operations=()) for r in page_report.regions))
+                    retained_operation_refs=retained_refs,
+                    reason="Known State reuses controls; only explicit unattempted recorded-binding eligibility updates are retained.")
+                page_report = filtered_report
                 turn = replace(turn, page_report=page_report)
             inventory_before = (
                 self._inventory_facts() if page_report is not None else {})
@@ -2745,7 +2792,10 @@ class ExplorationRuntime:
                         region_ids=list(pending_reviews),
                     )
                 if (page_report.survey_complete
-                        and self.ledger.current_state_id in deferred_inventory_reports(self.ledger)):
+                        and self.ledger.current_state_id in deferred_inventory_reports(self.ledger)
+                        and not (qualification_review or {}).get('omission_checks')
+                        and (deferred_inventory_reports(self.ledger)[self.ledger.current_state_id].get('issue_kind')
+                             != 'independent_omission' or qualification_review and qualification_review['decision'] == 'same')):
                     self.ledger.event("inventory_report_resolved", state_id=self.ledger.current_state_id,
                                       screenshot_ref=frame_ref, reason="完整清点报告及身份审核已通过。")
                 resumed_task = self.ledger.current_task()
@@ -2804,6 +2854,9 @@ class ExplorationRuntime:
                     )
                     self.artifacts.checkpoint(self.ledger)
                     continue
+            if self.restored_delivery and not self.pending_attempt_id:
+                self.artifacts.checkpoint(self.ledger)
+                continue
             self._accept_report_corrections(interface_changed=bool(
                 turn.previous_action and self.ledger.current_state_id != self.blocked_report_state))
             try:

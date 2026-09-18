@@ -22,6 +22,7 @@ MAIN_SYSTEM_PROMPT = """\
 - Page 表示主要功能目的地，State 表示其中一次可见 Region 组合；二者组织截图，不拥有 Operation。顶层导航进入另一主要功能用 new_page；同一功能中出现对话框、菜单或选择器用 new_state；known 必须引用已有 page_ref/state_ref，并与其已登记内容相符。相同导航、返回按钮或窗口标题不证明 State 相同；对照最新内容与历史 state_summary，内容区仍保留时不能因导航切换而报告它 disappeared。出现新的功能组合才登记 new_state；只改勾选/当前值且功能组合未变时用known及observation，不建新State；暂时看不清则 uncertain，不能以新摘要掩盖旧身份冲突。
 
 建图目标：
+- recorded只证明已观察，不证明交互已验证。最初已选中而record的入口，在新来源不再选中、当前可用且范围允许时，若没有该稳定操作的真实成功或合法代表证据，应以当前owner及co补报handling=explore，交回原直属调度。不得因“已知入口”继续默认record；安全限制、资格缺口、失败和未知投递不因此清除。
 - 动作来自来源Region中的Element或Region整体；根据前后完整截图报告相关Region的消失、更新或显露。触发按钮仍是来源 Region 的 Element，新内容属于结果Region；编号和连接由框架按before/action/after保存。
 - 有 action 时，在 reason 中简短预测与动作相关的区块变化，不必枚举保持不变或无关的区块。下一轮以真实截图核对，预期不符不自动说明点击错误。预测不写入 screen、page_report 或 function_info。
 

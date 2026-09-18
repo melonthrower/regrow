@@ -1,5 +1,9 @@
 # 页面清点
 
+2026-09-18 V2：原分区角色使用`partition_qualification.v2`，另列`omission_checks`，与handling争议分开。仅接纳当前截图摘要、可信Region路径、可见缺项范围、逐操作独立性/依赖引用和可靠已报告退出操作齐全的独立遗漏；有受影响操作、身份/来源/模态冲突、无可靠退出或待结算结果时阻断。原different及候选不变，缺项不生成Operation或坐标。沿`inventory_report_deferred`事件留存缺口及来源，survey暂挂；可信操作可继续。原v1不同意回复不具备新准入证据，缓存按v2隔离。后续完整原审核通过才清除对应清点缺口。
+
+已知完整State恢复仍复用既有目录，但允许精确引用当前Element及co、从未尝试/成功/受限且仅record的操作，凭新的适用依据更新为explore并创建原Task。不是全量record升级；跨来源旧owner、失败/未知动作和资格隔离不因此重开。
+
 2026-09-18：`partition_qualification.v1`沿原分区角色返回前景/分区/控件对应确认、blocking_issues及逐操作path/action/handling资格证据。different仅在剩余争议全为独立操作资格、路径有效且影响范围只含该操作时局部准入；遗漏、身份/归属/落点及pending结果依赖仍阻断。原候选与审核完整保存在事件；隔离只是框架派生defer，不改原模型JSON。旧different缺新证据仍拒绝，缓存含协议、候选、帧、Attempt和缺口上下文。
 
 隔离入账使用现有本地Operation.status与Task、`operation_qualification_isolated`事件，关联State/Variant/Region/canonical、原候选与图证据。普通清单或旧same不能自动解除；显式当前owner/co和新协议eligible=true依据通过后，用`operation_qualification_resolved`关闭资格缺口，实际成功仍须新Attempt原生结算。限制按本地绑定，不删除canonical或成功历史。不更改ledger顶层schema。

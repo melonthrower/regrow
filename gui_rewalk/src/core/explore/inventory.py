@@ -218,6 +218,34 @@ def _status_for_handling(
         handling]
 
 
+def resume_binding_updates(ledger, state_id, report):
+    from dataclasses import replace
+    regions = []
+    for region in report.regions:
+        occurrences = [item for item in ledger.state_occurrences(state_id) if item.region_id == region.region_ref]
+        elements = []
+        for element in region.elements:
+            local = ledger.elements.get(element.element_ref)
+            if local is None or not any(local.variant_id == item.variant_id for item in occurrences):
+                continue
+            operations = []
+            for proposed in element.operations:
+                bound = [item for item in ledger.element_operations(local.element_id)
+                    if item.canonical_operation_id == proposed.operation_ref and item.action == proposed.action]
+                siblings = [item for item in ledger.operations.values()
+                    if item.canonical_operation_id == proposed.operation_ref]
+                attempted = any(attempt.action.get('operation_ref') in {item.operation_id for item in siblings}
+                    for attempt in ledger.attempts.values())
+                if (len(bound) == 1 and bound[0].status == 'recorded' and proposed.handling == 'explore'
+                        and proposed.reason.strip() and not attempted and not any(item.attempt_count or item.status in {
+                            'verified', 'failed', 'cancelled', 'deferred'} for item in siblings)):
+                    operations.append(proposed)
+            if operations:
+                elements.append(replace(element, operations=tuple(operations)))
+        regions.append(replace(region, elements=tuple(elements), region_operations=()))
+    return replace(report, regions=tuple(regions))
+
+
 def _ensure_operation_task(
     ledger: ExplorationLedger,
     operation: Operation,
@@ -673,6 +701,16 @@ def apply_page_report(
     if survey_task is not None:
         survey_task.status = "done" if state.survey_complete else "active"
         survey_task.reason = report.coverage_note
+    omissions = (qualification_review or {}).get('omission_checks', [])
+    if omissions:
+        if survey_task is not None:
+            survey_task.status = 'deferred'
+            survey_task.reason = 'Independent visible inventory omissions retained; trusted operations remain available'
+        staged.event('inventory_report_deferred', state_id=state_id,
+            screenshot_ref=screenshot_ref, reason='Independent visible omissions',
+            issue_kind='independent_omission', omissions=omissions,
+            region_ids=[reported_region_ids[int(item['region_path'].split('/')[-1])] for item in omissions],
+            review=qualification_review)
     if was_survey_complete and not reported_survey_complete:
         staged.event(
             "survey_completion_preserved",

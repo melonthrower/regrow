@@ -32,6 +32,91 @@ from .explore_fixtures import (
 )
 
 
+@pytest.mark.parametrize('damage', ['', 'missing_receipt', 'changed_frame', 'settled', 'later_attempt', 'prior_correction'])
+def test_restore_captured_delivery_settles_without_runner_pending_writes(tmp_path, damage):
+    from gui_rewalk.src.core.explore.contracts import ActionRequest
+    before, after, fresh = _png('white'), _png('black'), _png('gray')
+    env = _Env(before, after)
+    runtime = ExplorationRuntime(env=env, app_name='fixture', platform='desktop',
+        output_root=str(tmp_path), agent=_Agent([]), max_actions=5)
+    runtime.ledger = _seed_ledger()
+    task = runtime.scheduler.choose(runtime.ledger)
+    runtime._execute(task=task, action=ActionRequest(kind='click', purpose='execute',
+        owner_ref='el1', operation_ref='o1', point_1000=(500, 500), target='fixture',
+        text='', direction='', amount=650), screenshot=before)
+    if damage == 'missing_receipt':
+        runtime.ledger.events = [event for event in runtime.ledger.events if event['kind'] != 'action_delivery_returned']
+    elif damage == 'changed_frame':
+        (tmp_path / 'action_attempts/a1/after.png').write_bytes(fresh)
+    elif damage == 'settled':
+        runtime.ledger.attempts['a1'].outcome = 'uncertain'
+    elif damage == 'later_attempt':
+        runtime.ledger.attempts['a2'] = ActionAttempt('a2', '', 's1', 'recover', {'kind': 'back'}, '', outcome='uncertain')
+    elif damage == 'prior_correction':
+        runtime.ledger.event('report_correction', round=1, limit=3, resolved=False)
+    runtime.artifacts.checkpoint(runtime.ledger)
+    env.observation = {'screenshot': fresh}
+
+    class Agent(_Agent):
+        def decide(self, **kwargs):
+            self.contexts.append(kwargs['context'])
+            if len(self.contexts) == 1:
+                assert kwargs['screenshots'] == [before, after]
+                assert '恢复结算证据' in kwargs['context']
+                return parse_turn(_turn(screen=_known_screen(), previous={
+                    'attempt_ref': 'a1', 'element_actions': [{'element_ref': 'el1', 'action': 'click', 'completed': True}],
+                    'region_actions': [], 'function_info': [], 'region_effects': [], 'parameter_info': None,
+                    'reason': 'Fixture visible direct effect'}, action={'kind': 'back'}),
+                    has_pending_action=True, pending_attempt_id='a1')
+            assert kwargs['screenshots'] == [fresh]
+            assert not kwargs['pending_attempt_id']
+            return parse_turn(_turn(screen=_known_screen(), page_report={
+                'regions': [{'region_ref': 'r1', 'name': 'confirmed', 'summary': 'fresh observation',
+                    'elements': [], 'region_operations': []}], 'survey_complete': True, 'coverage_note': 'fresh'}),
+                has_pending_action=False)
+
+    agent = Agent([])
+    resumed = ExplorationRuntime(env=env, app_name='fixture', platform='desktop',
+        output_root=str(tmp_path), agent=agent, max_actions=5)
+    assert resumed.restore(str(tmp_path / 'exploration_ledger.json'))
+    if damage:
+        assert not resumed.pending_attempt_id
+        assert resumed.ledger.attempts['a1'].outcome == 'uncertain'
+        return
+    resumed.max_turns = 2
+    resumed.run(env._get_obs())
+    assert resumed.ledger.attempts['a1'].outcome == 'success'
+    assert len(env.actions) == 1
+    assert len(agent.contexts) == 2
+    assert len([event for event in resumed.ledger.events if event['kind'] == 'action_settled']) == 1
+    assert resumed.restore(str(tmp_path / 'exploration_ledger.json'))
+    assert not resumed.pending_attempt_id
+
+
+@pytest.mark.parametrize('attempted', [False, True])
+def test_restore_known_recorded_binding_can_become_direct_task(tmp_path, attempted):
+    ledger = _seed_ledger()
+    operation = ledger.operations['o1']
+    operation.status = 'recorded'
+    operation.attempt_count = int(attempted)
+    ledger.operation_task('o1').status = 'done'
+    ledger.save(tmp_path / 'exploration_ledger.json')
+    report = {'regions': [{'region_ref': 'r1', 'name': ledger.regions['r1'].name,
+        'summary': 'Current independent available control', 'elements': [{'element_ref': 'el1',
+        'name': ledger.elements['el1'].name, 'operations': [{'operation_ref': 'co1', 'action': 'click',
+            'target': operation.target, 'handling': 'explore', 'reason': 'No longer selected in the current source'}]}],
+        'region_operations': []}], 'survey_complete': True, 'coverage_note': 'Current source inspected'}
+    agent = _Agent([(_turn(screen=_known_screen(), page_report=report), False)])
+    runtime = ExplorationRuntime(env=_Env(_png('white'), _png('white')), app_name='fixture',
+        platform='desktop', output_root=str(tmp_path), agent=agent, max_actions=2)
+    assert runtime.restore(str(tmp_path / 'exploration_ledger.json'))
+    runtime.max_turns = 1
+    runtime.run(runtime.env._get_obs())
+    selected = runtime.scheduler.choose(runtime.ledger)
+    assert runtime.ledger.operations['o1'].status in ({'recorded'} if attempted else {'pending', 'active'})
+    assert (selected.operation_id if selected else '') == ('' if attempted else 'o1')
+
+
 def test_prepare_resume_preserves_pending_attempt_as_failed_gap():
     ledger = _seed_ledger()
     task = TaskScheduler().choose(ledger)

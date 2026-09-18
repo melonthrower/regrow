@@ -1,5 +1,7 @@
 # GUI-ReWalk → Claude 新对话交接
 
+2026-09-18 V2续接：恢复投递证据、record当前绑定再评估、分区v2独立漏项准入已作局部修改，最终85项原生测试通过、1项既有排除。新批40HTTP/4GUI已耗尽：Clock新增Bedtime/Clock目标成功，再经菜单进入Settings，最新`artifacts/traversal_v2_20260918_01/clock2/explore/`，s3无pending；r3账面5/5含旧辅助a9，切换前曾按4/5暂挂，不能当完全自主收尾。VLC恢复审核通过，s7/r14 Open Media，`vlc/explore/`无pending，Media仍1/3且0新GUI。原a9源pending/派生success已对账，不改历史。完整业务原子/生成/采集未通过，原生仅产出导航候选。详见本批ASTRA_REVIEW；后续不得沿用耗尽额度或重放未知旧动作。
+
 2026-09-18：原分区角色支持独立handling争议隔离；沿Operation/Task/events保留缺口，新可信路线可触发原Task复查，恢复后声明重建、原审核解限再执行。贯穿假环境2/3→3/3及不解限反例通过；200项快速回归通过，2项基线失败另证。Luna保存帧1HTTP通过局部准入；VLC实机5HTTP/0GUI漏项耗尽，Media仍1/3；Clock9HTTP/1GUI打开城市搜索成功，r2为1/2 blocked，r3已选但返回未执行，剩余请求不足以可靠结算而停。当前Clock为城市搜索+键盘，无pending；没有实机补探成功。详见artifacts/partial_admission_20260918_01/ASTRA_REVIEW.md及to_astra同名包。
 
 2026-09-17 本轮收尾：提交 `e850db1f` 移除待结算路径以同尺寸像素一致自动判定点击/滚动 `no_effect` 的逻辑；证据不足保留 `uncertain`，交付错误和结构化落点审核仍生效。聚焦回归 60 passed，未启动实机；既有 VLC 停止证据和 Media 1/3 状态不变。

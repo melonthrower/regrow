@@ -1,5 +1,7 @@
 # 运行与产物
 
+2026-09-18 V2：执行器成功返回后，沿原Attempt保存后帧并追加`action_delivery_returned`事件，绑定动作、前后帧摘要、投递错误和前景归属。正式restore仅保留最后一个仍pending、证据完整、尚未进入报告纠错且未被结算/放弃的动作供原审核补结算；已开始纠错的中断保守转unknown，不通过恢复重置次数。截图摘要只校验文件来源，不判断身份或成功。补结算使用原投递帧，禁止新GUI；通过后清空现场绑定，fresh观察再恢复。缺少可靠投递证据仍uncertain，不复活旧a9或脚本放弃后的结果。不扩展为投递前持久化或环境配对存档系统。
+
 2026-09-10：增量清单候选与合法位置缓存均为runtime内存态，绑定截图/Attempt，恢复后不沿用。page_report_edits_applied记录当前frame_ref、编辑以及当时published=false；partition_correction_screen_retained保留原提议与被忽略的改写。新增字段/路径与回执索引保护见report_edits.md，不将缓存变更或预审通过视作正式提交。
 
 2026-09-10：partition_visually_confirmed / partition_visual_review_rejected保存新清单入账前的审核理由和当前帧；role仍为modular_region_identity，输入前缀“新清单分区核验”区分于“已知State复用核验”和Region配对。拒绝不发布新的位置/目录或执行动作，已投递pending仍等待纠正后结算。直接接口缺失的非模型客户端不产生视觉批准事件。

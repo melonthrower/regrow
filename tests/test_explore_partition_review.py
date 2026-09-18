@@ -11,12 +11,116 @@ def report():
 
 def qualification_reply(*, eligible=False):
     return {'decision': 'same' if eligible else 'different', 'reason': 'Current qualification evidence',
-        'protocol': 'partition_qualification.v1', 'foreground_confirmed': True,
+        'protocol': 'partition_qualification.v2', 'foreground_confirmed': True, 'omission_checks': [],
         'partition_confirmed': True, 'controls_confirmed': True, 'blocking_issues': [],
         'operation_checks': [{'path': '/regions/0/elements/0/operations/0',
             'action': 'click', 'field': 'handling', 'eligible': eligible,
             'evidence': 'Control is now enabled' if eligible else 'Availability cannot be confirmed',
             'affected_paths': ['/regions/0/elements/0/operations/0']} ]}
+
+
+def omission_reply(screenshot=b'frame'):
+    import hashlib
+    path = '/regions/0/elements/0/operations/0'
+    return {**qualification_reply(), 'operation_checks': [], 'omission_checks': [{
+        'region_path': '/regions/0', 'image_sha256': hashlib.sha256(screenshot).hexdigest(),
+        'box_1000': [100, 100, 250, 200], 'description': 'Independent optional input omitted',
+        'evidence': 'Visible optional field in the confirmed foreground container', 'affected_paths': [],
+        'independent_operations': [{'path': path, 'dependencies': [],
+            'evidence': 'Visible Cancel dismisses this dialog regardless of the optional input'}],
+        'exit_path': path, 'exit_evidence': 'Cancel is visible and does not submit this form'}]}
+
+
+@pytest.mark.parametrize('defect', ['', 'dependency', 'frame', 'region', 'exit', 'unconfirmed', 'old_protocol', 'whole_frame'])
+def test_omission_admission_checks_references_and_dependencies(defect):
+    from gui_rewalk.src.core.explore.settlement import SettlementContractError
+    reply = omission_reply()
+    omission = reply['omission_checks'][0]
+    if defect == 'dependency':
+        omission['independent_operations'][0]['dependencies'] = ['/regions/0']
+    elif defect == 'frame':
+        omission['image_sha256'] = 'old-frame'
+    elif defect == 'region':
+        omission['region_path'] = '/regions/9'
+    elif defect == 'exit':
+        omission['exit_path'] = '/regions/0/elements/999/operations/0'
+    elif defect == 'unconfirmed':
+        reply['foreground_confirmed'] = False
+    elif defect == 'old_protocol':
+        reply['protocol'] = 'partition_qualification.v1'
+    elif defect == 'whole_frame':
+        omission['box_1000'] = [0, 0, 1000, 1000]
+    class Agent:
+        def review_partition(self, **kwargs):
+            return reply
+    cache = {}
+    if defect:
+        with pytest.raises(SettlementContractError):
+            verify_partition(Agent(), report=report(), screenshot=b'frame', cache=cache)
+    else:
+        verify_partition(Agent(), report=report(), screenshot=b'frame', cache=cache)
+        assert cache['result']['decision'] == 'different'
+        assert cache['qualification']['omission_checks']
+
+
+def test_omission_allows_references_to_trusted_reported_dependencies():
+    from dataclasses import replace
+    original = report()
+    region = original.regions[0]
+    extra = replace(region.elements[0], name='Independent prerequisite')
+    candidate = replace(original, regions=[replace(region, elements=[*region.elements, extra])])
+    reply = omission_reply()
+    check = reply['omission_checks'][0]
+    path = '/regions/0/elements/1/operations/0'
+    check['independent_operations'][0]['dependencies'] = [path]
+    check['independent_operations'].append({'path': path, 'dependencies': [],
+        'evidence': 'Reported enabled prerequisite does not require omitted input'})
+    class Agent:
+        def review_partition(self, **kwargs):
+            return reply
+    cache = {}
+    verify_partition(Agent(), report=candidate, screenshot=b'frame', cache=cache)
+    assert cache['qualification']['omission_checks']
+
+
+def test_omission_gap_persists_while_trusted_operation_executes(tmp_path):
+    from .explore_fixtures import _Agent, _Env, _png, _seed_ledger
+    from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
+    from gui_rewalk.src.core.explore.region_work import region_coverage
+    from gui_rewalk.src.core.explore.tasks import deferred_inventory_reports
+    from gui_rewalk.src.core.explore.partition_review import validate_qualification_dependencies
+    from gui_rewalk.src.core.explore.settlement import SettlementContractError
+    frame = _png('white')
+    class Agent(_Agent):
+        def review_partition(self, **kwargs):
+            return omission_reply(frame)
+    raw = _report()
+    raw['regions'][0]['region_ref'] = 'r1'
+    previous = {'attempt_ref': 'a1', 'element_actions': [{'element_ref': 'el1', 'action': 'click', 'completed': True}],
+        'region_actions': [], 'function_info': [], 'region_effects': [], 'parameter_info': None,
+        'reason': 'Synthetic trusted direct result'}
+    agent = Agent([(_turn(screen=_known_screen(), page_report=raw), False),
+        (_turn(screen=_known_screen(), action={'kind': 'click', 'owner_ref': 'el1', 'point_1000': [500, 500]}), False),
+        (_turn(screen=_known_screen(), previous=previous), True)])
+    runtime = ExplorationRuntime(env=_Env(frame, frame), app_name='fixture', platform='desktop',
+        output_root=str(tmp_path), agent=agent, max_actions=1)
+    runtime.ledger = _seed_ledger()
+    runtime.max_turns = 3
+    runtime.run(runtime.env._get_obs())
+    assert len(runtime.env.actions) == 1
+    assert runtime.ledger.attempts['a1'].outcome == 'success'
+    assert len(runtime.ledger.operations) == 1
+    assert deferred_inventory_reports(runtime.ledger)['s1']['issue_kind'] == 'independent_omission'
+    coverage = region_coverage(runtime.ledger, 'r1')
+    assert coverage['verified'] == 1
+    assert not coverage['direct_complete']
+    assert coverage['missing_operation_count'] is None
+    assert runtime.restore(str(tmp_path / 'exploration_ledger.json'))
+    assert deferred_inventory_reports(runtime.ledger)['s1']['omissions']
+    pending = parse_turn(_turn(screen=_known_screen(), previous=previous),
+        has_pending_action=True, pending_attempt_id='a1').previous_action
+    with pytest.raises(SettlementContractError, match='漏项'):
+        validate_qualification_dependencies(report(), omission_reply(frame), runtime.ledger, pending)
 
 
 def test_independent_qualification_dispute_preserves_original_verdict():

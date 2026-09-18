@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-18 V2：正式restore新增原投递后帧证据的受限补结算，完成后仍fresh恢复位置；无证据的旧pending保持未知。已知State恢复允许从未尝试的record当前绑定凭新适用依据进入原Task。分区协议v2将有明确边界、逐操作独立性及退出证据的遗漏单列准入，缺项沿现有清点gap保存，不能宣称区块完成。没有新增账本schema、审核角色或内核。实现及验证边界见runtime_and_artifacts/page_inventory/region_work；实机与产物分别见`artifacts/traversal_v2_20260918_01/ASTRA_REVIEW.md`。
+
 2026-09-18：原分区Reviewer增加`partition_qualification.v1`，仅在前景/分区/控件对应确认且无必要依赖冲突时隔离独立handling争议；different原样保留。缺口沿现有Operation/Task及events保存，不改ledger schema；新可信路线可唤醒原Task返回复查，当前资格必须经原审核解除后才能投递。普通恢复保留缺口，声明从原运行配置重建。见[清单合同](modules/explore_kernel/page_inventory.md)及[Region工作范围](modules/explore_kernel/region_work.md)。假环境贯穿2/3→保存恢复→原图返回→3/3通过，不能当实机补探成功。
 
 2026-09-17 连续范围补齐（离线137项通过，实跑待本批结果）：拦截同源uncertain动作盲重发；服务动作回执采用原结算task_refs；父范围零pending时先结算/暂挂，再独立处理子survey。复用现有主链与覆盖函数，无新模块/状态枚举/审核角色。

@@ -43,6 +43,10 @@ def region_coverage(ledger, region_id, declaration=None):
         rows.append({'operation_ref': ref, 'target': bindings[0].target, 'status': state,
                      'reason': reason, 'bindings': [op.operation_id for op in bindings]})
     occurrences = [o for o in ledger.occurrences.values() if o.region_id == region_id]
+    from .tasks import deferred_inventory_reports
+    inventory_gaps = [gap for state, gap in deferred_inventory_reports(ledger).items()
+        if gap.get('issue_kind') == 'independent_omission'
+        and (region_id in gap.get('region_ids', []) or any(o.state_id == state for o in occurrences))]
     variants = {o.variant_id for o in occurrences}
     surveyed = bool(occurrences) and all(any(ledger.states[o.state_id].survey_complete
         for o in occurrences if o.variant_id == variant) for variant in variants)
@@ -65,7 +69,8 @@ def region_coverage(ledger, region_id, declaration=None):
             **{key: counts[key] for key in ['verified', 'observed_only', 'pending', 'pending_condition',
                 'restricted', 'blocked_unclassified', 'failed', 'out_of_scope', 'unknown_identity']},
             'survey_complete': surveyed, 'pending_settlement': pending,
-            'direct_complete': surveyed and not pending and not (set(selected or ()) - set(groups))
+            'inventory_gaps': inventory_gaps, 'missing_operation_count': None if inventory_gaps else 0,
+            'direct_complete': surveyed and not pending and not inventory_gaps and not (set(selected or ()) - set(groups))
                 and all(row['status'] == 'verified' for row in obligations),
             'operations': rows, 'scope_note': declaration.get('label', 'All discovered direct operations; descendants are separate'),
             'child_region_refs': child_refs,

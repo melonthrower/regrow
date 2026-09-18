@@ -1,5 +1,7 @@
 # 内部 Operation Task 与探索焦点
 
+2026-09-18 V2：正式恢复可将当前本地、显式co引用且从未尝试的record绑定，按模型新适用依据交给既有`_accept_operation`/`_ensure_operation_task`。其他来源有失败、延期、成功或尝试证据时不走此窄更新。实际点击结算仍按真实owner入账，不把Back或已知导航文字当作目标成功。
+
 2026-09-18：本地资格隔离的Task保持deferred，不进入无条件deferred兜底选择；新的可达路线证据可把原Task唤醒为pending用于复查，Operation仍受限。工作Region保持原硬边界，路线服务复查，显式next_operation_ref不能绕过当前绑定资格。原审核解除后沿同Task/图谱执行，已有成功与未知结果不重写。路径及恢复用例见region_work.md。
 
 2026-09-17 连续范围核对：工作Region的共享coverage已无pending直属义务时，先调用既有choose_region_task记complete/blocked，再保留未完成的子页面survey；不能让子清点把已结束父范围挂住。准备动作的task_result直接使用SettlementResult.task_refs，实际操作成功不冒领焦点完成，别名与代表覆盖沿原结算。

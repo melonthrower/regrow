@@ -7,7 +7,7 @@ from .contracts import ACTIVE_SURFACE_GUIDANCE, CONTROL_ACTION_GUIDANCE, ReportC
 from .settlement import SettlementContractError
 from dataclasses import asdict, replace
 
-PROTOCOL = 'partition_qualification.v1'
+PROTOCOL = 'partition_qualification.v2'
 SCHEMA = {'type': 'object', 'properties': {
     'protocol': {'type': 'string', 'enum': [PROTOCOL]},
     'decision': {'type': 'string', 'enum': ['same', 'different', 'uncertain']},
@@ -23,6 +23,20 @@ SCHEMA = {'type': 'object', 'properties': {
 }, 'required': ['protocol', 'decision', 'reason', 'foreground_confirmed', 'partition_confirmed',
     'controls_confirmed', 'blocking_issues', 'operation_checks'], 'additionalProperties': False}
 
+SCHEMA['properties']['omission_checks'] = {'type': 'array', 'items': {'type': 'object', 'properties': {
+    'region_path': {'type': 'string'}, 'image_sha256': {'type': 'string'},
+    'box_1000': {'type': 'array', 'items': {'type': 'number'}, 'minItems': 4, 'maxItems': 4},
+    'description': {'type': 'string'}, 'evidence': {'type': 'string'},
+    'affected_paths': {'type': 'array', 'items': {'type': 'string'}},
+    'independent_operations': {'type': 'array', 'items': {'type': 'object', 'properties': {
+        'path': {'type': 'string'}, 'evidence': {'type': 'string'},
+        'dependencies': {'type': 'array', 'items': {'type': 'string'}},
+    }, 'required': ['path', 'evidence', 'dependencies'], 'additionalProperties': False}},
+    'exit_path': {'type': 'string'}, 'exit_evidence': {'type': 'string'},
+}, 'required': ['region_path', 'image_sha256', 'box_1000', 'description', 'evidence',
+    'affected_paths', 'independent_operations', 'exit_path', 'exit_evidence'], 'additionalProperties': False}}
+SCHEMA['required'].append('omission_checks')
+
 PROMPT = ACTIVE_SURFACE_GUIDANCE + "\n" + CONTROL_ACTION_GUIDANCE + "\n" + """你是既有界面审核角色，检查主Agent新清单是否准确表达当前截图；不执行GUI、不判断历史身份。
 编号由框架管理：新region_ref/element_ref留空是正确的，不能要求补编号或编造引用。parent_ref整数为本报告0起始父行，字符串为已有Region引用；不要把父行序号当全局ID。
 只检查影响分区/物理控件识别的明确错误，不争论同义名称或要求唯一分区数量：
@@ -35,19 +49,64 @@ PROMPT = ACTIVE_SURFACE_GUIDANCE + "\n" + CONTROL_ACTION_GUIDANCE + "\n" + """�
 若有repair_review，它只提供同一Attempt/截图的历史候选、意见和实际编辑事实，不是正确答案或新的动作授权。历史路径仅属于随附的原候选，不能直接当当前路径。对照当前图与page_report，在reason逐项说明此前问题已修、仍缺或证据不足；没有再提到不表示已修。继续检查当前全图和新增错误，特别核对replace/remove是否丢掉原本正确的独立控件。缺其他入口时应保留已正确对应的条目并新增缺项；一条确实混写多个按钮才需拆分；原条目错误才替换/移除，不能一概禁止replace。给主Agent的修改路径只使用当前page_report路径；登记不等于执行，不要求新增合同不支持的动作。
 """
 
-PROMPT += """\n使用partition_qualification.v1。分别确认当前前景、分区、全部已报告控件对应；其余身份/来源/动作结果由原检查处理。
-任何遗漏、归属、遮挡、身份或落点依赖不确定放入blocking_issues，不能归为可隔离问题。
+PROMPT += """\n使用partition_qualification.v2。分别确认当前前景、分区、全部已报告控件对应；其余身份/来源/动作结果由原检查处理。
+归属、遮挡、身份或落点依赖不确定放入blocking_issues，不能归为可隔离问题。
 只有独立控件当前操作资格/handling争议可以operation_checks列出：精确到operations数组项的path、action、field=handling、eligible=false、当前可见依据evidence、完整影响范围affected_paths。影响其他操作/定位时必须阻断。
 有独立争议仍输出different，不改为same。没有争议输出same；operation_checks可为空。
 如qualification_gaps附带待复查操作，逐一根据当前图核对；只有新证据确实解除原资格争议才对其当前候选路径写eligible=true，并具体说明证据。不因重启、新截图或新路线假定资格恢复。
+真正漏报的内容使用独立omission_checks，不冒充handling争议：仅当当前前景/分区/已报告控件均可信，缺项可定位且不影响任何已报告操作及退出路径时允许隔离。region_path必须指向可信当前报告Region，image_sha256复制当前观察摘要，box_1000为缺失可见内容在整屏归一化坐标中的局部框，不能用整张图代替定位；description/evidence具体说明遗漏及边界。affected_paths列所有受影响的已有操作；依赖漏项或未确认对象必须阻断；已报告可信控件之间的依赖完整列出并由程序核对引用，不为了放行清空。independent_operations逐一列出全部已报告Element和Region操作的path、可见独立性证据以及dependencies（使用当前报告路径）；不能用笼统“其余正确”代替依赖说明。exit_path引用当前已报告的可靠退出操作，exit_evidence说明为什么无需漏项就能安全退出。无法确认归属或可靠退出、遗漏参与当前动作结果、焦点或模态边界时使用blocking_issues。缺项不分配Operation ID或点击坐标，不在此直接补清单；有遗漏仍different。没有遗漏用空数组，原清单和different保留。
 """
 
 
 def operation_paths(report):
-    return {f'/regions/{region_index}/elements/{element_index}/operations/{operation_index}': operation
+    paths = {f'/regions/{region_index}/elements/{element_index}/operations/{operation_index}': operation
         for region_index, region in enumerate(report.regions)
         for element_index, element in enumerate(region.elements)
         for operation_index, operation in enumerate(element.operations)}
+    paths.update({f'/regions/{region_index}/region_operations/{operation_index}': operation
+        for region_index, region in enumerate(report.regions)
+        for operation_index, operation in enumerate(region.region_operations)})
+    return paths
+
+
+def valid_omissions(report, review, image_sha256):
+    omissions = review.get('omission_checks')
+    if not isinstance(omissions, list):
+        return False
+    paths = operation_paths(report)
+    disputed_paths = {item.get('path') for item in review.get('operation_checks', [])
+        if isinstance(item, dict) and item.get('eligible') is False}
+    for item in omissions:
+        if not isinstance(item, dict):
+            return False
+        box = item.get('box_1000')
+        independent = item.get('independent_operations')
+        if (item.get('region_path') not in {f'/regions/{index}' for index in range(len(report.regions))}
+                or item.get('image_sha256') != image_sha256 or not paths
+                or not isinstance(box, list) or len(box) != 4
+                or any(type(value) not in (int, float) or not 0 <= value <= 1000 for value in box)
+                or not (box[0] < box[2] and box[1] < box[3])
+                or box == [0, 0, 1000, 1000]
+                or any(not str(item.get(key) or '').strip() for key in ('description', 'evidence', 'exit_evidence'))
+                or item.get('affected_paths') != [] or item.get('exit_path') not in paths
+                or item.get('exit_path') in disputed_paths
+                or paths[item['exit_path']].handling == 'defer'
+                or paths[item['exit_path']].action not in {'click', 'back'}
+                or not isinstance(independent, list) or len(independent) != len(paths)):
+            return False
+        seen = set()
+        for check in independent:
+            if (not isinstance(check, dict) or check.get('path') not in paths
+                    or check['path'] in seen or not isinstance(check.get('dependencies'), list)
+                    or any(not isinstance(dependency, str) or dependency not in paths
+                        or dependency == check['path'] or dependency in disputed_paths
+                        for dependency in check.get('dependencies', []))
+                    or not str(check.get('evidence') or '').strip()):
+                return False
+            seen.add(check['path'])
+        if seen != paths.keys():
+            return False
+    return True
 
 
 def qualification_gaps(ledger):
@@ -102,7 +161,8 @@ def wake_qualification_revisits(ledger):
 
 def qualification_report(report, review):
     checks = {item['path']: item for item in (review or {}).get('operation_checks', [])}
-    return replace(report, regions=[replace(region, elements=[replace(element, operations=[
+    return replace(report, survey_complete=False if (review or {}).get('omission_checks') else report.survey_complete,
+        regions=[replace(region, elements=[replace(element, operations=[
         replace(operation, handling='defer', reason=checks[path]['evidence'])
         if path in checks and not checks[path]['eligible'] else operation
         for operation_index, operation in enumerate(element.operations)
@@ -112,6 +172,10 @@ def qualification_report(report, review):
 
 
 def validate_qualification_dependencies(report, review, ledger, previous_action):
+    if (review or {}).get('omission_checks') and previous_action:
+        raise SettlementContractError(code='PARTITION_RESULT_DEPENDENCY', field_path='page_report',
+            expected='omission admission only for an observation without a pending result',
+            received=previous_action.attempt_ref, message='漏项不能绕过当前动作结果检查。')
     for item in (review or {}).get('operation_checks', []):
         if item['eligible']:
             continue
@@ -130,7 +194,7 @@ def validate_qualification_dependencies(report, review, ledger, previous_action)
                 message='争议操作参与当前动作结果，不能局部放行。')
 
 
-def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_ref='', edit_trace=None, gaps=None):
+def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_ref='', edit_trace=None, gaps=None, inventory_gaps=None):
     cache.pop('qualification', None)
     scope = (attempt_ref, hashlib.sha256(screenshot).hexdigest())
     if cache.get('scope') != scope:
@@ -150,17 +214,20 @@ def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_r
                        'observation': e.observation,
                        'operations': [{'action': op.action, 'target': op.target, 'handling': op.handling}
                                       for op in e.operations]} for j, e in enumerate(r.elements)],
-         'region_operations': [{'action': op.action, 'direction': op.direction,
-                                'target': op.target} for op in r.region_operations]}
+         'region_operations': [{'path': f'/regions/{i}/region_operations/{index}',
+                                'action': op.action, 'direction': op.direction,
+                                'target': op.target} for index, op in enumerate(r.region_operations)]}
         for i, r in enumerate(report.regions)]}
     key = (json.dumps(proposal, ensure_ascii=False, sort_keys=True),
            json.dumps(edit_trace or [], ensure_ascii=False, sort_keys=True),
-           PROTOCOL, json.dumps(gaps or {}, ensure_ascii=False, sort_keys=True))
+           PROTOCOL, json.dumps(gaps or {}, ensure_ascii=False, sort_keys=True),
+           json.dumps(inventory_gaps or {}, ensure_ascii=False, sort_keys=True))
     if cache.get('key') == key:
         result = cache['result']
     else:
-        payload = {'page_report': proposal}
+        payload = {'page_report': proposal, 'image_sha256': scope[1]}
         payload['qualification_gaps'] = gaps or {}
+        payload['inventory_gaps'] = inventory_gaps or {}
         previous = cache.get('reviews', [])
         if previous or edit_trace:
             payload['repair_review'] = {'attempt_ref': attempt_ref, 'image_sha256': scope[1],
@@ -180,22 +247,26 @@ def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_r
         checks = result.get('operation_checks')
         valid = (all(result.get(key) is True for key in (
             'foreground_confirmed', 'partition_confirmed', 'controls_confirmed'))
-            and result.get('blocking_issues') == [] and isinstance(checks, list))
+            and result.get('blocking_issues') == [] and isinstance(checks, list)
+            and valid_omissions(report, result, scope[1]))
         seen = set()
         for item in checks if isinstance(checks, list) else []:
             path = item.get('path') if isinstance(item, dict) else None
-            if (not isinstance(path, str) or path not in paths or path in seen or item.get('action') != paths[path].action
+            if (not isinstance(path, str) or path not in paths or '/elements/' not in path or path in seen or item.get('action') != paths[path].action
                     or item.get('field') != 'handling' or type(item.get('eligible')) is not bool
                     or not str(item.get('evidence') or '').strip() or item.get('affected_paths') != [path]):
                 valid = False
             if isinstance(path, str):
                 seen.add(path)
         disputed = any(item.get('eligible') is False for item in checks or [] if isinstance(item, dict))
+        disputed = disputed or bool(result.get('omission_checks'))
         if valid and reason and ((decision == 'different' and disputed) or (decision == 'same' and not disputed)):
             qualification = {**deepcopy(result), 'candidate': asdict(report), 'image_sha256': scope[1]}
             cache['qualification'] = qualification
         else:
             decision = 'invalid qualification evidence'
+    elif isinstance(result, dict) and result.get('protocol'):
+        decision = 'unsupported qualification protocol'
     if (decision != 'same' and qualification is None) or not reason:
         raise SettlementContractError(code='PARTITION_VISUAL_UNCONFIRMED',
             field_path='page_report', expected='visible functional containers and concrete controls',

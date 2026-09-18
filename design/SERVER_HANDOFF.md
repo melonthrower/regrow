@@ -1,5 +1,7 @@
 # 服务器续接工作
 
+2026-09-18最新：partial_admission_20260918_01使用原VLC5006、Android emulator-5690。VLC fresh恢复清单遗漏耗尽，0GUI，仍是Open Media弹窗，账本当前位置未确认；不要依据旧s2直接点击。Clock成功打开城市搜索，最后可信s5，键盘可见、无pending；拟Back尚未投递，9/10HTTP时为落点审核预留不足而停止。r2为1/2 blocked，r3已选，未添加城市/改设置。恢复源分别为本批vlc/explore、clock_android_env/explore，旧源和未知Attempt均保留。根盘仍满，/data与VLC guest小量fsync通过；Android使用既有guiwalk-android Python，测试Python缺absl不可用于连接。局部准入/持久gap/图回访贯穿只有假环境成功，详见本批ASTRA_REVIEW。
+
 2026-09-17 自主推进首轮：现有runtime新增程序阶段判定及查询→导航/准备→局部暂挂衔接，复用Region调度与独立清单gap；位置/动作结果不可信仍停止相应应用。四个授权代表应用同一冻结核心版本顺序运行，60模型HTTP、8次遍历GUI投递：VLC退出原查询死循环并返回Media（仍1/3）；Calc一目标成功、另一回执矛盾停止；Clock完成单入口工具栏r1，经一次安全暂挂干预后在另一Region成功打开Settings；Android Settings完成两次调查滚动后到限。没有证明全应用或完全无人监督遍历。最终129项聚焦测试通过；实跑后的非法查询分类/新条件重查及提示清理仅离线验证。结果见artifacts/autonomous_flow_20260917_01/ASTRA_REVIEW.md。锁定清单34个应用中4个已尝试、30个未运行，跨应用组合另计；两个保存/投递补丁仍暂停。
 
 最新现场：VLC5006为Media菜单s2，co40绑定已就绪未点击；Calc5007为budget_working.xlsx的Data Form，最后Next Record回到Coffee但回执矛盾，保留uncertain；emulator-5690为Clock Settings页面s3，Screen saver未投递；emulator-5692为系统Settings已滚动目录。所有pending为空。各账本在本批vlc/calc/clock_continue/settings/explore，不要以Clock初段残留running状态当作进程仍活着：该段退出143，原因未定，另有reconciled_status及最近完备快照。两个模拟器均附着使用，未启动/重置；只按已授权只读范围执行。新批不能把旧uncertain回执追改成成功。

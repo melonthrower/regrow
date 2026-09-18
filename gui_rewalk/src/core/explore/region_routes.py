@@ -208,6 +208,8 @@ def plan_region_route(
     target_operation_id: str = "",
 ) -> Dict[str, Any]:
     """Find a shortest verified Region route from the current visible State."""
+    from .partition_review import qualification_gaps
+    isolated = qualification_gaps(ledger)
     result: Dict[str, Any] = {
         "status": "unreachable",
         "target_region_ref": target_region_id,
@@ -234,6 +236,7 @@ def plan_region_route(
             return True
         return any(
             item.region_id == target_region_id
+            and item.operation_id not in isolated
             and item.canonical_operation_id == target_canonical
             and item.status not in {"deferred", "failed", "cancelled"}
             for item in _state_operations(ledger, state_id)
@@ -261,7 +264,7 @@ def plan_region_route(
     while queue:
         state_id, path = queue.popleft()
         for operation in _state_operations(ledger, state_id):
-            if operation.status in {"deferred", "failed", "cancelled"}:
+            if operation.operation_id in isolated or operation.status in {"deferred", "failed", "cancelled"}:
                 continue
             candidates = by_canonical.get((
                 operation.region_id,

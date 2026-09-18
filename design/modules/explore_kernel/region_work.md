@@ -1,5 +1,9 @@
 # Region工作范围与派生视图
 
+2026-09-18：局部资格缺口保留在原直属分母中，其他合法直属操作继续，剩缺口记blocked。事件派生的资格限制同时约束绑定查询、显式选目标、路线及投递；已有可信新路线的源State/目标State/操作组合可唤醒原deferred Task返回复查，Operation仍deferred。相同路线的重复Attempt、重启和截图变化不唤醒。正常工作Region不被补探抢占；到达后原分区审核确认新的可执行资格，才解除并按当前owner投递。失败复查再次暂挂，事件记已用路线，不无限回访。普通恢复保留这些事件和成功记录；实验声明仍由原配置重建。
+
+原生假环境贯穿用例在`test_explore_partition_review.py`：R的A/B成功、C隔离，S真实假GUI推进取得新路线；checkpoint/restore和声明重建后沿图返回R，重新审核绑定，C成功使2/3→3/3。反例保持C受阻、没有投递、不因恢复或相同路线无限唤醒。该用例证明程序接线，不证明模型或实机补探成功。
+
 2026-09-17 调度约束补强：选定工作Region后，是否已完整清点当前前景不再决定是否进入全局独立任务选择。未清点时保留本区活动焦点及原有限准备/恢复，必要当前survey仍属于本区工作；无活动焦点也先选择本区适用直属目标。最短路径只用于到达该目标。主Agent的next_operation_ref同时不得越过活动工作Region或声明范围；只有原region_work_closed记录complete/blocked及未完成覆盖后，才允许自动换区。显式exploration_goal且未建立自动工作Region的原语义不变。
 
 2026-09-17。实现：`core/explore/region_work.py`，接入TaskScheduler、runtime上下文和既有进度gaps。唯一主入口仍为`run_visual_traversal.py --modular-explore`。

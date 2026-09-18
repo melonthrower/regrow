@@ -9,6 +9,319 @@ def report():
     return parse_turn(_turn(screen=_known_screen(),page_report=_report()),has_pending_action=False).page_report
 
 
+def qualification_reply(*, eligible=False):
+    return {'decision': 'same' if eligible else 'different', 'reason': 'Current qualification evidence',
+        'protocol': 'partition_qualification.v1', 'foreground_confirmed': True,
+        'partition_confirmed': True, 'controls_confirmed': True, 'blocking_issues': [],
+        'operation_checks': [{'path': '/regions/0/elements/0/operations/0',
+            'action': 'click', 'field': 'handling', 'eligible': eligible,
+            'evidence': 'Control is now enabled' if eligible else 'Availability cannot be confirmed',
+            'affected_paths': ['/regions/0/elements/0/operations/0']} ]}
+
+
+def test_independent_qualification_dispute_preserves_original_verdict():
+    class Agent:
+        def review_partition(self, **kwargs):
+            return qualification_reply()
+    cache = {}
+    verify_partition(Agent(), report=report(), screenshot=b'frame', cache=cache)
+    assert cache['result']['decision'] == 'different'
+    assert cache['qualification']['operation_checks'][0]['eligible'] is False
+
+
+@pytest.mark.parametrize('resolve_gap', [True, False])
+def test_partial_region_survives_restore_and_revisits_on_new_route(tmp_path, resolve_gap):
+    from copy import deepcopy
+    from .explore_fixtures import _Agent, _Env, _png, _new_screen
+    from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
+    from gui_rewalk.src.core.explore.location import bind_screen
+    from gui_rewalk.src.core.explore.inventory import apply_page_report
+    from gui_rewalk.src.core.explore.ledger import ExplorationLedger
+    from gui_rewalk.src.core.explore.region_work import region_coverage
+    from gui_rewalk.src.core.explore.partition_review import qualification_gaps
+    from gui_rewalk.src.core.explore.status import current_operation_binding
+
+    def inventory(name, targets):
+        return {'regions': [{'name': name, 'summary': name, 'operations': [
+            {'action': 'click', 'target': target, 'handling': 'record' if target == 'GoS' else 'explore',
+             'reason': 'Synthetic independent operation'} for target in targets]}],
+            'survey_complete': True, 'coverage_note': 'Declared synthetic controls'}
+
+    ledger = ExplorationLedger()
+    screen_r = {**_new_screen(), 'page_name': 'Fixture', 'state_name': 'R'}
+    location = bind_screen(ledger, parse_turn(_turn(screen=screen_r), has_pending_action=False).screen, screenshot_ref='')
+    ledger = location.ledger
+    state_r = location.state_id
+    screen_s = {**screen_r, 'identity': 'new_state', 'page_ref': location.page_id, 'state_name': 'S'}
+    location = bind_screen(ledger, parse_turn(_turn(screen=screen_s), has_pending_action=False).screen, screenshot_ref='')
+    ledger = location.ledger
+    state_s = location.state_id
+    report_s = parse_turn(_turn(screen=screen_s, page_report=inventory('S', ['D', 'E'])), has_pending_action=False).page_report
+    ledger = apply_page_report(ledger, state_id=state_s, report=report_s).ledger
+    ledger.current_state_id = state_r
+    ledger.current_page_id = location.page_id
+
+    class Environment(_Env):
+        state = state_r
+        enabled = False
+        delivered = []
+
+        def step(self, action, pause=0):
+            pending = next(reversed(runtime.ledger.attempts.values()))
+            target = runtime.ledger.operations[pending.action['operation_ref']].target
+            self.delivered.append(target)
+            assert target != 'C' or self.enabled
+            if target == 'GoS':
+                self.state = state_s
+            elif target == 'D':
+                self.state = state_r
+                self.enabled = True
+            self.after = _png('gray' if self.state == state_s else 'white')
+            return super().step(action, pause)
+
+    class Agent(_Agent):
+        initial = True
+
+        def review_partition(self, **kwargs):
+            proposal = kwargs['payload']['page_report']
+            reply = {**qualification_reply(), 'decision': 'same', 'operation_checks': []}
+            for region_index, region in enumerate(proposal['regions']):
+                for element_index, element in enumerate(region['elements']):
+                    if element['name'] == 'C':
+                        path = f'/regions/{region_index}/elements/{element_index}/operations/0'
+                        eligible = env.enabled and resolve_gap
+                        reply.update(decision='same' if eligible else 'different', operation_checks=[{
+                            **qualification_reply(eligible=eligible)['operation_checks'][0],
+                            'path': path, 'affected_paths': [path]}])
+            return reply
+
+        def decide(self, **kwargs):
+            self.contexts.append(kwargs['context'])
+            current = runtime.ledger
+            screen = {**_known_screen(), 'page_ref': current.current_page_id or 'p1', 'state_ref': env.state}
+            previous = None
+            if runtime.pending_attempt_id:
+                attempt = current.attempts[runtime.pending_attempt_id]
+                operation = current.operations[attempt.action['operation_ref']]
+                changed = env.state != attempt.source_state_id
+                previous = {'attempt_ref': attempt.attempt_id,
+                    'element_actions': [{'element_ref': operation.element_id, 'action': 'click', 'completed': True}],
+                    'region_actions': [], 'function_info': [], 'parameter_info': None,
+                    'region_effects': ([{'region_ref': current.state_occurrences(env.state)[0].region_id,
+                        'change': 'appeared', 'cause': 'action'}] if changed else []),
+                    'reason': 'Synthetic operation and landing confirmed'}
+                return parse_turn(_turn(screen=screen, previous=previous), has_pending_action=True,
+                    pending_attempt_id=attempt.attempt_id)
+            if self.initial:
+                self.initial = False
+                return parse_turn(_turn(screen=screen, page_report=inventory('R', ['A', 'B', 'C', 'GoS'])), has_pending_action=False)
+            task = current.current_task()
+            operation = current.operations.get(task.operation_id) if task else None
+            if runtime.resume_region_rediscovery_required or operation and operation.target == 'C' and env.state == state_r:
+                regions = []
+                for occurrence in current.state_occurrences(env.state):
+                    elements = []
+                    for element in current.variant_elements(occurrence.variant_id):
+                        elements.append({'element_ref': element.element_id, 'name': element.name, 'operations': [
+                            {'operation_ref': local.canonical_operation_id, 'action': local.action, 'target': local.target,
+                             'handling': 'record' if local.target == 'GoS' else 'explore', 'reason': 'Fresh qualification observation'}
+                            for local in current.element_operations(element.element_id)]})
+                    regions.append({'region_ref': occurrence.region_id, 'name': occurrence.name, 'summary': occurrence.summary,
+                        'elements': elements, 'region_operations': []})
+                if runtime.resume_region_rediscovery_required or qualification_gaps(current):
+                    return parse_turn(_turn(screen=screen, page_report={'regions': regions, 'survey_complete': True,
+                        'coverage_note': 'Fresh synthetic current qualification'}), has_pending_action=False)
+            phase = runtime._progress_phase(task)
+            route = phase.get('route', {})
+            if phase['phase'] == 'navigate':
+                step = phase.get('next_step') or route['steps'][0]
+                chosen = current.operations[step['operation_ref']]
+            elif operation and operation.region_id not in {item.region_id for item in current.state_occurrences(env.state)}:
+                chosen = next(local for local in current.operations.values() if local.target == 'GoS')
+            else:
+                chosen = operation
+            assert chosen is not None
+            return parse_turn(_turn(screen=screen, action={'kind': 'click', 'owner_ref': chosen.element_id,
+                'target': chosen.target, 'point_1000': [500, 500]}), has_pending_action=False)
+
+    env = Environment(_png('white'), _png('white'))
+    agent = Agent([])
+    runtime = ExplorationRuntime(env=env, app_name='fixture', platform='desktop', output_root=str(tmp_path), agent=agent, max_actions=6)
+    runtime.ledger = ledger
+    runtime.max_turns = 1
+    runtime.run(env._get_obs())
+    initial_operations = {operation.target: operation for operation in runtime.ledger.operations.values()}
+    region_r = initial_operations['A'].region_id
+    declaration = [initial_operations[target].canonical_operation_id for target in ['A', 'B', 'C']]
+    runtime.scheduler.declare_region(region_r, operations=declaration)
+    disputed = initial_operations['C']
+    from gui_rewalk.src.core.explore.contracts import ActionRequest
+    assert runtime._validate_action(None, ActionRequest(kind='click', purpose='execute',
+        operation_ref=disputed.operation_id, owner_ref=disputed.element_id, target='C',
+        point_1000=[500, 500], text='', direction='', amount=650))
+    with pytest.raises(ValueError, match='资格'):
+        runtime.scheduler.select_visible_operation(runtime.ledger, disputed.canonical_operation_id, 'Cannot bypass')
+    from gui_rewalk.src.core.explore.knowledge_retrieval import retrieve_controls
+    cards = retrieve_controls(runtime.ledger, {'label': 'C'}, limit=20)
+    assert any(card.get('executable') is False for card in cards if card['local_operation_ref'] == disputed.operation_id)
+    from gui_rewalk.src.core.explore.partition_review import wake_qualification_revisits
+    wake_qualification_revisits(runtime.ledger)
+    assert runtime.ledger.operation_task(disputed.operation_id).status == 'deferred'
+    import json
+    scope_path = tmp_path / 'declared_scope.json'
+    scope_path.write_text(json.dumps(runtime.scheduler.region_declarations))
+    runtime.max_turns = 24
+    runtime.run(env._get_obs())
+    operations = {operation.target: operation for operation in runtime.ledger.operations.values()}
+    assert env.delivered == ['A', 'B', 'GoS', 'D', 'GoS', 'E']
+    region_r = operations['A'].region_id
+    declaration = [operations[target].canonical_operation_id for target in ['A', 'B', 'C']]
+    coverage = region_coverage(runtime.ledger, region_r, {'operations': declaration})
+    assert coverage['verified'] == 2 and coverage['in_scope'] == 3 and not coverage['direct_complete']
+    isolated_ref = operations['C'].operation_id
+    assert isolated_ref in qualification_gaps(runtime.ledger)
+    assert operations['C'].attempt_count == 0
+    successful = {ref: deepcopy(attempt) for ref, attempt in runtime.ledger.attempts.items() if attempt.outcome == 'success'}
+    runtime.artifacts.checkpoint(runtime.ledger)
+    restored = ExplorationRuntime(env=env, app_name='fixture', platform='desktop', output_root=str(tmp_path), agent=agent, max_actions=8)
+    assert restored.restore(str(restored.artifacts.root / 'exploration_ledger.json'))
+    restored.scheduler.declare_region(region_r, **json.loads(scope_path.read_text())[region_r])
+    runtime = restored
+    assert isolated_ref in qualification_gaps(runtime.ledger)
+    assert current_operation_binding(runtime.ledger, isolated_ref) is None
+    runtime.max_turns = 18
+    runtime.run(env._get_obs())
+    assert env.delivered[-2:] == (['D', 'C'] if resolve_gap else ['E', 'D'])
+    assert bool(qualification_gaps(runtime.ledger)) is not resolve_gap
+    assert region_coverage(runtime.ledger, region_r, {'operations': declaration})['verified'] == (3 if resolve_gap else 2)
+    if not resolve_gap:
+        assert runtime.ledger.operations[isolated_ref].attempt_count == 0
+        assert runtime.ledger.operation_task(isolated_ref).status == 'deferred'
+    assert all(runtime.ledger.attempts[ref] == attempt for ref, attempt in successful.items())
+    assert any(event['kind'] == 'qualification_revisit_requested' for event in runtime.ledger.events)
+
+
+@pytest.mark.parametrize('change', [
+    {'foreground_confirmed': False}, {'blocking_issues': ['Ownership conflict']},
+    {'protocol': 'old'}, {'operation_checks': []},
+])
+def test_partial_admission_keeps_necessary_evidence_gate(change):
+    class Agent:
+        def review_partition(self, **kwargs):
+            return {**qualification_reply(), **change}
+    with pytest.raises(ValueError):
+        verify_partition(Agent(), report=report(), screenshot=b'frame', cache={})
+
+
+@pytest.mark.parametrize('change', [
+    {'path': '/regions/0/elements/999/operations/0'},
+    {'action': 'input_text'}, {'field': 'identity'},
+    {'affected_paths': ['/regions/0/elements/0/operations/0', '/screen']},
+])
+def test_invalid_qualification_paths_and_dependencies_are_blocked(change):
+    class Agent:
+        def review_partition(self, **kwargs):
+            result = qualification_reply()
+            result['operation_checks'][0].update(change)
+            return result
+    with pytest.raises(ValueError):
+        verify_partition(Agent(), report=report(), screenshot=b'frame', cache={})
+
+
+def test_qualification_cache_does_not_follow_changed_candidate_or_frame():
+    from dataclasses import replace
+    class Agent:
+        calls = 0
+        def review_partition(self, **kwargs):
+            self.calls += 1
+            return qualification_reply() if self.calls == 1 else {'decision': 'different', 'reason': 'No fresh evidence'}
+    agent = Agent()
+    cache = {}
+    verify_partition(agent, report=report(), screenshot=b'frame', cache=cache)
+    with pytest.raises(ValueError):
+        verify_partition(agent, report=replace(report(), regions=[]), screenshot=b'frame', cache=cache, force=True)
+    assert not cache.get('qualification')
+    with pytest.raises(ValueError):
+        verify_partition(agent, report=report(), screenshot=b'new', cache=cache)
+
+
+def test_disputed_pending_operation_cannot_use_partial_admission():
+    from dataclasses import replace
+    from .explore_fixtures import _seed_ledger
+    from gui_rewalk.src.core.explore.partition_review import validate_qualification_dependencies
+    candidate = report()
+    candidate = replace(candidate, regions=[replace(candidate.regions[0],
+        elements=[replace(candidate.regions[0].elements[0], element_ref='el1')])])
+    previous = parse_turn(_turn(screen=_known_screen(), previous={
+        'attempt_ref': 'a1', 'element_actions': [{'element_ref': 'el1', 'action': 'click', 'completed': True}],
+        'region_actions': [], 'function_info': [], 'parameter_info': None, 'reason': 'Cannot trust disputed operation'}),
+        has_pending_action=True, pending_attempt_id='a1').previous_action
+    with pytest.raises(ValueError, match='争议操作'):
+        validate_qualification_dependencies(candidate, qualification_reply(), _seed_ledger(), previous)
+
+
+def test_saved_calc_contradictory_receipt_stays_uncertain(tmp_path):
+    import json
+    from pathlib import Path
+    from .explore_fixtures import _Agent, _Env
+    from gui_rewalk.src.core.explore.ledger import ExplorationLedger
+    from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
+    source = Path('artifacts/autonomous_flow_20260917_01/calc/calls/0011')
+    if not source.exists():
+        pytest.skip('Saved Calc evidence not available')
+    frames = sorted(source.glob('input_*.png'))
+    before, after = frames[0].read_bytes(), frames[-1].read_bytes()
+    runtime = ExplorationRuntime(env=_Env(before, after), app_name='fixture', platform='desktop',
+        output_root=str(tmp_path), agent=_Agent([]), max_actions=1)
+    runtime.ledger = ExplorationLedger.load(source / 'ledger_before.json')
+    runtime.pending_attempt_id = 'a2'
+    runtime.pending_before = before
+    turn = parse_turn(json.loads((source / 'response.json').read_text()),
+        has_pending_action=True, pending_attempt_id='a2')
+    runtime._settle_pending(turn, screenshot=after, frame_ref='after.png')
+    assert runtime.ledger.attempts['a2'].outcome == 'uncertain'
+    assert runtime.report_correction_stop_reason == 'action_result_unconfirmed'
+    assert not runtime.env.actions
+
+
+def test_new_landing_can_settle_parent_while_child_qualification_isolated(tmp_path):
+    from .explore_fixtures import _Agent, _Env, _png, _seed_ledger
+    from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
+    from gui_rewalk.src.core.explore.models import ActionAttempt
+    from gui_rewalk.src.core.explore.partition_review import qualification_gaps
+    screen = {**_known_screen(), 'identity': 'new_state', 'state_ref': '',
+        'state_name': 'Independent child dialog', 'state_summary': 'New child controls'}
+    child_report = _report()
+    child_report['regions'][0]['name'] = 'Independent child'
+    reply = _turn(screen=screen, page_report=child_report, previous={
+        'attempt_ref': 'a1', 'element_actions': [{'element_ref': 'el1', 'action': 'click', 'completed': True}],
+        'region_actions': [], 'function_info': [], 'parameter_info': None,
+        'region_effects': [{'report_index': 0, 'change': 'appeared', 'cause': 'action'}],
+        'reason': 'Parent opened child dialog; child operation was not executed'})
+    class Agent(_Agent):
+        def review_partition(self, **kwargs):
+            return qualification_reply()
+    env = _Env(_png('gray'), _png('gray'))
+    runtime = ExplorationRuntime(env=env, app_name='fixture', platform='desktop', output_root=str(tmp_path),
+        agent=Agent([(reply, True)]), max_actions=1)
+    runtime.ledger = _seed_ledger()
+    task = runtime.scheduler.choose(runtime.ledger)
+    runtime.ledger.attempts['a1'] = ActionAttempt('a1', task.task_id, 's1', 'execute',
+        {'kind': 'click', 'operation_ref': 'o1', 'owner_ref': 'el1'}, 'before.png')
+    runtime.pending_attempt_id = 'a1'
+    runtime.pending_before = _png('white')
+    runtime.actions_used = 1
+    runtime.max_turns = 1
+    runtime.run(env._get_obs())
+    assert runtime.ledger.attempts['a1'].outcome == 'success'
+    assert runtime.ledger.current_state_id != 's1'
+    assert runtime.ledger.operations['o1'].status == 'verified'
+    gaps = qualification_gaps(runtime.ledger)
+    assert len(gaps) == 1 and 'o1' not in gaps
+    assert all(runtime.ledger.operations[ref].status == 'deferred' for ref in gaps)
+    assert not env.actions
+
+
 class Reviewer:
     def __init__(self,decision):self.decision=decision;self.calls=[]
     def review_partition(self,**kwargs):

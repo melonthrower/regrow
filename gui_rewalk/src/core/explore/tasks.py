@@ -328,6 +328,12 @@ class TaskScheduler:
 
     def select_visible_operation(self, ledger, canonical_ref, reason):
         """Honor an explicit model choice without completing the old task."""
+        from .partition_review import qualification_gaps
+        from .status import current_operation_binding
+        isolated = qualification_gaps(ledger)
+        if any(ledger.operations[ref].canonical_operation_id == canonical_ref
+                and current_operation_binding(ledger, ref) is None for ref in isolated):
+            raise ValueError('操作资格仍待原审核确认；不能显式选择隔离绑定。')
         identity = ledger.canonical_operations.get(canonical_ref)
         scope = self.region_declarations.get(self.work_region_id, {}).get('operations')
         if (self.work_region_id and identity is not None
@@ -380,6 +386,9 @@ class TaskScheduler:
 
     def choose(self, ledger: ExplorationLedger, *, automatic_operation_selection: bool = True) -> Optional[Task]:
         from .region_work import choose_region_task, region_signature, region_coverage
+        from .partition_review import wake_qualification_revisits
+        if automatic_operation_selection and not any(attempt.outcome == 'pending' for attempt in ledger.attempts.values()):
+            wake_qualification_revisits(ledger)
         if self.work_region_id and self.work_region_id not in ledger.regions:
             old_ref = self.work_region_id
             for event in ledger.events:
@@ -542,9 +551,12 @@ class TaskScheduler:
             and (task.operation_id not in ledger.operations or ledger.operations[task.operation_id].region_id not in excluded_regions)
         ]
         if not candidates:
+            from .partition_review import qualification_gaps
+            isolated = qualification_gaps(ledger)
             candidates = [
                 task for task in ledger.tasks.values()
                 if task.status == "deferred"
+                and task.operation_id not in isolated
                 and (task.operation_id not in ledger.operations or ledger.operations[task.operation_id].region_id not in excluded_regions)
             ]
         if not candidates:

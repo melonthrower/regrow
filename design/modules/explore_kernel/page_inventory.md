@@ -1,5 +1,9 @@
 # 页面清点
 
+2026-09-18：`partition_qualification.v1`沿原分区角色返回前景/分区/控件对应确认、blocking_issues及逐操作path/action/handling资格证据。different仅在剩余争议全为独立操作资格、路径有效且影响范围只含该操作时局部准入；遗漏、身份/归属/落点及pending结果依赖仍阻断。原候选与审核完整保存在事件；隔离只是框架派生defer，不改原模型JSON。旧different缺新证据仍拒绝，缓存含协议、候选、帧、Attempt和缺口上下文。
+
+隔离入账使用现有本地Operation.status与Task、`operation_qualification_isolated`事件，关联State/Variant/Region/canonical、原候选与图证据。普通清单或旧same不能自动解除；显式当前owner/co和新协议eligible=true依据通过后，用`operation_qualification_resolved`关闭资格缺口，实际成功仍须新Attempt原生结算。限制按本地绑定，不删除canonical或成功历史。不更改ledger顶层schema。
+
 2026-09-17后续验证：同一候选由主Agent修正6处视图描述后原审核same；独立测试Attempt可原生入账并结算一次，原a207不改。新VLC短批另有一次真实“反馈→remove后台栏→审核/身份通过→正式结算→选下一待办”，9HTTP/1GUI；尚未验证连续2–3目标全部完成。详见本月记录及view_description_finish_20260917_01证据。
 
 2026-09-17：原分区审核在同一Attempt和图像哈希下可接收最多原纠错上限数量的历史候选/意见，以及本轮实际编辑before/after。审核需复查已修、仍缺与不确定问题，并继续全图检查；未提及不由程序判为已解决。历史索引不作为当前修改路径，换图/Attempt及恢复账本时清空；缓存包含当前候选与编辑事实，重复原样请求仍复用判定。无新角色、模型Schema或持久问题库。当前独立保存帧已验证旧遗漏补齐与原项保留，但最终审核对视图名称仍有拒绝，未进入正式结算/实机。

@@ -5,7 +5,23 @@ from copy import deepcopy
 
 from .contracts import ACTIVE_SURFACE_GUIDANCE, CONTROL_ACTION_GUIDANCE, ReportCorrections
 from .settlement import SettlementContractError
-from .state_review import SCHEMA
+from dataclasses import asdict, replace
+
+PROTOCOL = 'partition_qualification.v1'
+SCHEMA = {'type': 'object', 'properties': {
+    'protocol': {'type': 'string', 'enum': [PROTOCOL]},
+    'decision': {'type': 'string', 'enum': ['same', 'different', 'uncertain']},
+    'reason': {'type': 'string'},
+    **{key: {'type': 'boolean'} for key in ('foreground_confirmed', 'partition_confirmed', 'controls_confirmed')},
+    'blocking_issues': {'type': 'array', 'items': {'type': 'string'}},
+    'operation_checks': {'type': 'array', 'items': {'type': 'object', 'properties': {
+        'path': {'type': 'string'}, 'action': {'type': 'string'},
+        'field': {'type': 'string', 'enum': ['handling']}, 'eligible': {'type': 'boolean'},
+        'evidence': {'type': 'string'},
+        'affected_paths': {'type': 'array', 'items': {'type': 'string'}},
+    }, 'required': ['path', 'action', 'field', 'eligible', 'evidence', 'affected_paths'], 'additionalProperties': False}},
+}, 'required': ['protocol', 'decision', 'reason', 'foreground_confirmed', 'partition_confirmed',
+    'controls_confirmed', 'blocking_issues', 'operation_checks'], 'additionalProperties': False}
 
 PROMPT = ACTIVE_SURFACE_GUIDANCE + "\n" + CONTROL_ACTION_GUIDANCE + "\n" + """你是既有界面审核角色，检查主Agent新清单是否准确表达当前截图；不执行GUI、不判断历史身份。
 编号由框架管理：新region_ref/element_ref留空是正确的，不能要求补编号或编造引用。parent_ref整数为本报告0起始父行，字符串为已有Region引用；不要把父行序号当全局ID。
@@ -19,8 +35,103 @@ PROMPT = ACTIVE_SURFACE_GUIDANCE + "\n" + CONTROL_ACTION_GUIDANCE + "\n" + """�
 若有repair_review，它只提供同一Attempt/截图的历史候选、意见和实际编辑事实，不是正确答案或新的动作授权。历史路径仅属于随附的原候选，不能直接当当前路径。对照当前图与page_report，在reason逐项说明此前问题已修、仍缺或证据不足；没有再提到不表示已修。继续检查当前全图和新增错误，特别核对replace/remove是否丢掉原本正确的独立控件。缺其他入口时应保留已正确对应的条目并新增缺项；一条确实混写多个按钮才需拆分；原条目错误才替换/移除，不能一概禁止replace。给主Agent的修改路径只使用当前page_report路径；登记不等于执行，不要求新增合同不支持的动作。
 """
 
+PROMPT += """\n使用partition_qualification.v1。分别确认当前前景、分区、全部已报告控件对应；其余身份/来源/动作结果由原检查处理。
+任何遗漏、归属、遮挡、身份或落点依赖不确定放入blocking_issues，不能归为可隔离问题。
+只有独立控件当前操作资格/handling争议可以operation_checks列出：精确到operations数组项的path、action、field=handling、eligible=false、当前可见依据evidence、完整影响范围affected_paths。影响其他操作/定位时必须阻断。
+有独立争议仍输出different，不改为same。没有争议输出same；operation_checks可为空。
+如qualification_gaps附带待复查操作，逐一根据当前图核对；只有新证据确实解除原资格争议才对其当前候选路径写eligible=true，并具体说明证据。不因重启、新截图或新路线假定资格恢复。
+"""
 
-def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_ref='', edit_trace=None):
+
+def operation_paths(report):
+    return {f'/regions/{region_index}/elements/{element_index}/operations/{operation_index}': operation
+        for region_index, region in enumerate(report.regions)
+        for element_index, element in enumerate(region.elements)
+        for operation_index, operation in enumerate(element.operations)}
+
+
+def qualification_gaps(ledger):
+    gaps = {}
+    for event in ledger.events:
+        payload = event['payload']
+        if event['kind'] == 'operation_qualification_isolated':
+            gaps[payload['operation_id']] = payload
+        elif event['kind'] == 'operation_qualification_resolved':
+            gaps.pop(payload['operation_id'], None)
+    return {ref: gap for ref, gap in gaps.items() if ref in ledger.operations}
+
+
+def route_links(ledger):
+    return sorted({(edge.source_state_id, edge.target_state_id, str(edge.action.get('operation_ref', '')))
+        for edge in ledger.transitions if ledger.attempts.get(edge.attempt_id)
+        and ledger.attempts[edge.attempt_id].outcome == 'success'})
+
+
+def active_revisits(ledger):
+    active = set()
+    for event in ledger.events:
+        if event['kind'] == 'qualification_revisit_requested':
+            active.add(event['payload']['operation_id'])
+        elif event['kind'] in {'qualification_revisit_finished', 'operation_qualification_resolved'}:
+            active.discard(event['payload']['operation_id'])
+    return active & qualification_gaps(ledger).keys()
+
+
+def wake_qualification_revisits(ledger):
+    from .region_routes import plan_region_route
+    for operation_id, gap in qualification_gaps(ledger).items():
+        operation = ledger.operations[operation_id]
+        task = ledger.operation_task(operation_id)
+        if task is None or operation.attempt_count or task.status != 'deferred':
+            continue
+        seen = gap.get('route_links', [])
+        for event in ledger.events:
+            if event['kind'] == 'qualification_revisit_requested' and event['payload']['operation_id'] == operation_id:
+                seen = event['payload']['route_links']
+        route = plan_region_route(ledger, current_state_id=ledger.current_state_id, target_region_id=operation.region_id)
+        known = {tuple(link) for link in seen}
+        edges = {edge.transition_id: edge for edge in ledger.transitions}
+        new_route = any((edges[step['evidence_transition_ref']].source_state_id,
+            step['expected_target_state_ref'], step['operation_ref']) not in known for step in route['steps'])
+        if route['status'] != 'ready' or not new_route:
+            continue
+        task.status = 'pending'
+        ledger.event('qualification_revisit_requested', operation_id=operation_id, route=route,
+            route_links=route_links(ledger), reason='New verified route permits observation, not execution')
+
+
+def qualification_report(report, review):
+    checks = {item['path']: item for item in (review or {}).get('operation_checks', [])}
+    return replace(report, regions=[replace(region, elements=[replace(element, operations=[
+        replace(operation, handling='defer', reason=checks[path]['evidence'])
+        if path in checks and not checks[path]['eligible'] else operation
+        for operation_index, operation in enumerate(element.operations)
+        for path in [f'/regions/{region_index}/elements/{element_index}/operations/{operation_index}']])
+        for element_index, element in enumerate(region.elements)])
+        for region_index, region in enumerate(report.regions)])
+
+
+def validate_qualification_dependencies(report, review, ledger, previous_action):
+    for item in (review or {}).get('operation_checks', []):
+        if item['eligible']:
+            continue
+        parts = item['path'].split('/')
+        element = report.regions[int(parts[2])].elements[int(parts[4])]
+        operation = element.operations[int(parts[6])]
+        completed = previous_action and any(action.completed and action.element_ref == element.element_ref
+            for action in previous_action.element_actions)
+        attempt = ledger.attempts.get(previous_action.attempt_ref) if previous_action else None
+        bound = ledger.operations.get(attempt.action.get('operation_ref', '')) if attempt else None
+        if (completed or attempt and bound is None or bound and (
+                bound.element_id == element.element_ref or operation.operation_ref in
+                {bound.operation_id, bound.canonical_operation_id})):
+            raise SettlementContractError(code='PARTITION_RESULT_DEPENDENCY', field_path=item['path'],
+                expected='qualification dispute independent of the pending result', received=item['evidence'],
+                message='争议操作参与当前动作结果，不能局部放行。')
+
+
+def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_ref='', edit_trace=None, gaps=None):
+    cache.pop('qualification', None)
     scope = (attempt_ref, hashlib.sha256(screenshot).hexdigest())
     if cache.get('scope') != scope:
         cache.clear()
@@ -43,11 +154,13 @@ def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_r
                                 'target': op.target} for op in r.region_operations]}
         for i, r in enumerate(report.regions)]}
     key = (json.dumps(proposal, ensure_ascii=False, sort_keys=True),
-           json.dumps(edit_trace or [], ensure_ascii=False, sort_keys=True))
+           json.dumps(edit_trace or [], ensure_ascii=False, sort_keys=True),
+           PROTOCOL, json.dumps(gaps or {}, ensure_ascii=False, sort_keys=True))
     if cache.get('key') == key:
         result = cache['result']
     else:
         payload = {'page_report': proposal}
+        payload['qualification_gaps'] = gaps or {}
         previous = cache.get('reviews', [])
         if previous or edit_trace:
             payload['repair_review'] = {'attempt_ref': attempt_ref, 'image_sha256': scope[1],
@@ -61,7 +174,29 @@ def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_r
         cache.update(key=key, result=result)
     decision = result.get('decision') if isinstance(result, dict) else None
     reason = str(result.get('reason') or '').strip() if isinstance(result, dict) else ''
-    if decision != 'same' or not reason:
+    qualification = None
+    if isinstance(result, dict) and result.get('protocol') == PROTOCOL:
+        paths = operation_paths(report)
+        checks = result.get('operation_checks')
+        valid = (all(result.get(key) is True for key in (
+            'foreground_confirmed', 'partition_confirmed', 'controls_confirmed'))
+            and result.get('blocking_issues') == [] and isinstance(checks, list))
+        seen = set()
+        for item in checks if isinstance(checks, list) else []:
+            path = item.get('path') if isinstance(item, dict) else None
+            if (not isinstance(path, str) or path not in paths or path in seen or item.get('action') != paths[path].action
+                    or item.get('field') != 'handling' or type(item.get('eligible')) is not bool
+                    or not str(item.get('evidence') or '').strip() or item.get('affected_paths') != [path]):
+                valid = False
+            if isinstance(path, str):
+                seen.add(path)
+        disputed = any(item.get('eligible') is False for item in checks or [] if isinstance(item, dict))
+        if valid and reason and ((decision == 'different' and disputed) or (decision == 'same' and not disputed)):
+            qualification = {**deepcopy(result), 'candidate': asdict(report), 'image_sha256': scope[1]}
+            cache['qualification'] = qualification
+        else:
+            decision = 'invalid qualification evidence'
+    if (decision != 'same' and qualification is None) or not reason:
         raise SettlementContractError(code='PARTITION_VISUAL_UNCONFIRMED',
             field_path='page_report', expected='visible functional containers and concrete controls',
             received=str(decision),

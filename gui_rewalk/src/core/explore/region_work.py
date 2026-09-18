@@ -76,7 +76,9 @@ def region_coverage(ledger, region_id, declaration=None):
 
 
 def region_signature(ledger, region_id):
-    return tuple((o.operation_id, o.status, tuple(o.source_occurrence_ids))
+    from .partition_review import active_revisits
+    revisits = active_revisits(ledger)
+    return tuple((o.operation_id, o.status, tuple(o.source_occurrence_ids), o.operation_id in revisits)
                  for o in ledger.operations.values() if o.region_id == region_id)
 
 
@@ -151,6 +153,10 @@ def choose_region_task(scheduler, ledger):
     if not ref or ref not in ledger.regions: return None
     coverage = region_coverage(ledger, ref, scheduler.region_declarations.get(ref))
     in_scope = {row['operation_ref'] for row in coverage['operations'] if row['status'] == 'pending'}
+    from .partition_review import active_revisits
+    revisits = active_revisits(ledger)
+    in_scope.update(row['operation_ref'] for row in coverage['operations'] if row['status'] == 'blocked_unclassified'
+        and any(ref in revisits for ref in row['bindings']))
     candidates = [t for t in ledger.tasks.values() if t.kind == 'explore_operation' and t.status in {'active','pending'}
                   and t.operation_id in ledger.operations and ledger.operations[t.operation_id].region_id == ref
                   and (ledger.operations[t.operation_id].canonical_operation_id or t.operation_id) in in_scope]
@@ -160,7 +166,7 @@ def choose_region_task(scheduler, ledger):
         binding = current_operation_binding(ledger, op.operation_id)
         if binding is not None and binding.status != 'deferred': return 0
         route = plan_region_route(ledger,current_state_id=ledger.current_state_id,
-                                  target_region_id=ref,target_operation_id=op.operation_id)
+                                  target_region_id=ref,target_operation_id='' if op.operation_id in revisits else op.operation_id)
         return len(route['steps']) if route['status']=='ready' else 10**9
     if candidates:
         exits = scheduler.region_declarations.get(ref, {}).get('exit_operations', ())

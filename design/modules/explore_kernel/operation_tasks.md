@@ -1,5 +1,7 @@
 # 内部 Operation Task 与探索焦点
 
+2026-09-18：本地资格隔离的Task保持deferred，不进入无条件deferred兜底选择；新的可达路线证据可把原Task唤醒为pending用于复查，Operation仍受限。工作Region保持原硬边界，路线服务复查，显式next_operation_ref不能绕过当前绑定资格。原审核解除后沿同Task/图谱执行，已有成功与未知结果不重写。路径及恢复用例见region_work.md。
+
 2026-09-17 连续范围核对：工作Region的共享coverage已无pending直属义务时，先调用既有choose_region_task记complete/blocked，再保留未完成的子页面survey；不能让子清点把已结束父范围挂住。准备动作的task_result直接使用SettlementResult.task_refs，实际操作成功不冒领焦点完成，别名与代表覆盖沿原结算。
 
 2026-09-17 自主推进衔接：runtime依据pending、fresh位置确认、当前适用绑定与原Region路线给出settle/observe/execute/navigate/prepare阶段，工作Region不由模型重新选择。已有路线优先复用证据点击锚点；没有锚点由主Agent定位程序选定的第一步。相同位置/任务/知识下查询不重复扩展；无绑定时转导航/有界准备，继续查询而无新条件则仅defer当前目标并交回现有同区调度。待结算、位置不可信或仍有报告纠正时不进行这种局部释放；gap保留，不能假complete。

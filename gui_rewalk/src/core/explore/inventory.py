@@ -429,6 +429,7 @@ def apply_page_report(
     state_id: str,
     report: PageReport,
     screenshot_ref: str = "",
+    qualification_review: Optional[dict] = None,
 ) -> InventoryResult:
     """Merge one current-frame inventory update transactionally.
 
@@ -455,7 +456,35 @@ def apply_page_report(
     reported_occurrences: List[RegionOccurrence] = []
     reported: set[Tuple[str, ...]] = set()
 
-    for region_report in report.regions:
+    from .partition_review import qualification_gaps, route_links, active_revisits
+    gaps = qualification_gaps(staged)
+    checks = {item['path']: item for item in (qualification_review or {}).get('operation_checks', [])}
+
+    def qualify(operation, path, explicit_ref):
+        gap = gaps.get(operation.operation_id)
+        check = checks.get(path)
+        if check is not None and not check['eligible']:
+            staged.event('operation_qualification_isolated', operation_id=operation.operation_id,
+                state_id=state_id, variant_id=operation.variant_id, region_id=operation.region_id,
+                canonical_operation_id=operation.canonical_operation_id,
+                screenshot_ref=screenshot_ref, evidence=check['evidence'], path=path,
+                review=qualification_review, route_links=route_links(staged))
+            gap = {'evidence': check['evidence']}
+        elif (gap and check and check['eligible'] and explicit_ref
+                and check['evidence'] != gap['evidence'] and operation.attempt_count == 0):
+            staged.event('operation_qualification_resolved', operation_id=operation.operation_id,
+                state_id=state_id, screenshot_ref=screenshot_ref, evidence=check['evidence'],
+                previous_evidence=gap['evidence'], review=qualification_review)
+            gap = None
+        if gap and operation.status != 'verified':
+            operation.status = 'deferred'
+            operation.reason = gap['evidence']
+            _ensure_operation_task(staged, operation, state_id=state_id)
+            if operation.operation_id in active_revisits(staged):
+                staged.event('qualification_revisit_finished', operation_id=operation.operation_id,
+                    reason='Current review did not resolve qualification; gap retained')
+
+    for region_index, region_report in enumerate(report.regions):
         occurrence = _find_occurrence(staged, state_id, region_report)
         if region_report.region_ref and occurrence is None:
             return InventoryResult(False, ledger, issue=(
@@ -503,7 +532,7 @@ def apply_page_report(
         reported_region_ids.append(occurrence.region_id)
         reported_occurrences.append(occurrence)
 
-        for element_report in region_report.elements:
+        for element_index, element_report in enumerate(region_report.elements):
             element = _find_element(staged, variant.variant_id, element_report)
             if element_report.element_ref and element is None:
                 return InventoryResult(False, ledger, issue=(
@@ -540,7 +569,7 @@ def apply_page_report(
             for item in element_report.operations:
                 key = _key(item.action), _key(item.direction)
                 action_counts[key] = action_counts.get(key, 0) + 1
-            for operation_report in element_report.operations:
+            for operation_index, operation_report in enumerate(element_report.operations):
                 signature = (
                     _key(region_report.name), _key(element_report.name),
                     *_operation_signature(
@@ -569,6 +598,8 @@ def apply_page_report(
                     )
                 except ValueError as exc:
                     return InventoryResult(False, ledger, issue=str(exc))
+                qualify(operation, f'/regions/{region_index}/elements/{element_index}/operations/{operation_index}',
+                    bool(element_report.element_ref and operation_report.operation_ref))
                 observed.append(operation.operation_id)
 
         action_counts: dict[Tuple[str, str], int] = {}

@@ -1,5 +1,7 @@
 # GUI-ReWalk → Claude 新对话交接
 
+2026-09-18：原分区角色支持独立handling争议隔离；沿Operation/Task/events保留缺口，新可信路线可触发原Task复查，恢复后声明重建、原审核解限再执行。贯穿假环境2/3→3/3及不解限反例通过；200项快速回归通过，2项基线失败另证。Luna保存帧1HTTP通过局部准入；VLC实机5HTTP/0GUI漏项耗尽，Media仍1/3；Clock9HTTP/1GUI打开城市搜索成功，r2为1/2 blocked，r3已选但返回未执行，剩余请求不足以可靠结算而停。当前Clock为城市搜索+键盘，无pending；没有实机补探成功。详见artifacts/partial_admission_20260918_01/ASTRA_REVIEW.md及to_astra同名包。
+
 2026-09-17 本轮收尾：提交 `e850db1f` 移除待结算路径以同尺寸像素一致自动判定点击/滚动 `no_effect` 的逻辑；证据不足保留 `uncertain`，交付错误和结构化落点审核仍生效。聚焦回归 60 passed，未启动实机；既有 VLC 停止证据和 Media 1/3 状态不变。
 
 2026-09-17 自主推进首轮：现有runtime新增程序阶段判定及查询→导航/准备→局部暂挂衔接，复用Region调度与独立清单gap；位置/动作结果不可信仍停止相应应用。四个授权代表应用同一冻结核心版本顺序运行，60模型HTTP、8次遍历GUI投递：VLC退出原查询死循环并返回Media（仍1/3）；Calc一目标成功、另一回执矛盾停止；Clock完成单入口工具栏r1，经一次安全暂挂干预后在另一Region成功打开Settings；Android Settings完成两次调查滚动后到限。没有证明全应用或完全无人监督遍历。最终129项聚焦测试通过；实跑后的非法查询分类/新条件重查及提示清理仅离线验证。结果见artifacts/autonomous_flow_20260917_01/ASTRA_REVIEW.md。锁定清单34个应用中4个已尝试、30个未运行，跨应用组合另计；两个保存/投递补丁仍暂停。

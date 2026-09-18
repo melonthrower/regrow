@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-18：原分区Reviewer增加`partition_qualification.v1`，仅在前景/分区/控件对应确认且无必要依赖冲突时隔离独立handling争议；different原样保留。缺口沿现有Operation/Task及events保存，不改ledger schema；新可信路线可唤醒原Task返回复查，当前资格必须经原审核解除后才能投递。普通恢复保留缺口，声明从原运行配置重建。见[清单合同](modules/explore_kernel/page_inventory.md)及[Region工作范围](modules/explore_kernel/region_work.md)。假环境贯穿2/3→保存恢复→原图返回→3/3通过，不能当实机补探成功。
+
 2026-09-17 连续范围补齐（离线137项通过，实跑待本批结果）：拦截同源uncertain动作盲重发；服务动作回执采用原结算task_refs；父范围零pending时先结算/暂挂，再独立处理子survey。复用现有主链与覆盖函数，无新模块/状态枚举/审核角色。
 
 2026-09-17 自主推进首轮：现有runtime新增程序阶段判定及查询→导航/准备→局部暂挂衔接，复用Region调度与独立清单gap；位置/动作结果不可信仍停止相应应用。四个授权代表应用同一冻结核心版本顺序运行，60模型HTTP、8次遍历GUI投递：VLC退出原查询死循环并返回Media（仍1/3）；Calc一目标成功、另一回执矛盾停止；Clock完成单入口工具栏r1，经一次安全暂挂干预后在另一Region成功打开Settings；Android Settings完成两次调查滚动后到限。没有证明全应用或完全无人监督遍历。最终129项聚焦测试通过；实跑后的非法查询分类/新条件重查及提示清理仅离线验证。结果见artifacts/autonomous_flow_20260917_01/ASTRA_REVIEW.md。锁定清单34个应用中4个已尝试、30个未运行，跨应用组合另计；两个保存/投递补丁仍暂停。

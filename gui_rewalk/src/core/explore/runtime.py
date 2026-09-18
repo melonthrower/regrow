@@ -570,7 +570,7 @@ class ExplorationRuntime:
                 or attempt.action.get("operation_ref") not in baseline.operations
                 or turn.previous_action.attempt_ref != attempt.attempt_id):
             return False
-        if getattr(error, 'code', '') == 'PARTITION_VISUAL_UNCONFIRMED':
+        if getattr(error, 'code', '') in {'PARTITION_VISUAL_UNCONFIRMED', 'PARTITION_RESULT_DEPENDENCY'}:
             # A foreground/partition dispute is not an independent missing item.
             return False
         if callable(getattr(self.agent, 'review_known_state', None)):
@@ -1243,6 +1243,13 @@ class ExplorationRuntime:
         operation = self.ledger.operations.get(task.operation_id) if task else None
         if operation is None:
             return {**result, 'phase':'observe', 'instruction':'补充本次需要的观察；不要求无关清单全部完整。'}
+        from .partition_review import qualification_gaps
+        if operation.operation_id in qualification_gaps(self.ledger):
+            route = plan_region_route(self.ledger, current_state_id=self.ledger.current_state_id,
+                target_region_id=operation.region_id)
+            return {**result, 'phase': 'navigate' if route['status'] == 'ready' else 'observe',
+                'route': route, 'qualification_gap': qualification_gaps(self.ledger)[operation.operation_id],
+                'instruction': '沿可信路线复查目标Region；到达后提交带已有owner/co的当前清单，由原审核核对新资格证据。路线或新截图不解除限制，不执行争议操作。'}
         binding = current_operation_binding(self.ledger, operation.operation_id)
         unresolved = self._unconfirmed_current_binding(binding.operation_id) if binding else None
         if unresolved is not None:
@@ -1718,6 +1725,9 @@ class ExplorationRuntime:
         return distance_squared <= DETOUR_POINT_REPEAT_RADIUS_1000 ** 2
 
     def _validate_action(self, task: Optional[Task], action: ActionRequest) -> str:
+        from .partition_review import qualification_gaps
+        if action.operation_ref in qualification_gaps(self.ledger):
+            return '当前本地操作资格仍有审核缺口；先复查身份和资格，不能投递。'
         operation = self.ledger.operations.get(action.operation_ref)
         declaration = getattr(getattr(self, 'scheduler', None), 'region_declarations', {}).get(
             operation.region_id if operation else '', {})
@@ -2350,18 +2360,25 @@ class ExplorationRuntime:
                 continue
 
             try:
-                from .partition_review import verify_partition
+                from .partition_review import verify_partition, qualification_gaps, validate_qualification_dependencies
                 if not hasattr(self, "partition_review_cache"):
                     self.partition_review_cache = {}
                 repair_base = getattr(self, "report_repair_base", None)
+                active_qualification_gaps = qualification_gaps(self.ledger)
                 partition_reason = None if getattr(self, "defer_partition_review", False) else verify_partition(self.agent, report=turn.page_report,
                     screenshot=screenshot, cache=self.partition_review_cache,
                     attempt_ref=self.pending_attempt_id, edit_trace=partition_edits,
-                    force=repair_base is not None and repair_base[:2] == (self.pending_attempt_id, screenshot))
+                    force=bool(active_qualification_gaps) or repair_base is not None and repair_base[:2] == (self.pending_attempt_id, screenshot),
+                    gaps=active_qualification_gaps)
+                qualification_review = self.partition_review_cache.get('qualification') if partition_reason else None
+                if qualification_review:
+                    validate_qualification_dependencies(turn.page_report, qualification_review, self.ledger, turn.previous_action)
+                    self.ledger.event('partition_qualification_reviewed', screenshot_ref=frame_ref,
+                        attempt_ref=self.pending_attempt_id, review=qualification_review)
                 if partition_reason:
                     self.pending_report_correction.pop('unresolved_inventory', None)
                     self.retained_partition_screen = None
-                    self.ledger.event("partition_visually_confirmed",
+                    self.ledger.event("partition_partially_admitted" if qualification_review and qualification_review['decision'] == 'different' else "partition_visually_confirmed",
                         screenshot_ref=frame_ref, reason=partition_reason)
             except (OSError, TypeError, ValueError) as exc:
                 if bind_screen(self.ledger, turn.screen, screenshot_ref=frame_ref).ok:
@@ -2496,9 +2513,13 @@ class ExplorationRuntime:
                 report_baseline.attempts[self.pending_attempt_id].after_ref = (
                     self.ledger.attempts[self.pending_attempt_id].after_ref)
             page_report = turn.page_report
+            if page_report is not None and qualification_review:
+                from .partition_review import qualification_report
+                page_report = qualification_report(page_report, qualification_review)
             rediscovering = getattr(
                 self, "resume_region_rediscovery_required", False)
             if (rediscovering and page_report is not None and not location.created_state
+                    and not active_qualification_gaps and not qualification_review
                     and self.ledger.states[location.state_id].survey_complete
                     and any(r.elements or r.region_operations for r in page_report.regions)):
                 self.ledger.event("resume_known_state_inventory_ignored", state_id=location.state_id,
@@ -2597,6 +2618,7 @@ class ExplorationRuntime:
                     state_id=self.ledger.current_state_id,
                     report=page_report,
                     screenshot_ref=frame_ref,
+                    qualification_review=qualification_review,
                 )
                 if not inventory.ok:
                     self._reject_observation_report(

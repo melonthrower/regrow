@@ -36,13 +36,15 @@ def current_operation_binding(
         return None
     stable_ref = operation_identity_ref(ledger, source.operation_id)
     matches: List[Operation] = []
+    from .partition_review import qualification_gaps
+    isolated = qualification_gaps(ledger)
     seen: set[str] = set()
     for occurrence in ledger.state_occurrences(current_state_id):
         if occurrence.region_id != source.region_id:
             continue
         for candidate in ledger.occurrence_operations(
                 occurrence.occurrence_id):
-            if (candidate.operation_id in seen
+            if (candidate.operation_id in seen or candidate.operation_id in isolated
                     or operation_identity_ref(
                         ledger, candidate.operation_id) != stable_ref
                     or candidate.action != source.action

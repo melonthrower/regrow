@@ -176,6 +176,10 @@ def retrieve_controls(ledger, query, limit: int = 4) -> list[dict]:
                 'parameter_summary': op.parameter_summary, 'observed_result': op.result,
                 'known_target_state_refs': targets, 'screenshot_ref': state.screenshot_ref,
                 'historical': True}
+        from .partition_review import qualification_gaps
+        gap = qualification_gaps(ledger).get(oid)
+        if gap:
+            card.update(qualification='unconfirmed', executable=False, qualification_evidence=gap['evidence'])
         if json_bytes(cards + [card]) > 8000:
             continue
         cards.append(card); seen.add(op.canonical_operation_id)

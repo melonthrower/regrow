@@ -833,17 +833,11 @@ class ExplorationRuntime:
                 unbound_action
                 and (self.ledger.current_state_id != attempt.source_state_id
                      or any(effect.get("cause") == "action" for effect in report.region_effects or ())))
-            unbound_observed_progress = bool(
-                unbound_action
-                and attempt.purpose in {"route", "recover"}
-                and report.function_info
-            )
             report = replace(
                 report,
                 outcome=(
                     "success" if (
-                        settled_operation_refs or unbound_visible_effect
-                        or unbound_observed_progress) else
+                        settled_operation_refs or unbound_visible_effect) else
                     "uncertain"
                 ),
                 task_result="completed" if primary_completed else "retry",

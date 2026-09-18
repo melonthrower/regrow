@@ -177,3 +177,25 @@ def test_legitimate_same_state_change_is_not_rejected(tmp_path, reported_effect)
 
     assert attempt.outcome == ("success" if reported_effect else "uncertain")
     assert runtime.pending_attempt_id == ""
+
+
+def test_unbound_navigation_can_settle_structured_same_state_progress(tmp_path):
+    before, after = _a8_frames()
+    runtime, attempt, _task = _unbound_back_runtime(tmp_path, before=before)
+    turn = parse_turn(
+        _turn(
+            screen=_known_screen(),
+            previous={
+                "attempt_ref": "a8",
+                "element_actions": [], "region_actions": [],
+                "function_info": [{"region_ref": "r1", "memory": "键盘已收起，搜索前景仍可见。"}],
+                "region_effects": [], "parameter_info": None,
+                "reason": "返回动作产生了可观察的同 State 前景进展。",
+            },
+        ),
+        has_pending_action=True,
+        pending_attempt_id="a8",
+    )
+    runtime._settle_pending(turn, screenshot=after, frame_ref="after.png")
+    assert attempt.outcome == "success"
+    assert runtime.pending_attempt_id == ""

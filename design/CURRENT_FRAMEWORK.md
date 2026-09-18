@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-18 新运行风险：用户授权取消实验runner人工release后的四路覆盖批次已启动，核心冻结5c8d4ccb未变。VS Code空白启动画面被原生流程接受为complete，不能作为完整图；桌面窗口类通过不保证实际可见前景未被其他应用弹层遮挡。启动失败样本和隔离边界见`artifacts/coverage100_20260918_01/startup_audit.json`及`SERVER_HANDOFF.md`。本批仍在后台，不预报全应用验收。
+
 2026-09-18 协议修复：`contracts.submission_contract`统一阶段、状态栏、编辑Schema及解析；缓存编辑先退出才重判位置。分区协议v3按角色传reason/权威scope并隔离缓存，Reviewer合同错误回原角色；未恢复通用几何输入。`owner_confirmation.v1`在原绑定器中接受当前唯一候选的视觉确认，旧owner格式保留，失效/歧义拒投。离线105项聚焦检查通过，实机结果另见`artifacts/protocol_live_20260918_01/ASTRA_REVIEW.md`；不代表全应用或下游采集验收。
 
 2026-09-18：Region身份提案在Operation审核前复用原合并校验作副本预检；当前候选显式携带已有父子不可折叠约束。独立遗漏整屏框拒绝反馈具体字段，未放宽准入。78项聚焦离线测试通过，原始两处非法提案各避免一次无效依赖审核；没有新实机通过声明。小批历史导航数据、仍未验证的Clock收尾/VLC局部证据及授权边界见`artifacts/overhead_data_20260918_01/ASTRA_REVIEW.md`。

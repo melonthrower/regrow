@@ -1,5 +1,11 @@
 # 服务器续接工作
 
+2026-09-18 最新运行中：用户明确取消逐动作人工 release，只做启动检查后后台运行。`artifacts/coverage100_20260918_01/` 固定29个候选应用（20移动/9桌面），每应用100实际模型HTTP、100底层GUI、3600秒；合计HTTP上限2900，不恢复旧200/24共享限额。四队列复用5006、5007、emulator-5690/5692，主进程初始PID2149054；续接先读`batch_status.json`、`queue_*.json`、各应用`status.json/http.json/primitives.json`，不要重复启动或重置额度。核心从5c8d4ccb冻结并实际从`frozen_source`导入，未改用户代码；runner逐应用留副本。
+
+启动检查：Tasks/Joplin正常首屏且发生无人工放行的实际动作；GIMP及Tasks后续清单纠错耗尽，其他队列继续。Camera自行NEXT一次后原前景门禁停在定位权限页，未观察到授权；Impress被旧Calc Data Form遮挡，主Agent正确报external_app、零探索GUI；Calc随后仍因启动目标不可信停止。VS Code空白首帧被原生流程误报complete，必须隔离，不能当完整图。启动检查共发出三个STOP标记，部分此前已自然停止；不声称全程无人干预或零错误。后续非VLC桌面runner改用原raw截图，仅VLC沿用已验证的Expose准备，框架核心未变；版本差异见`startup_audit.json`和各runner副本。
+
+后台四队列结束后由`finalize.py`自动编译局部图、按本轮增量生成`ASTRA_REVIEW.md/summary.json/各应用EXECUTION.md`，脱敏打包到`to_astra/coverage100_20260918_01/coverage100.zip`。此处是预计产物路径，启动交接时尚未生成；自动账本初审不代替后续截图人工审阅。普通纠正失败不现场改核心，不续期；缺包/安全离线起点等五个应用及跨应用组合保留在台账。根盘普通用户可用0、/data预检约75GiB，未新建VM、未清理历史或推送。
+
 2026-09-18 V2最新停点：Clock使用原emulator-5690，真实账本`artifacts/traversal_v2_20260918_01/clock2/explore/`，s3 Settings、无pending；VLC使用原容器，账本同批`vlc/explore/`，s7/r14 Open Media、无pending。40HTTP/4GUI额度已耗尽，下一批需另有明确额度，fresh恢复，不重放旧a9/a11。Clock r3账面5/5含旧辅助a9；原r2仍1/2暂挂，VLC Media仍1/3。未改城市/闹钟/设置。根盘仍满，/data可写；原生85通过1既有排除，恢复补结算及漏项隔离的完整链仅离线验证。报告及打包入口见`artifacts/traversal_v2_20260918_01/ASTRA_REVIEW.md`。
 
 2026-09-18最新：partial_admission_20260918_01使用原VLC5006、Android emulator-5690。VLC fresh恢复清单遗漏耗尽，0GUI，仍是Open Media弹窗，账本当前位置未确认；不要依据旧s2直接点击。Clock成功打开城市搜索，最后可信s5，键盘可见、无pending；拟Back尚未投递，9/10HTTP时为落点审核预留不足而停止。r2为1/2 blocked，r3已选，未添加城市/改设置。恢复源分别为本批vlc/explore、clock_android_env/explore，旧源和未知Attempt均保留。根盘仍满，/data与VLC guest小量fsync通过；Android使用既有guiwalk-android Python，测试Python缺absl不可用于连接。局部准入/持久gap/图回访贯穿只有假环境成功，详见本批ASTRA_REVIEW。

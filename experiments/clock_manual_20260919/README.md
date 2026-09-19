@@ -2,6 +2,7 @@
 
 - [遍历prompt/](遍历prompt/README.md)：按功能拆分的固定指令、独立输出 Schema。
 - [assemble.py](assemble.py)：从截图和显式提供记录组装动态上下文，不推断页面内容。
+- [LUNA_RECORDING.md](LUNA_RECORDING.md)：独立 Luna 输出及 Region 图证据目录 `luna_runs/clock_region_20260919_01/`，已准备、未运行。
 - records/000_environment/：启动与清理证据副本，原件保留。
 - records/001_first_screen/：原计划首屏实机观察，尚未执行。
 - records/002_prompt_separation/：此次拆分、保存帧测试和人工核对。

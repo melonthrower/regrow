@@ -1,5 +1,7 @@
 # 报告纠正流程
 
+2026-09-18：分区Reviewer连续返回非法合同后，不再把全部纠正机会耗尽在Reviewer自身并直接结束当前页。运行时保留候选未修改事实和Reviewer的具体合同线索，向主Agent发送一次带截图核对要求的纠正回执；主Agent可提交最小清单编辑或保留争议缺口，GUI动作、正式发布和结算仍由框架控制。该转交不把非法Reviewer意见当作审核通过，也不增加无界重试。
+
 2026-09-18：阶段提交要求由`contracts.submission_contract`产生，编辑轮不叠加普通结算修法；未知异常标为unclassified，不虚构previous_action字段。分区Reviewer自己的格式/协议/互斥证据错误返回原Reviewer，沿用共享预算；真实视觉拒绝仍交主Agent。编辑应用事实分为整批未应用、已改暂存候选、最终发布，不用“部分接受”代替暂存。替代GUI投递后撤下旧动作提案修正任务，保留历史拒绝和新动作证据。
 
 2026-09-18：新分区协议允许仅独立handling争议在不耗尽纠错前进入受限清单；不使用`_settle_with_deferred_inventory`替新State绕过审核。原State/来源/结算检查照常执行，争议参与pending结果则拒绝；无owner待结算动作无法证明独立时也拒绝。原different及候选保留，旧输出不作新证明。身份、遗漏、归属、结果矛盾继续原有限纠正；Calc真实矛盾回执离线仍uncertain，无新GUI。

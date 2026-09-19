@@ -12,3 +12,5 @@
 工作目录 /data/shenghonghui/projects/GUI-ReWalk，设备 emulator-5690。清理后独立建账；历史保存帧仅用于 prompt 测试，不能作为当前设备状态或新遍历成果。这里是试验方案，不是正式框架当前合同。
 
 首轮实机观察：luna_runs/clock_region_20260919_01 已停在1次Luna回复，2 Region/7控件候选、0 GUI；原图/控件图/图标图及图快照已保存，人工检查见 records/003_clock_first_luna/REPORT.md。
+
+首次动作已执行：Luna自主选择三点菜单，1次tap后新增溢出菜单Region及5入口；本运行累计3模型请求/1GUI，停在菜单。人工核对见records/004_clock_first_action/REPORT.md，背景交互范围仍未验证。

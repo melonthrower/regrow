@@ -1,0 +1,58 @@
+{
+  "type": "object",
+  "properties": {
+    "control_ref": {
+      "type": "string"
+    },
+    "region_ref": {
+      "type": "string"
+    },
+    "target": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "expected_change": {
+      "type": "string"
+    },
+    "data_effect": {
+      "type": "string"
+    },
+    "action": {
+      "type": "string",
+      "enum": [
+        "tap",
+        "none"
+      ]
+    },
+    "x": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "y": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "uncertainty": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "control_ref",
+    "region_ref",
+    "target",
+    "reason",
+    "expected_change",
+    "data_effect",
+    "action",
+    "x",
+    "y",
+    "uncertainty"
+  ],
+  "additionalProperties": false
+}

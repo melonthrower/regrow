@@ -332,8 +332,18 @@ def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_r
                 if isinstance(check, dict) and type(check.get('eligible')) is not bool:
                     field_path = f'operation_checks[{index}].eligible'
                     detail = f'收到{check.get("eligible")!r}，期望boolean；eligible是当前前提与scope内的执行资格。'
+                elif isinstance(check, dict):
+                    missing = [key for key in SCHEMA['properties']['operation_checks']['items']['required'] if key not in check]
+                    if missing:
+                        field_path = f'operation_checks[{index}]'
+                        detail = f"Reviewer的operation_checks[{index}]缺少 {', '.join(missing)}；补齐审核证明，不要求主Agent修改清单。"
             omissions = result.get('omission_checks')
             for index, omission in enumerate(omissions if isinstance(omissions, list) else []):
+                if isinstance(omission, dict):
+                    missing = [key for key in SCHEMA['properties']['omission_checks']['items']['required'] if key not in omission]
+                    if missing:
+                        field_path = f'omission_checks[{index}]'
+                        detail = f"Reviewer的omission_checks[{index}]缺少 {', '.join(missing)}；补齐局部独立性证明，不要求主Agent修改清单。"
                 if isinstance(omission, dict) and omission.get('box_1000') == [0, 0, 1000, 1000]:
                     field_path = f'omission_checks[{index}].box_1000'
                     detail = f'omission_checks[{index}].box_1000收到整屏框；需要真实局部边界及独立性证据，不得编造。'

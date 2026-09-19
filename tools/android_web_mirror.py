@@ -92,12 +92,18 @@ def _page(refresh_ms: int) -> bytes:
 <meta charset=\"utf-8\">
 <title>Android mirror</title>
 <style>
-body {{ font-family: sans-serif; margin: 12px; }}
-#frame {{ display: block; max-width: 100%; touch-action: none; user-select: none; }}
-button {{ margin: 8px 8px 8px 0; padding: 8px 14px; }}
+html, body {{ height: 100%; margin: 0; }}
+body {{ font-family: sans-serif; box-sizing: border-box; padding: 8px;
+       display: flex; flex-direction: column; gap: 8px; align-items: center; }}
+#controls {{ flex: 0 0 auto; display: flex; gap: 8px; }}
+#screen {{ flex: 1 1 0; min-height: 0; width: 100%; display: flex;
+           align-items: center; justify-content: center; }}
+#frame {{ display: block; width: auto; height: auto; max-width: 100%; max-height: 100%;
+          touch-action: none; user-select: none; }}
+button {{ padding: 6px 12px; }}
 </style>
-<button data-key=\"back\">Back</button><button data-key=\"home\">Home</button><button data-key=\"recents\">Recents</button>
-<img id=\"frame\" alt=\"Android screen\">
+<div id=\"controls\"><button data-key=\"back\">Back</button><button data-key=\"home\">Home</button><button data-key=\"recents\">Recents</button></div>
+<div id=\"screen\"><img id=\"frame\" alt=\"Android screen\"></div>
 <script>
 const image = document.querySelector('#frame');
 let start = null;

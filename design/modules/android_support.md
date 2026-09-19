@@ -94,6 +94,11 @@ address or `localhost`. `GET /` serves the single-page mirror, `GET /frame.png`
 uses `adb -s <serial> exec-out screencap -p`, and the page refreshes at the
 bounded `--refresh-ms` interval.
 
+The mirror fits the full frame inside the available browser width and height,
+with a separate toolbar above it. Display scaling preserves aspect ratio;
+screenshots retain their original pixels and input coordinates are mapped from
+the displayed image bounds back to its natural dimensions.
+
 The browser can submit only JSON integer tap/swipe coordinates and the three
 fixed Back/Home/Recents key names. The service rejects malformed, out-of-range,
 or extra fields and maps accepted requests to fixed argv ADB commands; it does

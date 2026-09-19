@@ -2522,7 +2522,9 @@ class ExplorationRuntime:
                     run_scope=self._partition_scope(turn.page_report, context), corrections=self._report_budget())
                 qualification_review = self.partition_review_cache.get('qualification') if partition_reason else None
                 if qualification_review:
-                    validate_qualification_dependencies(turn.page_report, qualification_review, self.ledger, turn.previous_action)
+                    validate_qualification_dependencies(
+                        turn.page_report, qualification_review, self.ledger,
+                        turn.previous_action, current_screen=turn.screen)
                     self.ledger.event('partition_qualification_reviewed', screenshot_ref=frame_ref,
                         attempt_ref=self.pending_attempt_id, review=qualification_review)
                 if partition_reason:

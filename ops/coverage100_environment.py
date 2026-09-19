@@ -44,6 +44,8 @@ class FreshEnvironment:
     grpc_port: Optional[int] = None
     container: str = ""
     process: Optional[subprocess.Popen] = None
+    log_path: Optional[Path] = None
+    log_stream: object = None
 
     def config(self) -> Dict[str, object]:
         result = {"platform": "desktop" if self.kind == "desktop" else "android",
@@ -56,6 +58,10 @@ class FreshEnvironment:
 
     def cleanup(self) -> None:
         if self.kind == "desktop" and self.container:
+            if self.log_path is not None:
+                with self.log_path.open("a", encoding="utf-8") as stream:
+                    subprocess.run(["docker", "logs", "--tail", "200", self.container],
+                                   stdout=stream, stderr=subprocess.STDOUT, check=False)
             subprocess.run(["docker", "rm", "-f", self.container],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            check=False)
@@ -66,10 +72,13 @@ class FreshEnvironment:
             except subprocess.TimeoutExpired:
                 self.process.kill()
                 self.process.wait(timeout=15)
+        if self.log_stream not in (None, subprocess.DEVNULL):
+            self.log_stream.close()
 
 
 def start_fresh_desktop(*, name: str, qcow: str = "/tmp/System_seeded_v2.qcow2",
-                        image: str = "happysixd/osworld-docker", timeout: float = 180) -> FreshEnvironment:
+                        image: str = "happysixd/osworld-docker", timeout: float = 180,
+                        log_path: Optional[Path] = None) -> FreshEnvironment:
     """Start a new seeded desktop container with a new storage volume."""
     control, vnc, vlc, chrome = (_free_port() for _ in range(4))
     command = ["docker", "run", "-d", "--rm", "--name", name,
@@ -78,7 +87,7 @@ def start_fresh_desktop(*, name: str, qcow: str = "/tmp/System_seeded_v2.qcow2",
                "-p", f"127.0.0.1:{control}:5000", "-p", f"127.0.0.1:{vnc}:8006",
                "-p", f"127.0.0.1:{vlc}:8080", "-p", f"127.0.0.1:{chrome}:9222", image]
     container = subprocess.check_output(command, text=True).strip()
-    environment = FreshEnvironment("desktop", control, container=container)
+    environment = FreshEnvironment("desktop", control, container=container, log_path=log_path)
     try:
         import requests
         _wait(lambda: requests.get(f"http://127.0.0.1:{control}/screenshot", timeout=5).status_code == 200,
@@ -90,7 +99,7 @@ def start_fresh_desktop(*, name: str, qcow: str = "/tmp/System_seeded_v2.qcow2",
 
 
 def start_fresh_android(*, avd: str = "guitraverse_mobile_seed", feature_vulkan: bool = True,
-                        timeout: float = 180) -> FreshEnvironment:
+                        timeout: float = 180, log_path: Optional[Path] = None) -> FreshEnvironment:
     """Start a disposable read-only emulator process from the seeded AVD."""
     port = _free_port()
     while port % 2:
@@ -101,15 +110,27 @@ def start_fresh_android(*, avd: str = "guitraverse_mobile_seed", feature_vulkan:
                "-port", str(port), "-grpc", str(grpc)]
     if feature_vulkan:
         command.extend(["-feature", "-Vulkan"])
-    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    if log_path is not None:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_stream = log_path.open("w", encoding="utf-8")
+    else:
+        log_stream = subprocess.DEVNULL
+    process = subprocess.Popen(command, stdout=log_stream, stderr=subprocess.STDOUT,
                                start_new_session=True)
-    environment = FreshEnvironment("android", port, grpc_port=grpc, process=process)
+    environment = FreshEnvironment("android", port, grpc_port=grpc, process=process,
+                                   log_path=log_path, log_stream=log_stream)
     serial = f"emulator-{port}"
     try:
-        _wait(lambda: subprocess.run([str(ADB), "-s", serial, "shell", "getprop", "sys.boot_completed"],
-                                     capture_output=True, text=True, check=False,
-                                     timeout=10).stdout.strip() == "1", timeout,
-              f"fresh Android emulator {serial} did not boot")
+        def ready():
+            if process.poll() is not None:
+                raise RuntimeError(f"fresh Android emulator exited with code {process.returncode}")
+            try:
+                result = subprocess.run([str(ADB), "-s", serial, "shell", "getprop", "sys.boot_completed"],
+                                        capture_output=True, text=True, check=False, timeout=10)
+            except subprocess.TimeoutExpired:
+                return False
+            return result.stdout.strip() == "1"
+        _wait(ready, timeout, f"fresh Android emulator {serial} did not boot")
         subprocess.run([str(ADB), "-s", serial, "shell", "settings", "put", "system", "pointer_location", "0"], check=False)
         subprocess.run([str(ADB), "-s", serial, "shell", "settings", "put", "system", "show_touches", "0"], check=False)
     except Exception:

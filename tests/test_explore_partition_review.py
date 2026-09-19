@@ -153,6 +153,28 @@ def test_independent_omission_can_coexist_with_unrelated_pending_action():
     validate_qualification_dependencies(candidate, reply, _seed_ledger(), previous)
 
 
+def test_cross_page_omission_uses_real_source_attempt_not_landing_owner():
+    from dataclasses import replace
+    from .explore_fixtures import _seed_ledger
+    from gui_rewalk.src.core.explore.partition_review import validate_qualification_dependencies
+    original = report()
+    candidate = original
+    reply = omission_reply()
+    previous = parse_turn(_turn(screen=_known_screen(), previous={
+        'attempt_ref': 'a1', 'element_actions': [{'element_ref': 'el1', 'action': 'click', 'completed': True}],
+        'region_actions': [], 'function_info': [], 'parameter_info': None,
+        'region_effects': [], 'reason': 'Archive navigation completed'}),
+        has_pending_action=True, pending_attempt_id='a1').previous_action
+    from gui_rewalk.src.core.explore.models import ActionAttempt
+    ledger = _seed_ledger()
+    ledger.attempts['a1'] = ActionAttempt(
+        attempt_id='a1', task_id='', source_state_id='s1', purpose='route',
+        action={'operation_ref': 'o1', 'kind': 'click'}, before_ref='before.png')
+    screen_raw = {**_known_screen(), 'state_ref': 's2', 'state_name': 'Archive contents'}
+    screen = parse_turn(_turn(screen=screen_raw), has_pending_action=False).screen
+    validate_qualification_dependencies(candidate, reply, ledger, previous, current_screen=screen)
+
+
 def test_independent_qualification_dispute_preserves_original_verdict():
     class Agent:
         def review_partition(self, **kwargs):

@@ -172,7 +172,7 @@ def qualification_report(report, review):
         for region_index, region in enumerate(report.regions)])
 
 
-def validate_qualification_dependencies(report, review, ledger, previous_action):
+def validate_qualification_dependencies(report, review, ledger, previous_action, current_screen=None):
     omissions = (review or {}).get('omission_checks') or []
     if omissions and previous_action:
         operation_paths_by_element = {}
@@ -196,7 +196,20 @@ def validate_qualification_dependencies(report, review, ledger, previous_action)
             if item.completed:
                 completed_paths.update(operation_paths_by_region.get(item.region_ref, ()))
                 completed_regions.add(item.region_ref)
-        if not completed_paths:
+        attempt = ledger.attempts.get(previous_action.attempt_ref)
+        source_operation = (ledger.operations.get(attempt.action.get('operation_ref', ''))
+                            if attempt is not None else None)
+        cross_page_landing = bool(
+            current_screen is not None
+            and current_screen.identity in {'known', 'new_state'}
+            and attempt is not None
+            and attempt.source_state_id
+            and current_screen.state_ref
+            and current_screen.state_ref != attempt.source_state_id
+            and source_operation is not None
+            and previous_action.attempt_ref == attempt.attempt_id
+        )
+        if not completed_paths and not cross_page_landing:
             raise SettlementContractError(code='PARTITION_RESULT_DEPENDENCY', field_path='page_report',
                 expected='a pending action must map to a reported completed operation before omission admission',
                 received=previous_action.attempt_ref,
@@ -211,11 +224,23 @@ def validate_qualification_dependencies(report, review, ledger, previous_action)
             dependencies = {dependency
                 for item in omission.get('independent_operations', [])
                 for dependency in item.get('dependencies', [])}
-            if omission_region in completed_regions or completed_paths & (omission_paths | dependencies):
+            source_paths = {path for path, operation in operation_paths(report).items()
+                            if operation.operation_ref in {
+                                source_operation.operation_id,
+                                source_operation.canonical_operation_id,
+                            }} if source_operation is not None else set()
+            if (not cross_page_landing and
+                    (omission_region in completed_regions or completed_paths & (omission_paths | dependencies))):
                 raise SettlementContractError(code='PARTITION_RESULT_DEPENDENCY', field_path='page_report',
                     expected='omission must not contain or depend on the pending action operation',
                     received=previous_action.attempt_ref,
                     message='独立遗漏与待结算动作存在当前清单依赖，不能局部放行。')
+            if cross_page_landing and (omission_region == source_operation.region_id
+                                      or source_paths & (omission_paths | dependencies)):
+                raise SettlementContractError(code='PARTITION_RESULT_DEPENDENCY', field_path='page_report',
+                    expected='cross-page omission must not affect the source operation or its current landing evidence',
+                    received=previous_action.attempt_ref,
+                    message='跨页落地虽不要求来源控件出现在后帧，但遗漏仍指向来源操作或其依赖，不能隔离。')
     for item in (review or {}).get('operation_checks', []):
         if item['eligible']:
             continue

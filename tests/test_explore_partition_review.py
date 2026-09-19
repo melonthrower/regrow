@@ -10,6 +10,66 @@ def report():
     return parse_turn(_turn(screen=_known_screen(),page_report=_report()),has_pending_action=False).page_report
 
 
+@pytest.mark.parametrize('changed', [True, False])
+def test_reviewer_contract_handoff_edits_native_runtime(tmp_path, changed):
+    from .explore_fixtures import _Agent, _Env, _png, _new_screen
+    from .test_explore_report_commit import _completed, _new_result_screen, _result_report
+    from gui_rewalk.src.core.explore.agent import QwenExplorerAgent
+    from gui_rewalk.src.core.explore.runtime import ExplorationRuntime
+    first = _turn(screen=_new_screen(), page_report=_report())
+    first['page_report']['regions'].append({
+        'name': 'Toolbar', 'summary': 'Child toolbar', 'parent_ref': None, 'region_ref': '', 'memory': '',
+        'elements': [], 'region_operations': []})
+    edit = {'app_scope': 'target_app', 'strategy': 'Check parent against image',
+        'reason': 'Current evidence', 'page_report_edits': [
+            {'op': 'replace', 'path': '/regions/1/parent_ref',
+             'value_json': '0' if changed else 'null'}]}
+    execute = _turn(screen=_known_screen(), action={
+        'kind': 'click', 'owner_ref': 'el1', 'target': '开始按钮', 'point_1000': [500, 500]})
+    settled = _turn(screen=_new_result_screen(), previous=_completed(), page_report=_result_report())
+    settled['previous_action']['region_effects'] = [
+        {'region_ref': '', 'report_index': 0, 'change': 'appeared', 'cause': 'action'}]
+    replies = iter([first, edit, execute, settled])
+    main_inputs, reviews = [], []
+    class Agent(_Agent):
+        decide = QwenExplorerAgent.decide
+        review_partition = QwenExplorerAgent.review_partition
+    agent = Agent([])
+    def call(**kwargs):
+        if kwargs['role'] == 'modular_main_agent':
+            main_inputs.append(kwargs['user_prompt'])
+            return next(replies)
+        payload = json.loads(kwargs['user_prompt'].split('\n', 1)[1])
+        reviews.append(payload)
+        if len(reviews) <= 2:
+            reply = qualification_reply(eligible=True)
+            reply.update(decision='different', controls_confirmed=False, operation_checks=[],
+                reason='/regions/1/parent_ref may belong to region 0; author must check')
+            return reply
+        return {'decision': 'same', 'reason': 'Corrected candidate matches current evidence'}
+    agent._call = call
+    env = _Env(_png('white'), _png('black'))
+    runtime = ExplorationRuntime(env=env, app_name='fixture', platform='desktop',
+        output_root=str(tmp_path), agent=agent, max_actions=1)
+    result = runtime.run(env._get_obs())
+    assert 'inventory_edits' in main_inputs[1]
+    assert '/regions/1/parent_ref' in main_inputs[1]
+    assert '未经确认' in main_inputs[1]
+    assert '清单增量纠正' in main_inputs[1]
+    assert any(event['kind'] == 'page_report_edits_applied' for event in runtime.ledger.events)
+    if changed:
+        assert reviews[2]['page_report']['regions'][1]['parent_ref'] == 0
+        assert runtime.ledger.attempts['a1'].outcome == 'success'
+        assert len(env.actions) == 1
+        assert runtime.pending_attempt_id == ''
+        assert runtime.ledger.transitions
+    else:
+        assert len(main_inputs) == 2 and len(reviews) == 2
+        assert result.stop_reason == 'report_correction_exhausted'
+        assert runtime.report_corrections.count == 3
+        assert not env.actions and not runtime.ledger.states
+
+
 def qualification_reply(*, eligible=False):
     return {'decision': 'same' if eligible else 'different', 'reason': 'Current qualification evidence',
         'protocol': 'partition_qualification.v3', 'foreground_confirmed': True, 'omission_checks': [],

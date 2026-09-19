@@ -176,7 +176,6 @@ class ExplorationRuntime:
         self.blocked_report_state = ""
         self.report_correction_stop_reason = ""
         self.pending_report_correction: Dict[str, Any] = {}
-        self.partition_reviewer_handoff_pending = False
         self.retained_effect_inventory: Optional[tuple[str, bytes, AgentTurn]] = None
         self.retained_partition_screen = None
         self.report_repair_base = None
@@ -421,7 +420,6 @@ class ExplorationRuntime:
     def _accept_report_corrections(self, *, interface_changed: bool = False) -> None:
         self.retained_partition_screen = None
         self.report_repair_base = None
-        self.partition_reviewer_handoff_pending = False
         budget = self._report_budget()
         self._flush_report_corrections()
         deferred = deferred_inventory_reports(self.ledger)
@@ -458,7 +456,6 @@ class ExplorationRuntime:
                 self.ledger.current_task_id = ""
         self.blocked_report_state = current
         self.pending_report_correction = {}
-        self.partition_reviewer_handoff_pending = False
         self.retained_effect_inventory = None
         self.retained_partition_screen = None
         self.report_repair_base = None
@@ -2279,6 +2276,14 @@ class ExplorationRuntime:
                                    "路径基于这份候选的0起始index。新增控件用/regions/i/elements/-，"
                                    "删除数组项从大到小，新区块追加/regions/-。screen/previous_action/page_report/action=null；"
                                    "缓存回执不改，不能重做GUI。已知引用不变，新region_ref/element_ref留空。"}
+                reviewer_error = self.partition_review_cache.get('reviewer_error')
+                if reviewer_error:
+                    context['Reviewer待核对意见'] = {
+                        'status': '未经确认的诊断线索，不是准入判决',
+                        'contract_error': reviewer_error['error'],
+                        'reason': self.partition_review_cache.get('result', {}).get('reason', ''),
+                        'application_state': self.report_edit_application,
+                        'instruction': '据当前图核对意见，仅按本轮edits合同修改；修后仍需原审核。'}
                 card = context.get('合同纠正卡')
                 if card:
                     card = dict(card)
@@ -2296,25 +2301,10 @@ class ExplorationRuntime:
                                    "page_report留空，位置和清单由框架保留。若确需重判这份观察，报告screen.identity=uncertain。",
                 }
             correction_only_turn = "合同纠正卡" in context
-            if self.correction and (
-                    0 < self._report_budget().count < self._report_budget().limit
-                    or self.partition_reviewer_handoff_pending):
+            if self.correction and 0 < self._report_budget().count < self._report_budget().limit:
                 self.ledger.event("report_correction_delivered", recipient="main_agent",
                                   round=self._report_budget().count + 1,
                                   required_change=self.correction)
-            if self.partition_reviewer_handoff_pending:
-                reviewer_issue = self.partition_review_cache.get("reviewer_error")
-                if reviewer_issue:
-                    context["Reviewer待核对意见"] = {
-                        "status": "未经确认的诊断线索",
-                        "responsible_role": reviewer_issue.get("responsible_role"),
-                        "error": reviewer_issue.get("error"),
-                        "application_state": reviewer_issue.get("application_state"),
-                        "instruction": (
-                            "请结合当前截图判断该意见是否成立；只提交最小清单编辑，"
-                            "或保留不确定缺口。不能把该意见直接当作审核通过或自动事实。"
-                        ),
-                    }
             try:
                 turn = self.agent.decide(
                     context=context,
@@ -2552,20 +2542,7 @@ class ExplorationRuntime:
                         screenshot_ref=frame_ref, reason=partition_reason)
             except (OSError, TypeError, ValueError) as exc:
                 if getattr(exc, 'recipient', '') == 'partition_reviewer':
-                    self.partition_reviewer_handoff_pending = True
-                    self.correction = (
-                        "分区 Reviewer 的审核返回连续未满足合同，候选清单尚未被修改或发布。"
-                        "以下意见只能作为待核对线索；请主 Agent 结合当前截图核对并提交最小清单修正，"
-                        "或明确保留争议为缺口。不要重复 GUI 动作，也不要把 Reviewer 的非法返回当作已确认事实。"
-                        f"具体合同问题：{exc}"
-                    )
-                    self.ledger.event(
-                        "partition_reviewer_handoff",
-                        recipient="main_agent",
-                        reason=str(exc),
-                        screenshot_ref=frame_ref,
-                        candidate_unchanged=True,
-                    )
+                    self._end_report_corrections(turn, task, exc, frame_ref=frame_ref)
                     self.artifacts.checkpoint(self.ledger)
                     continue
                 if bind_screen(self.ledger, turn.screen, screenshot_ref=frame_ref).ok:
@@ -2647,8 +2624,7 @@ class ExplorationRuntime:
                 continue
             report_baseline = self.ledger
             budget = self._report_budget()
-            if (budget.count >= budget.limit and turn.page_report is not None
-                    and not self.partition_reviewer_handoff_pending):
+            if budget.count >= budget.limit and turn.page_report is not None:
                 changed_state = bool(
                     self.pending_attempt_id and location.state_id != self.blocked_report_state
                     and (visible_change_ratio(self.pending_before, screenshot) or 0) > UNCHANGED_FRAME_RATIO)
@@ -2659,7 +2635,6 @@ class ExplorationRuntime:
                     self.report_correction_stop_reason = "report_correction_exhausted"
                     self.artifacts.checkpoint(self.ledger)
                     continue
-            self.partition_reviewer_handoff_pending = False
             if (budget.required_report and budget.count < budget.limit
                     and turn.page_report is None):
                 self._reject_observation_report(

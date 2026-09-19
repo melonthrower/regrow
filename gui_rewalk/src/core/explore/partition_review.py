@@ -314,7 +314,8 @@ def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_r
            PROTOCOL, json.dumps(run_scope or {}, ensure_ascii=False, sort_keys=True),
            json.dumps(gaps or {}, ensure_ascii=False, sort_keys=True),
            json.dumps(inventory_gaps or {}, ensure_ascii=False, sort_keys=True))
-    if cache.get('key') == key:
+    if cache.get('key') == key or (cache.get('reviewer_error')
+            and cache.get('key', (None,))[0] == key[0]):
         result = cache['result']
     else:
         payload = {'page_report': proposal, 'image_sha256': scope[1], 'scope': run_scope or {}, 'protocol': PROTOCOL}
@@ -398,8 +399,20 @@ def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_r
                     detail = f'omission_checks[{index}].box_1000收到整屏框；需要真实局部边界及独立性证据，不得编造。'
             if result.get('decision') not in {'same', 'different', 'uncertain'}:
                 detail += ' decision必须是same、different或uncertain。'
+            if (any(result.get(key) is False for key in (
+                    'foreground_confirmed', 'partition_confirmed', 'controls_confirmed'))
+                    and result.get('blocking_issues') == []):
+                field_path = 'blocking_issues'
+                detail = ('确认字段为false但blocking_issues为空；请在blocking_issues写具体路径、依据或不确定点，'
+                    '普通different/uncertain拒绝不需要局部准入证明。候选尚未改变，作者还未收到合法修改意见。')
         error = SettlementContractError(code='PARTITION_REVIEWER_CONTRACT', field_path=field_path,
             expected=PROTOCOL, received=str(result)[:600], message=detail)
+        if cache.get('reviewer_error'):
+            raise SettlementContractError(code='PARTITION_VISUAL_UNCONFIRMED', field_path='page_report',
+                expected='作者据当前截图核对候选；修后仍需原审核', received=str(decision),
+                message=f'Reviewer修复一次后仍未满足合同：{detail}。'
+                    f'未经确认的语义线索（不是准入判决）：{reason}。'
+                    '候选尚未发布；按本轮提交合同修正，不迎合未经验证的功能猜测。')
         cache['reviewer_error'] = {'responsible_role': 'partition_reviewer', 'error': str(error),
             'application_state': '审核未准入，主Agent候选未修改', 'next_step': '只修正本Reviewer输出；缺证据则保留阻断'}
         cache.pop('key', None)

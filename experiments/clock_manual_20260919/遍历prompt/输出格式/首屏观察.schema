@@ -1,0 +1,28 @@
+{
+  "type": "object",
+  "properties": {
+    "foreground": {
+      "type": "string",
+      "description": "当前可交互表面判断与依据。"
+    },
+    "regions": {
+      "type": "string",
+      "description": "区块表：临时编号、名称、位置/边界、父区、功能、所含控件编号、分组依据。"
+    },
+    "controls": {
+      "type": "string",
+      "description": "控件表：临时编号、所属区块、原文、图标外观、原图边界框、可见状态、参照、推测功能及依据。"
+    },
+    "uncertainties": {
+      "type": "string",
+      "description": "本帧无法确认的事项和缺失证据。"
+    }
+  },
+  "required": [
+    "foreground",
+    "regions",
+    "controls",
+    "uncertainties"
+  ],
+  "additionalProperties": false
+}

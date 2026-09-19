@@ -61,6 +61,19 @@ def test_runtime_patch_keeps_unedited_candidate_fields(tmp_path):
     assert any(e['kind']=='page_report_edits_applied' for e in runtime.ledger.events)
 
 
+def test_repair_preview_exposes_complete_operation_fields():
+    from gui_rewalk.src.core.explore.report_edits import repair_preview
+    preview = repair_preview({'regions': [{'elements': [{'operations': [
+        {'action': 'click', 'target': 'Apply', 'handling': 'defer',
+         'reason': 'read only', 'operation_ref': '',
+         'parameter_status': 'unknown', 'parameter_summary': 'not checked'}]}]}]})
+    operation = preview['regions'][0]['elements'][0]['operations'][0]
+    assert operation['required_fields'] == [
+        'action', 'target', 'handling', 'reason', 'operation_ref',
+        'parameter_status', 'parameter_summary']
+    assert operation['handling'] == 'defer' and operation['parameter_summary'] == 'not checked'
+
+
 def test_response_schema_uses_closed_typed_objects_for_strict_transport():
     from gui_rewalk.src.core.explore.prompts import RESPONSE_SCHEMA
     def check(node):

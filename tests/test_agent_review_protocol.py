@@ -212,6 +212,7 @@ def test_invalid_reviewer_output_returns_to_same_role_with_shared_budget():
     assert received[1]['reviewer_correction']['responsible_role'] == 'partition_reviewer'
     assert received[0]['page_report'] == received[1]['page_report']
     assert budget.events[0]['recipient'] == 'partition_reviewer'
+    assert 'boolean' in received[1]['reviewer_correction']['error']
 
 
 def test_unclassified_error_does_not_invent_previous_action_fix():

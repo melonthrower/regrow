@@ -1,5 +1,7 @@
 # 同帧清单的增量纠正
 
+2026-09-19：纠正卡预览逐操作列出`handling`、`reason`、`operation_ref`、`parameter_status`和`parameter_summary`，并明确新增/整项替换必须提交完整操作对象；只改字段时使用字段路径，避免简写对象覆盖既有必填字段。编辑解析失败仍保留已物化但未发布候选，并区分整批未物化、暂存候选已应用和正式发布。本轮仅离线合同验证。
+
 2026-09-18：运行时从当前帧/Attempt的缓存生成`inventory_edits`合同，主请求system/user/Schema、状态栏、纠正卡及解析共用。非法混填按实际非null字段、类型和值摘要反馈，不再默认previous_action。路径非法整批不应用；编辑成功但候选解析失败时保存新候选并明确“已应用到暂存候选、未发布”。退出编辑用所有提交字段null并说明reason，先撤下缓存，下一轮重判；不能在edits轮填写screen.identity=uncertain。
 
 2026-09-17后续验证：同一候选由主Agent修正6处视图描述后原审核same；独立测试Attempt可原生入账并结算一次，原a207不改。新VLC短批另有一次真实“反馈→remove后台栏→审核/身份通过→正式结算→选下一待办”，9HTTP/1GUI；尚未验证连续2–3目标全部完成。详见本月记录及view_description_finish_20260917_01证据。

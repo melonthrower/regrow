@@ -173,10 +173,49 @@ def qualification_report(report, review):
 
 
 def validate_qualification_dependencies(report, review, ledger, previous_action):
-    if (review or {}).get('omission_checks') and previous_action:
-        raise SettlementContractError(code='PARTITION_RESULT_DEPENDENCY', field_path='page_report',
-            expected='omission admission only for an observation without a pending result',
-            received=previous_action.attempt_ref, message='漏项不能绕过当前动作结果检查。')
+    omissions = (review or {}).get('omission_checks') or []
+    if omissions and previous_action:
+        operation_paths_by_element = {}
+        operation_paths_by_region = {}
+        for path, operation in operation_paths(report).items():
+            parts = path.split('/')
+            if 'elements' in parts:
+                operation_paths_by_element.setdefault(
+                    report.regions[int(parts[2])].elements[int(parts[4])].element_ref, set()).add(path)
+            else:
+                operation_paths_by_region.setdefault(
+                    report.regions[int(parts[2])].region_ref, set()).add(path)
+        completed_paths = set()
+        completed_regions = set()
+        for item in previous_action.element_actions or ():
+            if item.completed:
+                paths = operation_paths_by_element.get(item.element_ref, set())
+                completed_paths.update(paths)
+                completed_regions.update(report.regions[int(path.split('/')[2])].region_ref for path in paths)
+        for item in previous_action.region_actions or ():
+            if item.completed:
+                completed_paths.update(operation_paths_by_region.get(item.region_ref, ()))
+                completed_regions.add(item.region_ref)
+        if not completed_paths:
+            raise SettlementContractError(code='PARTITION_RESULT_DEPENDENCY', field_path='page_report',
+                expected='a pending action must map to a reported completed operation before omission admission',
+                received=previous_action.attempt_ref,
+                message='无法把待结算动作绑定到当前清单的已报告操作；漏项可能影响动作结果，不能隔离。')
+        for omission in omissions:
+            region_index = str(omission.get('region_path', '')).rsplit('/', 1)[-1]
+            try:
+                omission_region = report.regions[int(region_index)].region_ref
+            except (ValueError, IndexError):
+                omission_region = ''
+            omission_paths = operation_paths_by_region.get(omission_region, set())
+            dependencies = {dependency
+                for item in omission.get('independent_operations', [])
+                for dependency in item.get('dependencies', [])}
+            if omission_region in completed_regions or completed_paths & (omission_paths | dependencies):
+                raise SettlementContractError(code='PARTITION_RESULT_DEPENDENCY', field_path='page_report',
+                    expected='omission must not contain or depend on the pending action operation',
+                    received=previous_action.attempt_ref,
+                    message='独立遗漏与待结算动作存在当前清单依赖，不能局部放行。')
     for item in (review or {}).get('operation_checks', []):
         if item['eligible']:
             continue
@@ -279,20 +318,27 @@ def verify_partition(agent, *, report, screenshot, cache, force=False, attempt_r
     elif isinstance(result, dict) and result.get('protocol'):
         decision = 'unsupported qualification protocol'
     if (decision not in {'same', 'different', 'uncertain'} or not reason) and corrections is not None:
-        detail = 'Reviewer输出的protocol/decision、operation_checks或独立遗漏证据不符合合同；不是要求主Agent改清单。'
+        detail = 'Reviewer输出未通过本轮合同；只修正Reviewer输出，不要求主Agent迎合非法审核。'
         field_path = 'reviewer_output'
         if isinstance(result, dict):
             if result.get('protocol') != PROTOCOL:
                 field_path = 'protocol'
+                detail = f"protocol收到{result.get('protocol')!r}，期望{PROTOCOL!r}；本轮审核未准入，主Agent候选未修改。"
+            missing = [key for key in SCHEMA['required'] if key not in result]
+            if missing:
+                field_path = missing[0]
+                detail = f"Reviewer缺少必填字段 {', '.join(missing)}；补齐这些字段后重新审核，不能把缺字段解释为主Agent清单遗漏。"
             for index, check in enumerate(result.get('operation_checks') if isinstance(result.get('operation_checks'), list) else []):
                 if isinstance(check, dict) and type(check.get('eligible')) is not bool:
                     field_path = f'operation_checks[{index}].eligible'
                     detail = f'收到{check.get("eligible")!r}，期望boolean；eligible是当前前提与scope内的执行资格。'
-        omissions = result.get('omission_checks') if isinstance(result, dict) else None
-        for index, omission in enumerate(omissions if isinstance(omissions, list) else []):
-            if isinstance(omission, dict) and omission.get('box_1000') == [0, 0, 1000, 1000]:
-                field_path = f'omission_checks[{index}].box_1000'
-                detail = f'omission_checks[{index}].box_1000收到整屏框；需要真实局部边界及独立性证据，不得编造。'
+            omissions = result.get('omission_checks')
+            for index, omission in enumerate(omissions if isinstance(omissions, list) else []):
+                if isinstance(omission, dict) and omission.get('box_1000') == [0, 0, 1000, 1000]:
+                    field_path = f'omission_checks[{index}].box_1000'
+                    detail = f'omission_checks[{index}].box_1000收到整屏框；需要真实局部边界及独立性证据，不得编造。'
+            if result.get('decision') not in {'same', 'different', 'uncertain'}:
+                detail += ' decision必须是same、different或uncertain。'
         error = SettlementContractError(code='PARTITION_REVIEWER_CONTRACT', field_path=field_path,
             expected=PROTOCOL, received=str(result)[:600], message=detail)
         cache['reviewer_error'] = {'responsible_role': 'partition_reviewer', 'error': str(error),

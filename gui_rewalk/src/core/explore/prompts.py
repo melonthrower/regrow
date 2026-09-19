@@ -264,7 +264,7 @@ RESPONSE_SCHEMA: Dict[str, Any] = {
             "additionalProperties": False,
         }, {"type": "null"}]},
         "page_report_edits": {"anyOf": [{"type": "array", "minItems": 1, "maxItems": 64,
-            "description": "普通轮null；仅收到清单增量纠正卡时优先使用。按JSON Pointer路径对缓存page_report做add/replace/remove，未改内容由框架保留。此模式screen/previous_action/page_report/action全null，原位置和回执由框架保留；不查历史或切任务。路径如/regions/1/elements/-追加控件，/regions/1/parent_ref修改父引用。数组删除从大到小；新增区块追加到/regions/-，不要替换整个regions数组。新增Element仍须提供完整name/element_ref/observation/operations字段。",
+            "description": "普通轮null；仅收到清单增量纠正卡时优先使用。按JSON Pointer路径对缓存page_report做add/replace/remove，未改内容由框架保留。此模式screen/previous_action/page_report/action全null，原位置和回执由框架保留；不查历史或切任务。路径如/regions/1/elements/-追加控件，/regions/1/parent_ref修改父引用。数组删除从大到小；新增区块追加到/regions/-，不要替换整个regions数组。新增Element仍须提供完整name/element_ref/observation/operations字段；新增或替换每个operation必须同时提供action/target/handling/reason/operation_ref/parameter_status/parameter_summary，不能只写action和target。替换整项会覆盖原对象的未列字段；只改单字段时使用字段路径。",
             "items": {"type": "object", "properties": {
                 "op": {"type": "string", "enum": ["add", "replace", "remove"]},
                 "path": {"type": "string"}, "value_json": {"type": ["string", "null"], "description": "add/replace的值编码为JSON字符串，可表示对象、数组、字符串、数字或布尔值；remove填null。"}},

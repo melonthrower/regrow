@@ -62,7 +62,14 @@ def repair_preview(report):
          'elements': [{'index': j, 'name': e.get('name'),
                        'element_ref': e.get('element_ref'),
                        'observation': e.get('observation'),
-                       'operations': [{'index': k, 'action': o.get('action'), 'target': o.get('target')}
+         'operations': [{'index': k, 'action': o.get('action'), 'target': o.get('target'),
+                         'handling': o.get('handling'), 'reason': o.get('reason'),
+                         'operation_ref': o.get('operation_ref'),
+                         'parameter_status': o.get('parameter_status'),
+                         'parameter_summary': o.get('parameter_summary'),
+                         'required_fields': ['action', 'target', 'handling', 'reason',
+                                             'operation_ref', 'parameter_status',
+                                             'parameter_summary']}
                                       for k, o in enumerate(items(e.get('operations'))) if isinstance(o, dict)]}
                       for j, e in enumerate(items(r.get('elements'))) if isinstance(e, dict)]}
         for i, r in enumerate(items(report.get('regions'))) if isinstance(r, dict)]}

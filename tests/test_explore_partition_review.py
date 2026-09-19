@@ -127,6 +127,32 @@ def test_omission_gap_persists_while_trusted_operation_executes(tmp_path):
         validate_qualification_dependencies(report(), omission_reply(frame), runtime.ledger, pending)
 
 
+def test_independent_omission_can_coexist_with_unrelated_pending_action():
+    from dataclasses import replace
+    from .explore_fixtures import _seed_ledger
+    from gui_rewalk.src.core.explore.partition_review import validate_qualification_dependencies
+    original = report()
+    first = replace(original.regions[0], elements=[replace(original.regions[0].elements[0], element_ref='el1')])
+    second = replace(original.regions[0], region_ref='r2', name='Independent region',
+                     elements=[replace(original.regions[0].elements[0], element_ref='el2')])
+    candidate = replace(original, regions=[first, second])
+    reply = omission_reply()
+    omission = reply['omission_checks'][0]
+    omission['region_path'] = '/regions/1'
+    omission['independent_operations'] = [
+        {'path': '/regions/0/elements/0/operations/0', 'dependencies': [],
+         'evidence': 'Existing operation does not depend on omitted region'},
+        {'path': '/regions/1/elements/0/operations/0', 'dependencies': [],
+         'evidence': 'Omitted region is separate from the pending operation'},
+    ]
+    previous = parse_turn(_turn(screen=_known_screen(), previous={
+        'attempt_ref': 'a1', 'element_actions': [{'element_ref': candidate.regions[0].elements[0].element_ref, 'action': 'click', 'completed': True}],
+        'region_actions': [], 'function_info': [], 'parameter_info': None,
+        'region_effects': [], 'reason': 'Trusted operation in the first region'}),
+        has_pending_action=True, pending_attempt_id='a1').previous_action
+    validate_qualification_dependencies(candidate, reply, _seed_ledger(), previous)
+
+
 def test_independent_qualification_dispute_preserves_original_verdict():
     class Agent:
         def review_partition(self, **kwargs):

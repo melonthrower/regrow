@@ -1,0 +1,50 @@
+import importlib.util
+from pathlib import Path
+import pytest
+
+PATH=Path(__file__).resolve().parents[1]/'experiments/clock_manual_20260919/stepwise_flow.py'
+def mod():
+ s=importlib.util.spec_from_file_location('stepwise',PATH);m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
+
+def test_exact_order_and_no_extra_model_calls():
+ m=mod();calls=[];events=[]
+ def model(role,request):
+  calls.append(role);return {'action':'tap','x':1,'y':2} if role=='choose' else {'result':role}
+ flow=m.StepwiseFlow(model,lambda proposal:{'exit_code':0},lambda role,result:events.append(role))
+ with pytest.raises(ValueError):flow.choose({})
+ flow.observe({});flow.choose({})
+ with pytest.raises(ValueError):flow.choose({})
+ with pytest.raises(ValueError):flow.settle({})
+ flow.execute(lambda proposal:True)
+ with pytest.raises(ValueError):flow.execute(lambda proposal:True)
+ flow.settle({})
+ assert calls==['observe','choose','settle']
+ assert events==['observe','choose','execution','settle']
+ assert flow.phase=='choose'
+
+def test_rejected_choice_does_not_click():
+ m=mod();actions=[];f=m.StepwiseFlow(lambda r,q:{'action':'tap'},lambda p:actions.append(p),lambda *args:None)
+ f.observe({});f.choose({})
+ with pytest.raises(ValueError):f.execute(lambda p:False)
+ assert actions==[] and f.phase=='execute'
+
+def test_delivery_exception_never_retries():
+ m=mod()
+ def fail(p):raise RuntimeError('delivery unknown')
+ f=m.StepwiseFlow(lambda r,q:{'action':'tap'},fail,lambda *args:None);f.observe({});f.choose({})
+ with pytest.raises(RuntimeError):f.execute(lambda p:True)
+ assert f.phase=='settle' and f.receipt['status']=='delivery_exception'
+ with pytest.raises(ValueError):f.execute(lambda p:True)
+
+def test_projection_does_not_create_covisibility_or_reverse_edges():
+ m=mod();g={'regions':[{'id':'r1'},{'id':'r2'},{'id':'r3'}],'controls':[{'id':'c1','owner_ref':'r1'}], 'action_edges':[{'attempt':'a1','source_region':'r1','source_control':'c1','before_observation':'o1','after_observation':'o2','before_image':'before.png','after_image':'after.png','selection_call':'2','result_call':'3','delivery':'executed_receipt_zero','model_result':{'status':'observed_effect'},'after_interactive_region_proposals':['r3'],'region_changes':[{'region_ref':'r2','state':'visible_background_blocked'}],'interaction_scope_verified':False}]}
+ edges=m.region_transitions(g)
+ assert [(x['source_region'],x['target_region']) for x in edges]==[('r1','r3')]
+ assert edges[0]['relation']=='reaches_observed_interactive_candidate'
+ assert not edges[0]['interaction_scope_verified']
+ g['action_edges'][0]['model_result']['status']='uncertain'
+ assert m.region_transitions(g)==[]
+
+def test_unknown_or_wrong_owner_rejected():
+ m=mod();g={'regions':[{'id':'r1'}],'controls':[{'id':'c1','owner_ref':'r2'}],'action_edges':[{'source_region':'r1','source_control':'c1','delivery':'executed_receipt_zero','model_result':{'status':'observed_effect'}}]}
+ with pytest.raises(ValueError):m.region_transitions(g)

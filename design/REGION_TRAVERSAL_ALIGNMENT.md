@@ -502,3 +502,8 @@ Luna 可用 next_operation_ref 改选当前可见的开放待办，旧待办保�
 2026-09-12正式混合接线：`evidence_explore/hybrid.py` 将显式KnownRoute与EvidenceRuntime接在同一EvidenceStore和调用/动作预算中；`region_revisit.py` 保存期待页面的Region子控件视觉候选，不据名称/相似外观升级canonical身份。路线失败不继续探索，区域候选异常不覆盖输入层/控件动作门禁。混合模式本地回执隔离保留原回复来源，不把未投递动作或远期目标写成成功。52项离线检查及新版正式CLI菜单短段实机2请求/2动作通过，最终无pending；完整跨Region自动规划、共享身份与分支任务采集仍未因此完成。
 
 2026-09-12 settings实跑的Input滚动出现额外缓存策略变化：同一轮既露出HTTP代理字段，也把Custom变为Normal；取消后重开已核对恢复Custom。不能将此边标成“纯观察且无状态副作用”，也不能把未计划的缓存变化当业务任务成功。当前区域位置/滚动落点检查不足以保证滚动只改变视口；原图/动作/值变化及人工恢复核验完整保留。该轮root参与调度和补登记，后续自主评估须按用户最新要求隔离干预。
+
+
+### 2026-09-19 无Page身份的逐步探索对照
+
+Clock实验以一次观察的可交互Region集合和实际控件动作记录关系；已执行r0001.c0001→r0003菜单，背景r0002不生成共现跳转或逆向边。观察ID不是Page/State身份。冻结源码副本与阶段驱动器已离线重放3调用/1动作；真实适配器接线、长期复用/路由未完成，正式runtime未修改。代码/边界见experiments/clock_manual_20260919/stepwise_flow.py与FLOW_BASELINE.md。

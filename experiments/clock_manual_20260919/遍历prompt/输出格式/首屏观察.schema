@@ -2,26 +2,219 @@
   "type": "object",
   "properties": {
     "foreground": {
-      "type": "string",
-      "description": "当前可交互表面判断与依据。"
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "uncertainty": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "description",
+        "evidence",
+        "uncertainty"
+      ],
+      "additionalProperties": false
     },
     "regions": {
-      "type": "string",
-      "description": "区块表：临时编号、名称、位置/边界、父区、功能、所含控件编号、分组依据。"
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "parent_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "本轮regions数组0起始父行号；无父级为null。不是跨图身份ID。"
+          },
+          "description": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "bbox": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "left": {
+                    "type": "integer"
+                  },
+                  "top": {
+                    "type": "integer"
+                  },
+                  "right": {
+                    "type": "integer"
+                  },
+                  "bottom": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "name",
+          "parent_index",
+          "description",
+          "reason",
+          "bbox"
+        ],
+        "additionalProperties": false
+      }
     },
     "controls": {
-      "type": "string",
-      "description": "控件表：临时编号、所属区块、原文、图标外观、原图边界框、可见状态、参照、推测功能及依据。"
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "region_index": {
+            "type": "integer",
+            "description": "唯一直接所属Region的0起始行号"
+          },
+          "text": {
+            "type": "string"
+          },
+          "icon_appearance": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "possible_operation": {
+            "type": "string"
+          },
+          "uncertainty": {
+            "type": "string"
+          },
+          "bbox": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "left": {
+                    "type": "integer"
+                  },
+                  "top": {
+                    "type": "integer"
+                  },
+                  "right": {
+                    "type": "integer"
+                  },
+                  "bottom": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "icon_bbox": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "left": {
+                    "type": "integer"
+                  },
+                  "top": {
+                    "type": "integer"
+                  },
+                  "right": {
+                    "type": "integer"
+                  },
+                  "bottom": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "region_index",
+          "text",
+          "icon_appearance",
+          "state",
+          "possible_operation",
+          "uncertainty",
+          "bbox",
+          "icon_bbox"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "excluded": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "description",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
     },
     "uncertainties": {
-      "type": "string",
-      "description": "本帧无法确认的事项和缺失证据。"
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
     "foreground",
     "regions",
     "controls",
+    "excluded",
     "uncertainties"
   ],
   "additionalProperties": false

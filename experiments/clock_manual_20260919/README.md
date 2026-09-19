@@ -10,3 +10,5 @@
 每轮记录原图/裁剪、完整请求/原答、prompt 快照与哈希、人工比较、动作结果和记忆增量。修正追加，不能覆盖模型原答或历史图。维护文件提交 Git，研究证据 records/ 不提交。
 
 工作目录 /data/shenghonghui/projects/GUI-ReWalk，设备 emulator-5690。清理后独立建账；历史保存帧仅用于 prompt 测试，不能作为当前设备状态或新遍历成果。这里是试验方案，不是正式框架当前合同。
+
+首轮实机观察：luna_runs/clock_region_20260919_01 已停在1次Luna回复，2 Region/7控件候选、0 GUI；原图/控件图/图标图及图快照已保存，人工检查见 records/003_clock_first_luna/REPORT.md。

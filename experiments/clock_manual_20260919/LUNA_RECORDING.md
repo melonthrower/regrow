@@ -1,6 +1,6 @@
 # Luna Region 遍历记录
 
-本次入口：`luna_runs/clock_region_20260919_01/`。与人工比较所在的 `records/` 分开。当前仅准备目录；没有Luna调用、控件裁剪或图节点。程序元数据不冒充模型输出。
+本次入口：`luna_runs/clock_region_20260919_01/`。与人工比较所在的 `records/` 分开。首轮已完成1次Luna观察，2个Region/7个控件均为模型候选，0动作边。原答与裁剪已落盘，人工意见在records/003_clock_first_luna。程序元数据不冒充模型输出。
 
 |目录/文件|保存内容|
 |---|---|
@@ -28,6 +28,6 @@ Region、控件及其可见出现记录；包含关系和同屏关系；从某�
 
 ## 与现有遍历的对齐范围
 
-沿用 screenshots/、action_attempts/及before/after/anchor证据习惯，并保留完整调用及事件。Region/控件按观察保存图像是本试验补充需求，尚无自动保存器；首次调用前须接入真实落盘流程。当前不调用正式exploration_ledger的Page/State写入器，也不输出modular_completion或冒称兼容旧图加载器。
+沿用 screenshots/、action_attempts/及before/after/anchor证据习惯，并保留完整调用及事件。Region/控件按观察保存图像是本试验补充需求，首轮运行脚本已按模型返回的框自动落盘，脚本保留在本次运行根目录；仅做几何检查，不代表图像语义已验收。当前不调用正式exploration_ledger的Page/State写入器，也不输出modular_completion或冒称兼容旧图加载器。
 
 本目录为长期研究证据，不属于临时测试目录；不提交Git、不清理旧运行、不覆盖旧快照。每轮交付时将原答、图快照、相关图片、人工比较与验证记录一起脱敏打包，保留相对链接。

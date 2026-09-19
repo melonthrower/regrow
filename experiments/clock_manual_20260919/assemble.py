@@ -6,7 +6,6 @@ from PIL import Image
 
 PARTS = (
     '通用/证据边界.prompt',
-    '历史上下文/读取规则.prompt',
     '区块识别/当前表面识别.prompt',
     '区块识别/功能区块划分.prompt',
     '区块识别/区块控件识别.prompt',

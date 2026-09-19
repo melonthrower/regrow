@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-19：Android环境初始化（含attach）和reset后统一写入并读回show_ime_with_hard_keyboard=0；失败明确报错，不静默沿用允许软键盘的设置。仅抑制有硬键盘环境的默认弹出，不卸载/禁用输入法，不修改历史截图或图。授权实例5690/5692本次均由1改为0并读回确认；默认AVD已为hw.keyboard=yes。
+
 2026-09-19：修正Reviewer→主作者转交：一次Reviewer合同修复仍失败则沿原拒绝路径暂存同帧候选，主作者按inventory_edits处理未确认线索；取消c33a2d3f耗尽预算后的绕过标志。同候选无变化不重调Reviewer，原三次失败上限不变。原生假环境贯穿与止损验证见report_correction_flow；实机证据单独记录，不以回归数代替。
 
 2026-09-19：独立遗漏准入修复原Markor接线：真实来源动作落地同Page新`new_state`时，当前候选尚未发布正式`state_ref`不再被强制要求伪造编号；程序改用来源Attempt/Operation、来源State页面、已完成动作和动作因果Region效果共同确认落地。原保存三份Markor输入已通过实际准入回放，未进行新的GUI或模型运行。

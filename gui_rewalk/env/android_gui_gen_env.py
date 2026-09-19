@@ -175,6 +175,7 @@ class AndroidGUIGenEnv(gym.Env):
 
         logger.info("Initializing Android environment (AVD=%s)...", avd_name)
         self._start_emulator()
+        self._suppress_soft_keyboard()
         self._connect_controller()
 
     # ── Emulator lifecycle ───────────────────────────────────────────────
@@ -185,6 +186,16 @@ class AndroidGUIGenEnv(gym.Env):
             capture_output=True, text=True, timeout=timeout,
         )
         return (result.stdout or "") + (result.stderr or "")
+
+    def _suppress_soft_keyboard(self) -> None:
+        """Keep the hardware-keyboard traversal default after attach or reset."""
+        self._adb("shell", "settings", "put", "secure",
+                  "show_ime_with_hard_keyboard", "0", timeout=10)
+        value = self._adb("shell", "settings", "get", "secure",
+                          "show_ime_with_hard_keyboard", timeout=10).strip()
+        if value != "0":
+            raise RuntimeError(f"soft keyboard suppression not applied: {value!r}")
+        logger.info("Verified show_ime_with_hard_keyboard=0 on %s", self.serial)
 
     def is_soft_keyboard_visible(self) -> Optional[bool]:
         """Read the current Android IME input-view state without changing it."""
@@ -575,6 +586,7 @@ class AndroidGUIGenEnv(gym.Env):
                 self.controller.press_home()
         else:
             self.controller.press_home()
+        self._suppress_soft_keyboard()
         time.sleep(2)
         return self._get_obs()
 

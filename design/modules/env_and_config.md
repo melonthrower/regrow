@@ -1,5 +1,7 @@
 # 环境、VLM 与应用生命周期
 
+2026-09-19：Android环境初始化（含attach）和reset后统一写入并读回show_ime_with_hard_keyboard=0；失败明确报错，不静默沿用允许软键盘的设置。仅抑制有硬键盘环境的默认弹出，不卸载/禁用输入法，不修改历史截图或图。授权实例5690/5692本次均由1改为0并读回确认；默认AVD已为hw.keyboard=yes。
+
 ## 专用VLC实验的前景重绘
 
 2026-09-10 full batch8/9再次出现Simple标题/选中状态和旧Advanced内容混合。root xrefresh未使实际客户窗口完整重绘；独立All→Simple诊断中，等待3秒和root刷新后仍见同一旧内容。对`_NET_ACTIVE_WINDOW`指向的X11客户窗口执行`clear_area(exposures=True)`、同步、关闭Display后等待0.5秒，正确Simple内容恢复；又一次往返最终PNG与起始相同。证据位于artifacts/traversal_goal_20260909/preferences_simple_timing_probe、preferences_client_expose_probe和preferences_client_repaint_validation。

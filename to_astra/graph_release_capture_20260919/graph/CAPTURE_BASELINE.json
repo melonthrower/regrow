@@ -1,0 +1,24 @@
+[
+  {
+    "platform": "android",
+    "episodes": 1,
+    "steps_kept": 4,
+    "audit_samples": 4,
+    "actual_primitives_exact": true,
+    "format_records_checked": 4,
+    "format_shape_valid": true,
+    "training_run": false,
+    "provenance": "historical supervised Clock run; not this revision"
+  },
+  {
+    "platform": "desktop",
+    "episodes": 1,
+    "steps_kept": 4,
+    "audit_samples": 4,
+    "actual_primitives_exact": true,
+    "format_records_checked": 4,
+    "format_shape_valid": true,
+    "training_run": false,
+    "provenance": "historical supervised Clock run; not this revision"
+  }
+]

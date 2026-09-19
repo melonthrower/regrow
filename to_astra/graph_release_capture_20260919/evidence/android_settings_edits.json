@@ -1,0 +1,60 @@
+{
+  "app_scope": "target_app",
+  "strategy": "按纠正卡仅增量修正当前设置分类列表的可见独立入口，并将顶部被裁切的Storage观察改为部分可见；不执行GUI动作。",
+  "screen": null,
+  "previous_action": null,
+  "representative_probe": null,
+  "page_report": null,
+  "page_report_edits": [
+    {
+      "op": "replace",
+      "path": "/regions/1/elements/0/observation",
+      "value_json": "\"Storage 条目当前位于列表顶部且标题被顶部裁切，仅清晰可见容量摘要“49% used - 4.06 GB free”；Storage 身份和完整落点证据待后续确认。\""
+    },
+    {
+      "op": "add",
+      "path": "/regions/1/elements/-",
+      "value_json": "{\"name\":\"Sound & vibration\",\"element_ref\":\"\",\"observation\":\"Sound & vibration 设置分类当前可见，摘要为“Volume, haptics, Do Not Disturb”。\",\"operations\":[{\"action\":\"click\",\"target\":\"Sound & vibration 设置分类入口\"}]}"
+    },
+    {
+      "op": "add",
+      "path": "/regions/1/elements/-",
+      "value_json": "{\"name\":\"Display\",\"element_ref\":\"\",\"observation\":\"Display 设置分类当前可见，摘要为“Dark theme, font size, brightness”。\",\"operations\":[{\"action\":\"click\",\"target\":\"Display 设置分类入口\"}]}"
+    },
+    {
+      "op": "add",
+      "path": "/regions/1/elements/-",
+      "value_json": "{\"name\":\"Wallpaper & style\",\"element_ref\":\"\",\"observation\":\"Wallpaper & style 设置分类当前可见，摘要为“Colors, themed icons, app grid”。\",\"operations\":[{\"action\":\"click\",\"target\":\"Wallpaper & style 设置分类入口\"}]}"
+    },
+    {
+      "op": "add",
+      "path": "/regions/1/elements/-",
+      "value_json": "{\"name\":\"Accessibility\",\"element_ref\":\"\",\"observation\":\"Accessibility 设置分类当前可见，摘要为“Display, interaction, audio”。\",\"operations\":[{\"action\":\"click\",\"target\":\"Accessibility 设置分类入口\"}]}"
+    },
+    {
+      "op": "add",
+      "path": "/regions/1/elements/-",
+      "value_json": "{\"name\":\"Security\",\"element_ref\":\"\",\"observation\":\"Security 设置分类当前可见，摘要为“Screen lock, Find My Device, app security”。\",\"operations\":[{\"action\":\"click\",\"target\":\"Security 设置分类入口\"}]}"
+    },
+    {
+      "op": "add",
+      "path": "/regions/1/elements/-",
+      "value_json": "{\"name\":\"Privacy\",\"element_ref\":\"\",\"observation\":\"Privacy 设置分类当前可见，摘要为“Permissions, account activity, personal data”。\",\"operations\":[{\"action\":\"click\",\"target\":\"Privacy 设置分类入口\"}]}"
+    },
+    {
+      "op": "add",
+      "path": "/regions/1/elements/-",
+      "value_json": "{\"name\":\"Location\",\"element_ref\":\"\",\"observation\":\"Location 设置分类当前可见，摘要为“On - 5 apps have access to location”。\",\"operations\":[{\"action\":\"click\",\"target\":\"Location 设置分类入口\"}]}"
+    },
+    {
+      "op": "add",
+      "path": "/regions/1/elements/-",
+      "value_json": "{\"name\":\"Safety & emergency\",\"element_ref\":\"\",\"observation\":\"Safety & emergency 设置分类在屏幕底部部分可见，标题可识别，摘要被底部裁切，具体内容待后续确认。\",\"operations\":[{\"action\":\"click\",\"target\":\"Safety & emergency 设置分类入口\"}]}"
+    }
+  ],
+  "action": null,
+  "region_refinement": null,
+  "context_query": "",
+  "next_operation_ref": "",
+  "reason": "仅依据当前截图补齐r2中清晰可见的独立设置入口，并修正Storage被顶部裁切的观察；不改动缓存回执、不执行动作。"
+}

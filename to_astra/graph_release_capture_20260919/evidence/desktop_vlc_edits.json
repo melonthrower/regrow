@@ -1,0 +1,25 @@
+{
+  "app_scope": "target_app",
+  "strategy": "仅按纠正卡补齐View菜单中漏报的两个独立控件，保留现有分区、父子关系和其他清单，不重复执行已投递动作。",
+  "screen": null,
+  "previous_action": null,
+  "representative_probe": null,
+  "page_report": null,
+  "page_report_edits": [
+    {
+      "op": "add",
+      "path": "/regions/0/elements/-",
+      "value_json": "{\"name\":\"Playlist\",\"element_ref\":\"\",\"observation\":\"可点击的播放列表显示入口；当前菜单中可见。\",\"operations\":[{\"action\":\"click\",\"target\":\"View菜单中的Playlist播放列表显示入口\"}]}"
+    },
+    {
+      "op": "add",
+      "path": "/regions/0/elements/-",
+      "value_json": "{\"name\":\"Docked Playlist\",\"element_ref\":\"\",\"observation\":\"可点击的停靠播放列表选项；当前已选中。\",\"operations\":[{\"action\":\"click\",\"target\":\"View菜单中的Docked Playlist停靠播放列表选项\"}]}"
+    }
+  ],
+  "action": null,
+  "region_refinement": null,
+  "context_query": "",
+  "next_operation_ref": "",
+  "reason": "依据纠正卡和最新截图，仅在View menu panel下新增Playlist与Docked Playlist两个当前可见且彼此独立的菜单控件；Docked Playlist的选中状态已如实记录，未执行任何GUI动作。"
+}

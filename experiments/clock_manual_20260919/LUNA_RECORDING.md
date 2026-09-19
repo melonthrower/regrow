@@ -31,3 +31,7 @@ Region、控件及其可见出现记录；包含关系和同屏关系；从某�
 沿用 screenshots/、action_attempts/及before/after/anchor证据习惯，并保留完整调用及事件。Region/控件按观察保存图像是本试验补充需求，首轮运行脚本已按模型返回的框自动落盘，脚本保留在本次运行根目录；仅做几何检查，不代表图像语义已验收。当前不调用正式exploration_ledger的Page/State写入器，也不输出modular_completion或冒称兼容旧图加载器。
 
 本目录为长期研究证据，不属于临时测试目录；不提交Git、不清理旧运行、不覆盖旧快照。每轮交付时将原答、图快照、相关图片、人工比较与验证记录一起脱敏打包，保留相对链接。
+
+## Region工作记录
+
+region_records/<轮次>/<region_id>.json 为程序从模型候选和动作证据物化的工作视图：含区块本身、控件、出现记录、背景状态提案、transitions和reached_by。transitions归动作控件所属Region；reached_by仅是反向索引，不能据此执行返回。每份工作记录保留source_graph及哈希，旧轮次和原答不覆盖。此视图不冒充Luna的直接原答。

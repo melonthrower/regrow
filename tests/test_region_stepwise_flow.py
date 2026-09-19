@@ -48,3 +48,20 @@ def test_projection_does_not_create_covisibility_or_reverse_edges():
 def test_unknown_or_wrong_owner_rejected():
  m=mod();g={'regions':[{'id':'r1'}],'controls':[{'id':'c1','owner_ref':'r2'}],'action_edges':[{'source_region':'r1','source_control':'c1','delivery':'executed_receipt_zero','model_result':{'status':'observed_effect'}}]}
  with pytest.raises(ValueError):m.region_transitions(g)
+
+
+def test_region_owned_transitions_keep_background_and_input_immutable():
+    from copy import deepcopy
+    m=mod()
+    graph={'regions':[{'id':'r1','proposal':{'name':'Content'}},{'id':'r2','proposal':{'name':'Background'}},{'id':'r3','proposal':{'name':'Menu'}}],
+           'controls':[{'id':'c1','owner_ref':'r1','proposal':{'text':'More'}}],
+           'observations':[{'id':'o1','region_refs':['r1','r2']},{'id':'o2','region_refs':['r3'],'previous_region_proposals':[{'region_ref':'r2','state':'visible_background_blocked'}]}],
+           'action_edges':[{'attempt':'a1','source_region':'r1','source_control':'c1','before_observation':'o1','after_observation':'o2','before_image':'before.png','after_image':'after.png','selection_call':'2','result_call':'3','delivery':'executed_receipt_zero','model_result':{'status':'observed_effect'},'after_interactive_region_proposals':['r3'],'interaction_scope_verified':False}]}
+    before=deepcopy(graph)
+    records=m.region_records(graph)
+    assert graph==before
+    assert records['r1']['transitions'][0]['target_region']=='r3'
+    assert records['r2']['transitions']==[]
+    assert records['r2']['background_observations'][0]['observation_ref']=='o2'
+    assert records['r3']['reached_by']==[{'source_region':'r1','source_control':'c1','attempt':'a1'}]
+    assert records['r3']['transitions']==[]

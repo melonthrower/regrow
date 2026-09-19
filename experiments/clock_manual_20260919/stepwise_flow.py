@@ -87,3 +87,31 @@ def region_transitions(graph):
                 'status':'derived_from_executed_action_and_model_observation',
             })
     return result
+
+
+def region_records(graph):
+    """Region-owned working view; raw observations/attempts remain the evidence source."""
+    records = {}
+    for region in graph['regions']:
+        ref = region['id']
+        records[ref] = {
+            'id':ref,
+            'region':deepcopy(region),
+            'controls':[deepcopy(c) for c in graph['controls'] if c['owner_ref']==ref],
+            'observations':[o['id'] for o in graph['observations'] if ref in o['region_refs']],
+            'background_observations':[
+                {'observation_ref':o['id'], 'model_proposal':deepcopy(p)}
+                for o in graph['observations']
+                for p in o.get('previous_region_proposals', []) if p['region_ref']==ref],
+            'transitions':[],
+            'reached_by':[],
+            'record_origin':'program_projection_of_model_proposals_and_actual_attempts',
+        }
+    for transition in region_transitions(graph):
+        records[transition['source_region']]['transitions'].append(transition)
+        records[transition['target_region']]['reached_by'].append({
+            'source_region':transition['source_region'],
+            'source_control':transition['source_control'],
+            'attempt':transition['attempt'],
+        })
+    return records

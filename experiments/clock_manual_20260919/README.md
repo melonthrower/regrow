@@ -16,3 +16,5 @@
 首次动作已执行：Luna自主选择三点菜单，1次tap后新增溢出菜单Region及5入口；本运行累计3模型请求/1GUI，停在菜单。人工核对见records/004_clock_first_action/REPORT.md，背景交互范围仍未验证。
 
 [FLOW_BASELINE.md](FLOW_BASELINE.md)：框架源码副本、与当前手动过程一致的阶段驱动器及离线重放。显式Region跳转视图见records/005_framework_copy/region_transitions.json；实时适配器统一接线尚未完成。
+
+[REBUILD_DIRECTION.md](REBUILD_DIRECTION.md)：复用基础设施、重新组织遍历流程；实际按Region组织的工作记录位于luna_runs/clock_region_20260919_01/region_records/0002/。

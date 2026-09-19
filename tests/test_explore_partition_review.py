@@ -175,6 +175,41 @@ def test_cross_page_omission_uses_real_source_attempt_not_landing_owner():
     validate_qualification_dependencies(candidate, reply, ledger, previous, current_screen=screen)
 
 
+def test_unpublished_new_state_landing_uses_source_effects_without_fake_state_ref():
+    from gui_rewalk.src.core.explore.partition_review import validate_qualification_dependencies
+    from gui_rewalk.src.core.explore.models import ActionAttempt
+    from .explore_fixtures import _seed_ledger
+
+    candidate = report()
+    reply = omission_reply()
+    previous = parse_turn(_turn(screen=_known_screen(), previous={
+        'attempt_ref': 'a1',
+        'element_actions': [{'element_ref': 'el1', 'action': 'click', 'completed': True}],
+        'region_actions': [],
+        'function_info': [],
+        'parameter_info': None,
+        'region_effects': [
+            {'region_ref': 'r1', 'change': 'disappeared', 'cause': 'action'},
+            {'region_ref': '', 'change': 'appeared', 'cause': 'action'},
+        ],
+        'reason': 'The source folder was replaced by a new directory listing.',
+    }), has_pending_action=True, pending_attempt_id='a1').previous_action
+    ledger = _seed_ledger()
+    ledger.attempts['a1'] = ActionAttempt(
+        attempt_id='a1', task_id='', source_state_id='s1', purpose='route',
+        action={'operation_ref': 'o1', 'kind': 'click'}, before_ref='before.png')
+    screen = parse_turn(_turn(screen={
+        **_known_screen(),
+        'identity': 'new_state',
+        'page_ref': 'p1',
+        'state_ref': '',
+        'state_name': 'New directory listing',
+        'state_summary': 'The source directory was replaced by a new listing.',
+    }), has_pending_action=False).screen
+
+    validate_qualification_dependencies(candidate, reply, ledger, previous, current_screen=screen)
+
+
 def test_independent_qualification_dispute_preserves_original_verdict():
     class Agent:
         def review_partition(self, **kwargs):

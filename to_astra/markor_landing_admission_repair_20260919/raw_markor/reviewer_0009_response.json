@@ -1,0 +1,156 @@
+{
+  "protocol": "partition_qualification.v3",
+  "decision": "different",
+  "reason": "当前 Markor 文件浏览前景及已报告分区均与截图对应，已报告控件也能定位到当前界面，且各操作的handling未发现需要改判的问题。repair_review指出的顶部标题左侧“>”导航入口在当前清单中仍未补报，应在/regions/1下新增独立Element。当前清单还漏报底部主导航中清晰可见且独立的已选中Files入口；应在/regions/4下新增该Element，并保留现有To-Do、QuickNote、More条目。两项均为可隔离的独立控件遗漏，不影响现有控件的身份、分区或退出路径。",
+  "foreground_confirmed": true,
+  "partition_confirmed": true,
+  "controls_confirmed": true,
+  "blocking_issues": [],
+  "operation_checks": [],
+  "omission_checks": [
+    {
+      "region_path": "/regions/1",
+      "image_sha256": "f8a2daa799ec97c18718cb84141b62cf8a8ae5437f2465f512e6aa5c140ce672",
+      "box_1000": [
+        35,
+        80,
+        75,
+        110
+      ],
+      "description": "顶部标题左侧紧邻archive的“>”导航入口未登记。该图标在当前工具栏中清晰可见，是独立的目录导航控件。",
+      "evidence": "截图顶部工具栏约x40–75、y180–235处可见白色“>”图标；repair_review已指出同一遗漏，当前清单仍未新增对应Element。",
+      "affected_paths": [],
+      "independent_operations": [
+        {
+          "path": "/regions/1/elements/0/operations/0",
+          "evidence": "顶部文件夹位置图标清晰可见，独立于遗漏的“>”入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/1/elements/1/operations/0",
+          "evidence": "顶部列表/排序图标清晰可见，独立于遗漏的“>”入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/1/elements/2/operations/0",
+          "evidence": "顶部搜索图标清晰可见，独立于遗漏的“>”入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/1/elements/3/operations/0",
+          "evidence": "顶部更多菜单图标清晰可见，独立于遗漏的“>”入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/2/elements/0/operations/0",
+          "evidence": "列表顶部“..”上级目录入口清晰可见，可作为现有可靠返回路径。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/2/elements/1/operations/0",
+          "evidence": "archive_note.md文件条目清晰可见，独立于遗漏的工具栏导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/2/elements/2/operations/0",
+          "evidence": "recipe_note.md文件条目清晰可见，独立于遗漏的工具栏导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/3/elements/0/operations/0",
+          "evidence": "右下角新建按钮清晰可见，独立于遗漏的工具栏导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/4/elements/0/operations/0",
+          "evidence": "底部To-Do入口清晰可见，独立于遗漏的工具栏导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/4/elements/1/operations/0",
+          "evidence": "底部QuickNote入口清晰可见，独立于遗漏的工具栏导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/4/elements/2/operations/0",
+          "evidence": "底部More入口清晰可见，独立于遗漏的工具栏导航入口。",
+          "dependencies": []
+        }
+      ],
+      "exit_path": "/regions/2/elements/0/operations/0",
+      "exit_evidence": "列表顶部“..”上级目录入口已报告且可直接执行目录返回，不依赖遗漏的“>”入口。"
+    },
+    {
+      "region_path": "/regions/4",
+      "image_sha256": "f8a2daa799ec97c18718cb84141b62cf8a8ae5437f2465f512e6aa5c140ce672",
+      "box_1000": [
+        88,
+        943,
+        165,
+        990
+      ],
+      "description": "底部主导航中当前已选中的Files入口未作为Element登记。该入口与To-Do、QuickNote、More是同一导航栏中的独立功能入口，不能仅在Region summary中描述。",
+      "evidence": "截图底部导航左侧约x95–165、y2150–2260处清晰显示红色文件夹图标和“Files”文字；当前/regions/4仅登记To-Do、QuickNote、More，遗漏了Files。",
+      "affected_paths": [],
+      "independent_operations": [
+        {
+          "path": "/regions/1/elements/0/operations/0",
+          "evidence": "顶部文件夹位置入口清晰可见，独立于遗漏的Files导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/1/elements/1/operations/0",
+          "evidence": "顶部列表/排序入口清晰可见，独立于遗漏的Files导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/1/elements/2/operations/0",
+          "evidence": "顶部搜索入口清晰可见，独立于遗漏的Files导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/1/elements/3/operations/0",
+          "evidence": "顶部更多菜单入口清晰可见，独立于遗漏的Files导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/2/elements/0/operations/0",
+          "evidence": "列表顶部“..”上级目录入口清晰可见，独立于遗漏的Files导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/2/elements/1/operations/0",
+          "evidence": "archive_note.md文件条目清晰可见，独立于遗漏的Files导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/2/elements/2/operations/0",
+          "evidence": "recipe_note.md文件条目清晰可见，独立于遗漏的Files导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/3/elements/0/operations/0",
+          "evidence": "右下角新建按钮清晰可见，独立于遗漏的Files导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/4/elements/0/operations/0",
+          "evidence": "底部To-Do入口清晰可见，独立于遗漏的Files导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/4/elements/1/operations/0",
+          "evidence": "底部QuickNote入口清晰可见，独立于遗漏的Files导航入口。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/4/elements/2/operations/0",
+          "evidence": "底部More入口清晰可见，独立于遗漏的Files导航入口。",
+          "dependencies": []
+        }
+      ],
+      "exit_path": "/regions/2/elements/0/operations/0",
+      "exit_evidence": "列表顶部“..”上级目录入口已报告且可直接执行目录返回，无需依赖遗漏的Files导航入口。"
+    }
+  ]
+}

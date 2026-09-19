@@ -199,15 +199,39 @@ def validate_qualification_dependencies(report, review, ledger, previous_action,
         attempt = ledger.attempts.get(previous_action.attempt_ref)
         source_operation = (ledger.operations.get(attempt.action.get('operation_ref', ''))
                             if attempt is not None else None)
+        source_state = ledger.states.get(attempt.source_state_id) if attempt is not None else None
+        completed_source_action = bool(
+            previous_action.attempt_ref == attempt.attempt_id
+            and (completed_paths or any(
+                item.completed for item in previous_action.element_actions or ()
+            ) or any(item.completed for item in previous_action.region_actions or ()))
+        ) if attempt is not None else False
+        landing_has_new_state_evidence = bool(
+            current_screen is not None
+            and current_screen.identity == 'new_state'
+            and not current_screen.state_ref
+            and current_screen.page_ref
+            and source_state is not None
+            and current_screen.page_ref == source_state.page_id
+            and current_screen.state_name.strip()
+            and current_screen.state_summary.strip()
+            and any(effect.get('change') in {'disappeared', 'appeared', 'updated'}
+                    and effect.get('cause') == 'action'
+                    for effect in previous_action.region_effects or ())
+        )
         cross_page_landing = bool(
             current_screen is not None
             and current_screen.identity in {'known', 'new_state'}
             and attempt is not None
             and attempt.source_state_id
-            and current_screen.state_ref
-            and current_screen.state_ref != attempt.source_state_id
             and source_operation is not None
+            and completed_source_action
             and previous_action.attempt_ref == attempt.attempt_id
+            and (
+                (bool(current_screen.state_ref)
+                 and current_screen.state_ref != attempt.source_state_id)
+                or landing_has_new_state_evidence
+            )
         )
         if not completed_paths and not cross_page_landing:
             raise SettlementContractError(code='PARTITION_RESULT_DEPENDENCY', field_path='page_report',

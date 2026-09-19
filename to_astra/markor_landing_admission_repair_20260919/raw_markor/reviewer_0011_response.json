@@ -1,0 +1,89 @@
+{
+  "protocol": "partition_qualification.v3",
+  "decision": "different",
+  "reason": "当前 Markor 文件浏览前景、分区层级及清单中已报告的控件均与截图对应。repair_review指出的顶部标题左侧“>”导航入口在当前清单中仍未补报；该独立可见控件位于/regions/1，应新增对应Element并登记其目录返回/导航能力。此前指出的底部 Files 入口已在当前清单中补报，因此该问题已修复。未发现其他影响分区或物理控件识别的明确错误。",
+  "foreground_confirmed": true,
+  "partition_confirmed": true,
+  "controls_confirmed": true,
+  "blocking_issues": [],
+  "operation_checks": [],
+  "omission_checks": [
+    {
+      "region_path": "/regions/1",
+      "image_sha256": "f8a2daa799ec97c18718cb84141b62cf8a8ae5437f2465f512e6aa5c140ce672",
+      "box_1000": [
+        42,
+        84,
+        75,
+        105
+      ],
+      "description": "顶部标题左侧清晰可见“>”导航入口，位于archive标题之前，是独立的目录返回/导航控件；当前/regions/1仅在summary中提及标题而未登记该Element。",
+      "evidence": "截图顶部工具栏中，archive文字左侧约x45–75、y195–240处有独立的“>”图标，和标题及右侧工具栏控件分离。",
+      "affected_paths": [],
+      "independent_operations": [
+        {
+          "path": "/regions/1/elements/0/operations/0",
+          "evidence": "顶部文件夹入口图标清晰可见且独立。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/1/elements/1/operations/0",
+          "evidence": "列表/排序显示图标清晰可见且独立。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/1/elements/2/operations/0",
+          "evidence": "搜索图标清晰可见且独立。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/1/elements/3/operations/0",
+          "evidence": "更多菜单图标清晰可见且独立。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/2/elements/0/operations/0",
+          "evidence": "列表顶部“..”上级目录入口清晰可见且独立。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/2/elements/1/operations/0",
+          "evidence": "archive_note.md文件条目清晰可见且可独立打开。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/2/elements/2/operations/0",
+          "evidence": "recipe_note.md文件条目清晰可见且可独立打开。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/3/elements/0/operations/0",
+          "evidence": "右下角红色加号新建按钮清晰可见且独立。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/4/elements/0/operations/0",
+          "evidence": "底部Files导航入口清晰可见并处于选中状态。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/4/elements/1/operations/0",
+          "evidence": "底部To-Do导航入口清晰可见且独立。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/4/elements/2/operations/0",
+          "evidence": "底部QuickNote导航入口清晰可见且独立。",
+          "dependencies": []
+        },
+        {
+          "path": "/regions/4/elements/3/operations/0",
+          "evidence": "底部More导航入口清晰可见且独立。",
+          "dependencies": []
+        }
+      ],
+      "exit_path": "/regions/2/elements/0/operations/0",
+      "exit_evidence": "已报告的“..”上级目录入口是清晰可见且可靠的目录导航/退出路径；缺少顶部“>”入口不影响通过该入口安全返回。"
+    }
+  ]
+}

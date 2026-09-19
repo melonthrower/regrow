@@ -1,5 +1,7 @@
 # 页面清点
 
+2026-09-19：跨状态动作落地的独立遗漏准入允许真实来源Attempt已完成、来源State/Operation绑定、同Page的新`new_state`清单尚未发布`state_ref`的情况；必须同时有非空页面和状态描述及`previous_action.region_effects`中的动作因果变化。没有来源绑定、动作完成或落地效果证据仍按结果依赖阻断；不接受模型伪造State ID。
+
 2026-09-19：Reviewer合同错误反馈具体指向缺失字段、协议值和类型，责任归Reviewer，不要求主Agent迎合非法审核。独立遗漏不再因存在pending动作一刀切拒绝：程序映射当前已报告动作路径、父Region和依赖，确认与动作/结果无关才局部结算；无法映射或存在依赖仍阻断。离线验证已覆盖无关Region pending正例和同Region依赖反例。
 
 2026-09-18：分区审核协议`partition_qualification.v3`保留原遗漏局部框/依赖校验；输入新增Element及Region操作的reason/handling、运行配置的权威scope和相关声明限制，不恢复bbox/点击坐标/像素评分。reason是待核对解释，scope不是模型自述。explore=待调查义务，record=观察记录而非完成/禁用，defer=当前前提/资格/本批范围不足；风险类仍只记录。eligible表示当前前提及scope内的资格，不能覆盖框架范围/绑定/暂缓门禁。缓存作用域含协议及scope，候选key含reason；新范围不携带旧审核结论。合法视觉拒绝仍交主Agent，审核格式/互斥证据错误在原共享三轮预算内交回Reviewer，不让主Agent迎合非法输出。

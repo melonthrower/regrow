@@ -1,5 +1,7 @@
 # GUI-ReWalk 当前框架索引
 
+2026-09-19：独立遗漏准入修复原Markor接线：真实来源动作落地同Page新`new_state`时，当前候选尚未发布正式`state_ref`不再被强制要求伪造编号；程序改用来源Attempt/Operation、来源State页面、已完成动作和动作因果Region效果共同确认落地。原保存三份Markor输入已通过实际准入回放，未进行新的GUI或模型运行。
+
 2026-09-19：覆盖批次runner环境接线修复：每应用使用种子qcow2的新桌面容器或只读AVD的新模拟器进程，返回独立端点并在应用结束清理；不再把长期运行的Calc/Impress窗口或已有Android进程作为每应用干净起点。协议合同修复与验证边界见`design/modules/explore_kernel/page_inventory.md`、`report_edits.md`及月changelog；未重新启动覆盖批次。
 
 2026-09-18 新运行风险：用户授权取消实验runner人工release后的四路覆盖批次已启动，核心冻结5c8d4ccb未变。VS Code空白启动画面被原生流程接受为complete，不能作为完整图；桌面窗口类通过不保证实际可见前景未被其他应用弹层遮挡。启动失败样本和隔离边界见`artifacts/coverage100_20260918_01/startup_audit.json`及`SERVER_HANDOFF.md`。本批仍在后台，不预报全应用验收。

@@ -1,5 +1,7 @@
 # 服务器续接工作
 
+2026-09-19 接线修复：`ops/coverage100_environment.py`及coverage100批次副本已改为每应用独立fresh桌面容器/只读Android模拟器进程，旧Calc/Impress窗口和长期模拟器不再作为新应用起点；启动/结束端点与清理由batch finally管理。分区Reviewer错误反馈、完整edits字段提示、pending独立遗漏依赖判断已在冻结核心提交`8fbc8433`中修复，88项直接回归通过。尚未重新启动新批次；现有coverage100图和ZIP仍是旧runner证据，不能混称修复后结果。
+
 2026-09-18 最新运行中：用户明确取消逐动作人工 release，只做启动检查后后台运行。`artifacts/coverage100_20260918_01/` 固定29个候选应用（20移动/9桌面），每应用100实际模型HTTP、100底层GUI、3600秒；合计HTTP上限2900，不恢复旧200/24共享限额。四队列复用5006、5007、emulator-5690/5692，主进程初始PID2149054；续接先读`batch_status.json`、`queue_*.json`、各应用`status.json/http.json/primitives.json`，不要重复启动或重置额度。核心从5c8d4ccb冻结并实际从`frozen_source`导入，未改用户代码；runner逐应用留副本。
 
 启动检查：Tasks/Joplin正常首屏且发生无人工放行的实际动作；GIMP及Tasks后续清单纠错耗尽，其他队列继续。Camera自行NEXT一次后原前景门禁停在定位权限页，未观察到授权；Impress被旧Calc Data Form遮挡，主Agent正确报external_app、零探索GUI；Calc随后仍因启动目标不可信停止。VS Code空白首帧被原生流程误报complete，必须隔离，不能当完整图。启动检查共发出三个STOP标记，部分此前已自然停止；不声称全程无人干预或零错误。后续非VLC桌面runner改用原raw截图，仅VLC沿用已验证的Expose准备，框架核心未变；版本差异见`startup_audit.json`和各runner副本。

@@ -1,0 +1,7 @@
+{
+  "serial": "emulator-5692",
+  "avd": "guitraverse_mobile_seed",
+  "grpc": 8692,
+  "package": "net.gsantner.markor",
+  "initialization": "existing launcher only; no reset or seed writes"
+}

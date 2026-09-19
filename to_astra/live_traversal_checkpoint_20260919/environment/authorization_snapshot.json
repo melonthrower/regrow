@@ -1,0 +1,405 @@
+{
+  "approved": true,
+  "http_limit": 100,
+  "gui_limit": 100,
+  "wall_seconds": 3600,
+  "total_http_limit": 2900,
+  "N": 29,
+  "apps": {
+    "android_android_settings": {
+      "app": "android_settings",
+      "platform": "android",
+      "port": 5692,
+      "grpc": 8692,
+      "package": "com.android.settings",
+      "component": "com.android.settings/.Settings",
+      "version": [
+        "versionCode=33 minSdk=33 targetSdk=33",
+        "versionName=13"
+      ],
+      "history_mode": "resume_with_fresh_observation",
+      "source": "artifacts/autonomous_flow_20260917_01/settings/explore"
+    },
+    "android_android_files": {
+      "app": "android_files",
+      "platform": "android",
+      "port": 5692,
+      "grpc": 8692,
+      "package": "com.google.android.documentsui",
+      "component": "com.google.android.documentsui/com.android.documentsui.LauncherActivity",
+      "version": [
+        "versionCode=330543000 minSdk=29 targetSdk=33",
+        "versionName=t_frc_doc_330543000"
+      ],
+      "history_mode": "resume_with_fresh_observation",
+      "source": "artifacts/protocol_live_20260918_01/files/explore"
+    },
+    "android_android_clock": {
+      "app": "android_clock",
+      "platform": "android",
+      "port": 5690,
+      "grpc": 8690,
+      "package": "com.google.android.deskclock",
+      "component": "com.google.android.deskclock/com.android.deskclock.DeskClock",
+      "version": [
+        "versionCode=74001498 minSdk=23 targetSdk=33",
+        "versionName=7.4 (504317960)"
+      ],
+      "history_mode": "resume_with_fresh_observation",
+      "source": "artifacts/traversal_v2_20260918_01/clock2/explore"
+    },
+    "android_android_camera": {
+      "app": "android_camera",
+      "platform": "android",
+      "port": 5692,
+      "grpc": 8692,
+      "package": "com.android.camera2",
+      "component": "com.android.camera2/com.android.camera.CameraLauncher",
+      "version": [
+        "versionCode=20002000 minSdk=33 targetSdk=1000",
+        "versionName=2.0.002"
+      ],
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "android_markor": {
+      "app": "markor",
+      "platform": "android",
+      "port": 5692,
+      "grpc": 8692,
+      "package": "net.gsantner.markor",
+      "component": "net.gsantner.markor/.activity.MainActivity",
+      "version": [
+        "versionCode=146 minSdk=16 targetSdk=33",
+        "versionName=2.10.9"
+      ],
+      "history_mode": "resume_with_fresh_observation",
+      "source": "artifacts/protocol_live_20260918_01/markor/explore"
+    },
+    "android_joplin": {
+      "app": "joplin",
+      "platform": "android",
+      "port": 5692,
+      "grpc": 8692,
+      "package": "net.cozic.joplin",
+      "component": "net.cozic.joplin/.MainActivity",
+      "version": [
+        "versionCode=2097740 minSdk=21 targetSdk=33",
+        "versionName=3.0.1"
+      ],
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "android_tasks": {
+      "app": "tasks",
+      "platform": "android",
+      "port": 5690,
+      "grpc": 8690,
+      "package": "org.tasks",
+      "component": "org.tasks/com.todoroo.astrid.activity.TaskListActivity",
+      "version": [
+        "versionCode=130605 minSdk=24 targetSdk=33",
+        "versionName=13.6.3"
+      ],
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "android_simple_calendar_pro": {
+      "app": "simple_calendar_pro",
+      "platform": "android",
+      "port": 5692,
+      "grpc": 8692,
+      "package": "com.simplemobiletools.calendar.pro",
+      "component": "com.simplemobiletools.calendar.pro/.activities.SplashActivity.Orange",
+      "version": [
+        "versionCode=238 minSdk=23 targetSdk=33",
+        "versionName=6.22.2"
+      ],
+      "history_mode": "resume_with_fresh_observation",
+      "source": "artifacts/coverage_live_20260918_01/calendar_recover/explore"
+    },
+    "android_simple_sms_messenger": {
+      "app": "simple_sms_messenger",
+      "platform": "android",
+      "port": 5690,
+      "grpc": 8690,
+      "package": "com.simplemobiletools.smsmessenger",
+      "component": "com.simplemobiletools.smsmessenger/.activities.SplashActivity.Orange",
+      "version": [
+        "versionCode=85 minSdk=23 targetSdk=34",
+        "versionName=5.19.3"
+      ],
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "android_simple_gallery_pro": {
+      "app": "simple_gallery_pro",
+      "platform": "android",
+      "port": 5692,
+      "grpc": 8692,
+      "package": "com.simplemobiletools.gallery.pro",
+      "component": "com.simplemobiletools.gallery.pro/.activities.SplashActivity.Orange",
+      "version": [
+        "versionCode=396 minSdk=23 targetSdk=33",
+        "versionName=6.28.1"
+      ],
+      "history_mode": "resume_with_fresh_observation",
+      "source": "artifacts/coverage_live_20260918_01/gallery/explore"
+    },
+    "android_simple_draw_pro": {
+      "app": "simple_draw_pro",
+      "platform": "android",
+      "port": 5692,
+      "grpc": 8692,
+      "package": "com.simplemobiletools.draw.pro",
+      "component": "com.simplemobiletools.draw.pro/.activities.SplashActivity.Orange",
+      "version": [
+        "versionCode=79 minSdk=23 targetSdk=33",
+        "versionName=6.9.3"
+      ],
+      "history_mode": "resume_with_fresh_observation",
+      "source": "artifacts/protocol_live_20260918_01/draw/explore"
+    },
+    "android_retro_music": {
+      "app": "retro_music",
+      "platform": "android",
+      "port": 5692,
+      "grpc": 8692,
+      "package": "code.name.monkey.retromusic",
+      "component": "code.name.monkey.retromusic/.activities.MainActivity",
+      "version": [
+        "versionCode=10603 minSdk=21 targetSdk=33",
+        "versionName=6.1.0"
+      ],
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "android_vlc": {
+      "app": "vlc",
+      "platform": "android",
+      "port": 5690,
+      "grpc": 8690,
+      "package": "org.videolan.vlc",
+      "component": "org.videolan.vlc/.StartActivity",
+      "version": [
+        "versionCode=13050408 minSdk=17 targetSdk=33",
+        "versionName=3.5.4"
+      ],
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "android_audio_recorder": {
+      "app": "audio_recorder",
+      "platform": "android",
+      "port": 5692,
+      "grpc": 8692,
+      "package": "com.dimowner.audiorecorder",
+      "component": "com.dimowner.audiorecorder/.app.main.MainActivity",
+      "version": [
+        "versionCode=926 minSdk=21 targetSdk=30",
+        "versionName=0.9.26"
+      ],
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "android_pro_expense": {
+      "app": "pro_expense",
+      "platform": "android",
+      "port": 5690,
+      "grpc": 8690,
+      "package": "com.arduia.expense",
+      "component": "com.arduia.expense/.ui.MainActivity",
+      "version": [
+        "versionCode=11 minSdk=21 targetSdk=30",
+        "versionName=1.0.0-beta05"
+      ],
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "android_broccoli": {
+      "app": "broccoli",
+      "platform": "android",
+      "port": 5692,
+      "grpc": 8692,
+      "package": "com.flauschcode.broccoli",
+      "component": "com.flauschcode.broccoli/.MainActivity",
+      "version": [
+        "versionCode=1020600 minSdk=26 targetSdk=34",
+        "versionName=1.2.6"
+      ],
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "android_opentracks": {
+      "app": "opentracks",
+      "platform": "android",
+      "port": 5690,
+      "grpc": 8690,
+      "package": "de.dennisguse.opentracks",
+      "component": "de.dennisguse.opentracks/.introduction.IntroductionActivity",
+      "version": [
+        "versionCode=5705 minSdk=26 targetSdk=34",
+        "versionName=v4.11.3"
+      ],
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "android_osmand": {
+      "app": "osmand",
+      "platform": "android",
+      "port": 5692,
+      "grpc": 8692,
+      "package": "net.osmand",
+      "component": "net.osmand/.plus.activities.MapActivity",
+      "version": [
+        "versionCode=4613 minSdk=23 targetSdk=33",
+        "versionName=4.6.13"
+      ],
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "android_clipper": {
+      "app": "clipper",
+      "platform": "android",
+      "port": 5690,
+      "grpc": 8690,
+      "package": "ca.zgrs.clipper",
+      "component": "ca.zgrs.clipper/.Main",
+      "version": [
+        "versionCode=1 minSdk=1 targetSdk=0",
+        "versionName=1.1"
+      ],
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "android_miniwob": {
+      "app": "miniwob",
+      "platform": "android",
+      "port": 5692,
+      "grpc": 8692,
+      "package": "com.google.androidenv.miniwob",
+      "component": "com.google.androidenv.miniwob/.app.MainActivity",
+      "version": [
+        "versionCode=0 minSdk=21 targetSdk=33",
+        "versionName=null"
+      ],
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "desktop_gnu_image": {
+      "app": "GNU image",
+      "platform": "desktop",
+      "port": 5006,
+      "container": "cc30740b4f62ca14dc91ac9393d8217d8ebd7ae314504f8b159d009919f4c73f",
+      "launch_command": "gimp",
+      "version": "recorded from guest package metadata at activation",
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "desktop_libreoffice_calc": {
+      "app": "LibreOffice calc",
+      "platform": "desktop",
+      "port": 5007,
+      "container": "2bbb5efba7c356532d30c0d038f128eeb271213d47098b504b687f86df50eb31",
+      "launch_command": "libreoffice --calc --norestore",
+      "version": "recorded from guest package metadata at activation",
+      "history_mode": "resume_with_fresh_observation",
+      "source": "artifacts/autonomous_flow_20260917_01/calc/explore"
+    },
+    "desktop_libreoffice_writer": {
+      "app": "LibreOffice writer",
+      "platform": "desktop",
+      "port": 5007,
+      "container": "2bbb5efba7c356532d30c0d038f128eeb271213d47098b504b687f86df50eb31",
+      "launch_command": "libreoffice --writer --norestore",
+      "version": "recorded from guest package metadata at activation",
+      "history_mode": "resume_with_fresh_observation",
+      "source": "artifacts/luna_writer_parallel_20260910_batch3/explore"
+    },
+    "desktop_libreoffice_impress": {
+      "app": "libreoffice impress",
+      "platform": "desktop",
+      "port": 5007,
+      "container": "2bbb5efba7c356532d30c0d038f128eeb271213d47098b504b687f86df50eb31",
+      "launch_command": "libreoffice --impress --norestore /home/user/Documents/quarterly_review.pptx",
+      "version": "recorded from guest package metadata at activation",
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "desktop_vlc": {
+      "app": "vlc",
+      "platform": "desktop",
+      "port": 5006,
+      "container": "cc30740b4f62ca14dc91ac9393d8217d8ebd7ae314504f8b159d009919f4c73f",
+      "launch_command": "vlc",
+      "version": "recorded from guest package metadata at activation",
+      "history_mode": "resume_with_fresh_observation",
+      "source": "artifacts/traversal_v2_20260918_01/vlc/explore"
+    },
+    "desktop_vs_code": {
+      "app": "vs_code",
+      "platform": "desktop",
+      "port": 5007,
+      "container": "2bbb5efba7c356532d30c0d038f128eeb271213d47098b504b687f86df50eb31",
+      "launch_command": "code",
+      "version": "recorded from guest package metadata at activation",
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "desktop_setting": {
+      "app": "setting",
+      "platform": "desktop",
+      "port": 5006,
+      "container": "cc30740b4f62ca14dc91ac9393d8217d8ebd7ae314504f8b159d009919f4c73f",
+      "launch_command": "gnome-control-center",
+      "version": "recorded from guest package metadata at activation",
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "desktop_files": {
+      "app": "files",
+      "platform": "desktop",
+      "port": 5007,
+      "container": "2bbb5efba7c356532d30c0d038f128eeb271213d47098b504b687f86df50eb31",
+      "launch_command": "nautilus",
+      "version": "recorded from guest package metadata at activation",
+      "history_mode": "first_in_this_protocol_batch_family"
+    },
+    "desktop_terminal": {
+      "app": "terminal",
+      "platform": "desktop",
+      "port": 5006,
+      "container": "cc30740b4f62ca14dc91ac9393d8217d8ebd7ae314504f8b159d009919f4c73f",
+      "launch_command": "gnome-terminal",
+      "version": "recorded from guest package metadata at activation",
+      "history_mode": "first_in_this_protocol_batch_family"
+    }
+  },
+  "queues": {
+    "5006": [
+      "desktop_gnu_image",
+      "desktop_setting",
+      "desktop_terminal",
+      "desktop_vlc"
+    ],
+    "5007": [
+      "desktop_libreoffice_impress",
+      "desktop_vs_code",
+      "desktop_files",
+      "desktop_libreoffice_calc",
+      "desktop_libreoffice_writer"
+    ],
+    "5690": [
+      "android_tasks",
+      "android_simple_sms_messenger",
+      "android_vlc",
+      "android_pro_expense",
+      "android_opentracks",
+      "android_clipper",
+      "android_android_clock"
+    ],
+    "5692": [
+      "android_android_camera",
+      "android_joplin",
+      "android_retro_music",
+      "android_audio_recorder",
+      "android_broccoli",
+      "android_osmand",
+      "android_miniwob",
+      "android_android_settings",
+      "android_android_files",
+      "android_markor",
+      "android_simple_calendar_pro",
+      "android_simple_gallery_pro",
+      "android_simple_draw_pro"
+    ]
+  },
+  "manual_release": false,
+  "model": "gpt-5.6-luna",
+  "effort": "medium",
+  "scope": "Read-only navigation, observation, safe expansion and return. No creation/deletion/saving, setting changes, recording, playback/timers, external communication, login or permission grants.",
+  "source": "2026-09-18 user: per-app 100 HTTP/100 GUI/60 minutes; four lanes; latest explicit removal of manual gate and no per-step monitoring. No renewal on restart or directory change."
+}

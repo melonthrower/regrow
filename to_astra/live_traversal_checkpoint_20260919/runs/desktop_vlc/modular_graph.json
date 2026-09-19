@@ -1,0 +1,1400 @@
+{
+  "directed": true,
+  "multigraph": false,
+  "graph": {},
+  "nodes": [
+    {
+      "state_id": "s1",
+      "state_type": "visual",
+      "screenshot_path": "/data/shenghonghui/projects/GUI-ReWalk/artifacts/graph_release_capture_20260919/live_runs/current/desktop_vlc/explore/screenshots/frame_00001.png",
+      "elements": [],
+      "app_name": "vlc",
+      "visit_count": 1,
+      "action_path_from_root": [],
+      "unreachable": false,
+      "visual_fingerprint": {},
+      "page_name": "VLC Playlist",
+      "page_id": "p1",
+      "variant_id": "s1",
+      "page_identity_version": "semantic_page_variant_v1",
+      "variant_signature": {
+        "name": "Playlist view with filtered media"
+      },
+      "observed_facts": {
+        "summary": "播放列表处于可见状态，搜索框内容为 VLC，主列表显示 VLC traversal fixture [03:00]，底部显示媒体进度约 01:34/03:00 和音量 100%。"
+      },
+      "visible_capabilities": [],
+      "semantic_blocks": [],
+      "region_partition_mapping": {},
+      "region_transition": {},
+      "perception_mode": "autonomous_vlm",
+      "geometry_mode": "fresh_grounding",
+      "id": "s1"
+    },
+    {
+      "state_id": "s2",
+      "state_type": "visual",
+      "screenshot_path": "/data/shenghonghui/projects/GUI-ReWalk/artifacts/graph_release_capture_20260919/live_runs/current/desktop_vlc/explore/screenshots/frame_00004.png",
+      "elements": [],
+      "app_name": "vlc",
+      "visit_count": 1,
+      "action_path_from_root": [],
+      "unreachable": false,
+      "visual_fingerprint": {},
+      "page_name": "VLC Playlist",
+      "page_id": "p1",
+      "variant_id": "s2",
+      "page_identity_version": "semantic_page_variant_v1",
+      "variant_signature": {
+        "name": "Media menu open"
+      },
+      "observed_facts": {
+        "summary": "顶部 Media 菜单已展开，菜单项包括打开本地媒体、打开网络串流、打开捕获设备、最近媒体、保存/转换、串流和退出；后台播放列表仅作为上下文。"
+      },
+      "visible_capabilities": [],
+      "semantic_blocks": [],
+      "region_partition_mapping": {},
+      "region_transition": {},
+      "perception_mode": "autonomous_vlm",
+      "geometry_mode": "fresh_grounding",
+      "id": "s2"
+    },
+    {
+      "state_id": "s3",
+      "state_type": "visual",
+      "screenshot_path": "/data/shenghonghui/projects/GUI-ReWalk/artifacts/graph_release_capture_20260919/live_runs/current/desktop_vlc/explore/screenshots/frame_00008.png",
+      "elements": [],
+      "app_name": "vlc",
+      "visit_count": 1,
+      "action_path_from_root": [],
+      "unreachable": false,
+      "visual_fingerprint": {},
+      "page_name": "VLC Playlist",
+      "page_id": "p1",
+      "variant_id": "s3",
+      "page_identity_version": "semantic_page_variant_v1",
+      "variant_signature": {
+        "name": "Open File chooser"
+      },
+      "observed_facts": {
+        "summary": "模态文件选择器接管输入，当前目录为/tmp/codex_vlc_probe_20260910，列出两个本地媒体文件；文件名、文件类型、Open和Cancel控件可见。"
+      },
+      "visible_capabilities": [],
+      "semantic_blocks": [],
+      "region_partition_mapping": {},
+      "region_transition": {},
+      "perception_mode": "autonomous_vlm",
+      "geometry_mode": "fresh_grounding",
+      "id": "s3"
+    },
+    {
+      "state_id": "s4",
+      "state_type": "visual",
+      "screenshot_path": "/data/shenghonghui/projects/GUI-ReWalk/artifacts/graph_release_capture_20260919/live_runs/current/desktop_vlc/explore/screenshots/frame_00011.png",
+      "elements": [],
+      "app_name": "vlc",
+      "visit_count": 1,
+      "action_path_from_root": [],
+      "unreachable": false,
+      "visual_fingerprint": {},
+      "page_name": "VLC Playlist",
+      "page_id": "p1",
+      "variant_id": "s4",
+      "page_identity_version": "semantic_page_variant_v1",
+      "variant_signature": {
+        "name": "Files of type filter options"
+      },
+      "observed_facts": {
+        "summary": "文件类型下拉菜单已展开并接管输入，显示Media Files、Video Files、Audio Files、Playlist Files和All Files五个过滤选项；未选择任何选项。"
+      },
+      "visible_capabilities": [],
+      "semantic_blocks": [],
+      "region_partition_mapping": {},
+      "region_transition": {},
+      "perception_mode": "autonomous_vlm",
+      "geometry_mode": "fresh_grounding",
+      "id": "s4"
+    },
+    {
+      "state_id": "s5",
+      "state_type": "visual",
+      "screenshot_path": "/data/shenghonghui/projects/GUI-ReWalk/artifacts/graph_release_capture_20260919/live_runs/current/desktop_vlc/explore/screenshots/frame_00015.png",
+      "elements": [],
+      "app_name": "vlc",
+      "visit_count": 1,
+      "action_path_from_root": [],
+      "unreachable": false,
+      "visual_fingerprint": {},
+      "page_name": "VLC Playlist",
+      "page_id": "p1",
+      "variant_id": "s5",
+      "page_identity_version": "semantic_page_variant_v1",
+      "variant_signature": {
+        "name": "Playback menu open"
+      },
+      "observed_facts": {
+        "summary": "Playback下拉菜单接管输入，显示章节、书签、渲染器、速度等子菜单，以及跳转、播放控制和录制项目；后台播放列表仅作上下文。"
+      },
+      "visible_capabilities": [],
+      "semantic_blocks": [],
+      "region_partition_mapping": {},
+      "region_transition": {},
+      "perception_mode": "autonomous_vlm",
+      "geometry_mode": "fresh_grounding",
+      "id": "s5"
+    },
+    {
+      "state_id": "s6",
+      "state_type": "visual",
+      "screenshot_path": "/data/shenghonghui/projects/GUI-ReWalk/artifacts/graph_release_capture_20260919/live_runs/current/desktop_vlc/explore/screenshots/frame_00022.png",
+      "elements": [],
+      "app_name": "vlc",
+      "visit_count": 1,
+      "action_path_from_root": [],
+      "unreachable": false,
+      "visual_fingerprint": {},
+      "page_name": "VLC Playlist",
+      "page_id": "p1",
+      "variant_id": "s6",
+      "page_identity_version": "semantic_page_variant_v1",
+      "variant_signature": {
+        "name": "Playback menu with Chapter submenu"
+      },
+      "observed_facts": {
+        "summary": "Playback下拉菜单接管输入，Chapter子菜单已展开并显示First test chapter、Second test chapter、Third test chapter；后台播放列表仅作上下文。"
+      },
+      "visible_capabilities": [],
+      "semantic_blocks": [],
+      "region_partition_mapping": {},
+      "region_transition": {},
+      "perception_mode": "autonomous_vlm",
+      "geometry_mode": "fresh_grounding",
+      "id": "s6"
+    },
+    {
+      "state_id": "s7",
+      "state_type": "visual",
+      "screenshot_path": "/data/shenghonghui/projects/GUI-ReWalk/artifacts/graph_release_capture_20260919/live_runs/current/desktop_vlc/explore/screenshots/frame_00049.png",
+      "elements": [],
+      "app_name": "vlc",
+      "visit_count": 1,
+      "action_path_from_root": [],
+      "unreachable": false,
+      "visual_fingerprint": {},
+      "page_name": "VLC Playlist",
+      "page_id": "p1",
+      "variant_id": "s7",
+      "page_identity_version": "semantic_page_variant_v1",
+      "variant_signature": {
+        "name": "Open Media dialog with expanded options"
+      },
+      "observed_facts": {
+        "summary": "Open Media模态对话框接管输入，File页签可见并显示Add、Remove、本地文件列表、字幕文件选项；Show more options已选中，显示Caching、Start Time、Stop Time、同步播放复选框、MRL和Edit Options字段，底部Play禁用、Cancel可用。后台播放列表仅作上下文。"
+      },
+      "visible_capabilities": [],
+      "semantic_blocks": [],
+      "region_partition_mapping": {},
+      "region_transition": {},
+      "perception_mode": "autonomous_vlm",
+      "geometry_mode": "fresh_grounding",
+      "id": "s7"
+    }
+  ],
+  "edges": [
+    {
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "顶部 Media 菜单入口",
+          "description": "顶部 Media 菜单入口"
+        }
+      },
+      "element_id": "",
+      "element_label": "顶部 Media 菜单入口",
+      "semantic_description": "顶部 Media 菜单入口",
+      "region": "",
+      "effect_verdict": "success",
+      "effect_note": "a10点击Media菜单入口后，Media menu panel已出现并接管输入。框架未提供可用于结算的实际element_ref，因此不标记控件完成；实际可见结果为r8出现。",
+      "landing_verified": true,
+      "target_page_name": "VLC Playlist",
+      "timestamp": 1789790753.629092,
+      "action_index": 10,
+      "action_indices": [
+        1,
+        10
+      ],
+      "action_edge_ids": [
+        "ae_33a52e4f1486c918",
+        "ae_292e2dfb1fc099b3"
+      ],
+      "transition_count": 2,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s1",
+      "target": "s2"
+    },
+    {
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "顶部 Playback 菜单入口",
+          "region": "r2",
+          "description": "click 顶部 Playback 菜单入口"
+        }
+      },
+      "element_id": "",
+      "element_label": "顶部 Playback 菜单入口",
+      "semantic_description": "click 顶部 Playback 菜单入口",
+      "region": "r2",
+      "effect_verdict": "success",
+      "effect_note": "点击顶部Playback菜单成功，Playback菜单面板出现并接管输入。",
+      "landing_verified": true,
+      "target_page_name": "VLC Playlist",
+      "timestamp": 1789790753.628839,
+      "action_index": 6,
+      "action_indices": [
+        6
+      ],
+      "action_edge_ids": [
+        "ae_5b400040945d718d"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s1",
+      "target": "s5"
+    },
+    {
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "Media 菜单中的 Open File 本地文件打开入口",
+          "region": "r8",
+          "description": "click Media 菜单中的 Open File 本地文件打开入口"
+        }
+      },
+      "element_id": "",
+      "element_label": "Media 菜单中的 Open File 本地文件打开入口",
+      "semantic_description": "click Media 菜单中的 Open File 本地文件打开入口",
+      "region": "r8",
+      "effect_verdict": "success",
+      "effect_note": "点击Media菜单中的Open File后，文件选择器模态出现并接管输入；没有打开任何文件。",
+      "landing_verified": true,
+      "target_page_name": "VLC Playlist",
+      "timestamp": 1789790753.6284876,
+      "action_index": 2,
+      "action_indices": [
+        2
+      ],
+      "action_edge_ids": [
+        "ae_09ee51e52c360b60"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s2",
+      "target": "s3"
+    },
+    {
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "文件选择器底部Files of type文件类型过滤下拉框",
+          "region": "r9",
+          "description": "click 文件选择器底部Files of type文件类型过滤下拉框"
+        }
+      },
+      "element_id": "",
+      "element_label": "文件选择器底部Files of type文件类型过滤下拉框",
+      "semantic_description": "click 文件选择器底部Files of type文件类型过滤下拉框",
+      "region": "r9",
+      "effect_verdict": "success",
+      "effect_note": "点击Files of type filter后，文件类型选项菜单在对话框底部显露；Open File chooser对话框本身没有消失。",
+      "landing_verified": true,
+      "target_page_name": "VLC Playlist",
+      "timestamp": 1789790753.6285884,
+      "action_index": 3,
+      "action_indices": [
+        3
+      ],
+      "action_edge_ids": [
+        "ae_f4c9a7e2cd0b5df1"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s3",
+      "target": "s4"
+    },
+    {
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "关闭当前Open File文件选择器并返回播放列表",
+          "description": "关闭当前Open File文件选择器并返回播放列表"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "关闭当前Open File文件选择器并返回播放列表",
+      "semantic_description": "关闭当前Open File文件选择器并返回播放列表",
+      "region": "",
+      "effect_verdict": "success",
+      "effect_note": "返回动作成功关闭仍接管输入的Open File文件选择器，恢复到播放列表；文件类型菜单和文件选择器均不再可见。",
+      "landing_verified": true,
+      "target_page_name": "VLC Playlist",
+      "timestamp": 1789790753.628755,
+      "action_index": 5,
+      "action_indices": [
+        5
+      ],
+      "action_edge_ids": [
+        "ae_9299e2eea6fff1c3"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s3",
+      "target": "s1"
+    },
+    {
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "关闭当前文件选择器并返回播放列表",
+          "description": "关闭当前文件选择器并返回播放列表"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "关闭当前文件选择器并返回播放列表",
+      "semantic_description": "关闭当前文件选择器并返回播放列表",
+      "region": "",
+      "effect_verdict": "success",
+      "effect_note": "返回动作未关闭文件选择器，但已收起其Files of type过滤选项菜单；当前仍停留在Open File chooser，Playback菜单不可见。",
+      "landing_verified": true,
+      "target_page_name": "VLC Playlist",
+      "timestamp": 1789790753.6286764,
+      "action_index": 4,
+      "action_indices": [
+        4
+      ],
+      "action_edge_ids": [
+        "ae_5a0a2dc951d676e2"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s4",
+      "target": "s3"
+    },
+    {
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "关闭当前Playback菜单前景",
+          "description": "关闭当前Playback菜单前景"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "关闭当前Playback菜单前景",
+      "semantic_description": "关闭当前Playback菜单前景",
+      "region": "",
+      "effect_verdict": "success",
+      "effect_note": "Back动作已生效：图1中的Playback菜单已在图2消失，恢复到已清点的播放列表。",
+      "landing_verified": true,
+      "target_page_name": "VLC Playlist",
+      "timestamp": 1789790753.6290145,
+      "action_index": 9,
+      "action_indices": [
+        9
+      ],
+      "action_edge_ids": [
+        "ae_d137aa4026c3d58a"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s5",
+      "target": "s1"
+    }
+  ],
+  "app_name": "vlc",
+  "graph_schema_version": 3,
+  "action_counter": 11,
+  "stop_reason": "report_correction_exhausted",
+  "abnormal_buttons": [],
+  "pages": {
+    "p1": {
+      "page_id": "p1",
+      "semantic_name": "VLC Playlist",
+      "variants": {
+        "s1": {
+          "variant_id": "s1",
+          "state_ids": [
+            "s1"
+          ],
+          "variant_signature": {
+            "name": "Playlist view with filtered media"
+          },
+          "observed_facts": {
+            "summary": "播放列表处于可见状态，搜索框内容为 VLC，主列表显示 VLC traversal fixture [03:00]，底部显示媒体进度约 01:34/03:00 和音量 100%。"
+          },
+          "visible_capabilities": []
+        },
+        "s2": {
+          "variant_id": "s2",
+          "state_ids": [
+            "s2"
+          ],
+          "variant_signature": {
+            "name": "Media menu open"
+          },
+          "observed_facts": {
+            "summary": "顶部 Media 菜单已展开，菜单项包括打开本地媒体、打开网络串流、打开捕获设备、最近媒体、保存/转换、串流和退出；后台播放列表仅作为上下文。"
+          },
+          "visible_capabilities": []
+        },
+        "s3": {
+          "variant_id": "s3",
+          "state_ids": [
+            "s3"
+          ],
+          "variant_signature": {
+            "name": "Open File chooser"
+          },
+          "observed_facts": {
+            "summary": "模态文件选择器接管输入，当前目录为/tmp/codex_vlc_probe_20260910，列出两个本地媒体文件；文件名、文件类型、Open和Cancel控件可见。"
+          },
+          "visible_capabilities": []
+        },
+        "s4": {
+          "variant_id": "s4",
+          "state_ids": [
+            "s4"
+          ],
+          "variant_signature": {
+            "name": "Files of type filter options"
+          },
+          "observed_facts": {
+            "summary": "文件类型下拉菜单已展开并接管输入，显示Media Files、Video Files、Audio Files、Playlist Files和All Files五个过滤选项；未选择任何选项。"
+          },
+          "visible_capabilities": []
+        },
+        "s5": {
+          "variant_id": "s5",
+          "state_ids": [
+            "s5"
+          ],
+          "variant_signature": {
+            "name": "Playback menu open"
+          },
+          "observed_facts": {
+            "summary": "Playback下拉菜单接管输入，显示章节、书签、渲染器、速度等子菜单，以及跳转、播放控制和录制项目；后台播放列表仅作上下文。"
+          },
+          "visible_capabilities": []
+        },
+        "s6": {
+          "variant_id": "s6",
+          "state_ids": [
+            "s6"
+          ],
+          "variant_signature": {
+            "name": "Playback menu with Chapter submenu"
+          },
+          "observed_facts": {
+            "summary": "Playback下拉菜单接管输入，Chapter子菜单已展开并显示First test chapter、Second test chapter、Third test chapter；后台播放列表仅作上下文。"
+          },
+          "visible_capabilities": []
+        },
+        "s7": {
+          "variant_id": "s7",
+          "state_ids": [
+            "s7"
+          ],
+          "variant_signature": {
+            "name": "Open Media dialog with expanded options"
+          },
+          "observed_facts": {
+            "summary": "Open Media模态对话框接管输入，File页签可见并显示Add、Remove、本地文件列表、字幕文件选项；Show more options已选中，显示Caching、Start Time、Stop Time、同步播放复选框、MRL和Edit Options字段，底部Play禁用、Cancel可用。后台播放列表仅作上下文。"
+          },
+          "visible_capabilities": []
+        }
+      }
+    }
+  },
+  "capabilities": {},
+  "scroll_ledger": [],
+  "action_edges": [
+    {
+      "action_edge_id": "ae_33a52e4f1486c918",
+      "source": "s1",
+      "target": "s2",
+      "source_page_id": "p1",
+      "source_variant_id": "s1",
+      "target_page_id": "p1",
+      "target_variant_id": "s2",
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "顶部 Media 菜单入口",
+          "region": "r2",
+          "description": "click 顶部 Media 菜单入口"
+        }
+      },
+      "element_id": "",
+      "element_label": "顶部 Media 菜单入口",
+      "semantic_description": "click 顶部 Media 菜单入口",
+      "region": "r2",
+      "attempts": [
+        {
+          "attempt_id": "vlc:1",
+          "event_id": "vlc:1",
+          "action_index": 1,
+          "action_edge_id": "ae_33a52e4f1486c918",
+          "source": "s1",
+          "target": "s2",
+          "action": {
+            "action_type": "CLICK",
+            "selector": {
+              "element_label": "顶部 Media 菜单入口",
+              "region": "r2",
+              "description": "click 顶部 Media 菜单入口"
+            }
+          },
+          "element_id": "",
+          "element_label": "顶部 Media 菜单入口",
+          "semantic_description": "click 顶部 Media 菜单入口",
+          "region": "r2",
+          "outcome": "success",
+          "detail": "点击 Media 菜单成功，Media 下拉菜单出现并接管输入；后台播放列表保持可见但不作为当前前景交互区登记。",
+          "landing_verified": true,
+          "target_page_name": "VLC Playlist",
+          "committed": true,
+          "timestamp": 1789790753.628287,
+          "evidence": {
+            "before_ref": "action_attempts/a1/before.png",
+            "after_ref": "action_attempts/a1/after.png",
+            "revealed_region_refs": [
+              "r8"
+            ],
+            "probe_id": "t2",
+            "explicit_entry_task": true,
+            "entry_id": "co1",
+            "source_region_ref": "r2",
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "click 顶部 Media 菜单入口",
+                "reason": "点击 Media 菜单成功，Media 下拉菜单出现并接管输入；后台播放列表保持可见但不作为当前前景交互区登记。",
+                "effect_kind": "state_change",
+                "observed_changes": [
+                  {
+                    "scope": {
+                      "region_ref": "r2",
+                      "page_id": "p1",
+                      "state_id": "s2"
+                    },
+                    "fact": "visible_state",
+                    "before": "s1",
+                    "after": "s2"
+                  }
+                ],
+                "parameter_bindings": {},
+                "predicate_candidate": "visible_state == s2",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_09ee51e52c360b60",
+      "source": "s2",
+      "target": "s3",
+      "source_page_id": "p1",
+      "source_variant_id": "s2",
+      "target_page_id": "p1",
+      "target_variant_id": "s3",
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "Media 菜单中的 Open File 本地文件打开入口",
+          "region": "r8",
+          "description": "click Media 菜单中的 Open File 本地文件打开入口"
+        }
+      },
+      "element_id": "",
+      "element_label": "Media 菜单中的 Open File 本地文件打开入口",
+      "semantic_description": "click Media 菜单中的 Open File 本地文件打开入口",
+      "region": "r8",
+      "attempts": [
+        {
+          "attempt_id": "vlc:2",
+          "event_id": "vlc:2",
+          "action_index": 2,
+          "action_edge_id": "ae_09ee51e52c360b60",
+          "source": "s2",
+          "target": "s3",
+          "action": {
+            "action_type": "CLICK",
+            "selector": {
+              "element_label": "Media 菜单中的 Open File 本地文件打开入口",
+              "region": "r8",
+              "description": "click Media 菜单中的 Open File 本地文件打开入口"
+            }
+          },
+          "element_id": "",
+          "element_label": "Media 菜单中的 Open File 本地文件打开入口",
+          "semantic_description": "click Media 菜单中的 Open File 本地文件打开入口",
+          "region": "r8",
+          "outcome": "success",
+          "detail": "点击Media菜单中的Open File后，文件选择器模态出现并接管输入；没有打开任何文件。",
+          "landing_verified": true,
+          "target_page_name": "VLC Playlist",
+          "committed": true,
+          "timestamp": 1789790753.6284347,
+          "evidence": {
+            "before_ref": "action_attempts/a2/before.png",
+            "after_ref": "action_attempts/a2/after.png",
+            "revealed_region_refs": [
+              "r9"
+            ],
+            "hidden_region_refs": [
+              "r8"
+            ],
+            "probe_id": "t24",
+            "explicit_entry_task": true,
+            "entry_id": "co39",
+            "source_region_ref": "r8",
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "click Media 菜单中的 Open File 本地文件打开入口",
+                "reason": "点击Media菜单中的Open File后，文件选择器模态出现并接管输入；没有打开任何文件。",
+                "effect_kind": "state_change",
+                "observed_changes": [
+                  {
+                    "scope": {
+                      "region_ref": "r8",
+                      "page_id": "p1",
+                      "state_id": "s3"
+                    },
+                    "fact": "visible_state",
+                    "before": "s2",
+                    "after": "s3"
+                  }
+                ],
+                "parameter_bindings": {},
+                "predicate_candidate": "visible_state == s3",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_f4c9a7e2cd0b5df1",
+      "source": "s3",
+      "target": "s4",
+      "source_page_id": "p1",
+      "source_variant_id": "s3",
+      "target_page_id": "p1",
+      "target_variant_id": "s4",
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "文件选择器底部Files of type文件类型过滤下拉框",
+          "region": "r9",
+          "description": "click 文件选择器底部Files of type文件类型过滤下拉框"
+        }
+      },
+      "element_id": "",
+      "element_label": "文件选择器底部Files of type文件类型过滤下拉框",
+      "semantic_description": "click 文件选择器底部Files of type文件类型过滤下拉框",
+      "region": "r9",
+      "attempts": [
+        {
+          "attempt_id": "vlc:3",
+          "event_id": "vlc:3",
+          "action_index": 3,
+          "action_edge_id": "ae_f4c9a7e2cd0b5df1",
+          "source": "s3",
+          "target": "s4",
+          "action": {
+            "action_type": "CLICK",
+            "selector": {
+              "element_label": "文件选择器底部Files of type文件类型过滤下拉框",
+              "region": "r9",
+              "description": "click 文件选择器底部Files of type文件类型过滤下拉框"
+            }
+          },
+          "element_id": "",
+          "element_label": "文件选择器底部Files of type文件类型过滤下拉框",
+          "semantic_description": "click 文件选择器底部Files of type文件类型过滤下拉框",
+          "region": "r9",
+          "outcome": "success",
+          "detail": "点击Files of type filter后，文件类型选项菜单在对话框底部显露；Open File chooser对话框本身没有消失。",
+          "landing_verified": true,
+          "target_page_name": "VLC Playlist",
+          "committed": true,
+          "timestamp": 1789790753.628544,
+          "evidence": {
+            "before_ref": "action_attempts/a3/before.png",
+            "after_ref": "action_attempts/a3/after.png",
+            "revealed_region_refs": [
+              "r10"
+            ],
+            "probe_id": "t33",
+            "explicit_entry_task": true,
+            "entry_id": "co55",
+            "source_region_ref": "r9",
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "click 文件选择器底部Files of type文件类型过滤下拉框",
+                "reason": "点击Files of type filter后，文件类型选项菜单在对话框底部显露；Open File chooser对话框本身没有消失。",
+                "effect_kind": "state_change",
+                "observed_changes": [
+                  {
+                    "scope": {
+                      "region_ref": "r9",
+                      "page_id": "p1",
+                      "state_id": "s4"
+                    },
+                    "fact": "visible_state",
+                    "before": "s3",
+                    "after": "s4"
+                  }
+                ],
+                "parameter_bindings": {},
+                "predicate_candidate": "visible_state == s4",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_5a0a2dc951d676e2",
+      "source": "s4",
+      "target": "s3",
+      "source_page_id": "p1",
+      "source_variant_id": "s4",
+      "target_page_id": "p1",
+      "target_variant_id": "s3",
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "关闭当前文件选择器并返回播放列表",
+          "description": "关闭当前文件选择器并返回播放列表"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "关闭当前文件选择器并返回播放列表",
+      "semantic_description": "关闭当前文件选择器并返回播放列表",
+      "region": "",
+      "attempts": [
+        {
+          "attempt_id": "vlc:4",
+          "event_id": "vlc:4",
+          "action_index": 4,
+          "action_edge_id": "ae_5a0a2dc951d676e2",
+          "source": "s4",
+          "target": "s3",
+          "action": {
+            "action_type": "PRESS",
+            "selector": {
+              "element_label": "关闭当前文件选择器并返回播放列表",
+              "description": "关闭当前文件选择器并返回播放列表"
+            },
+            "parameters": {
+              "key": "back"
+            }
+          },
+          "element_id": "",
+          "element_label": "关闭当前文件选择器并返回播放列表",
+          "semantic_description": "关闭当前文件选择器并返回播放列表",
+          "region": "",
+          "outcome": "success",
+          "detail": "返回动作未关闭文件选择器，但已收起其Files of type过滤选项菜单；当前仍停留在Open File chooser，Playback菜单不可见。",
+          "landing_verified": true,
+          "target_page_name": "VLC Playlist",
+          "committed": true,
+          "timestamp": 1789790753.6286392,
+          "evidence": {
+            "before_ref": "action_attempts/a4/before.png",
+            "after_ref": "action_attempts/a4/after.png",
+            "hidden_region_refs": [
+              "r10"
+            ],
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "关闭当前文件选择器并返回播放列表",
+                "reason": "返回动作未关闭文件选择器，但已收起其Files of type过滤选项菜单；当前仍停留在Open File chooser，Playback菜单不可见。",
+                "effect_kind": "navigation",
+                "observed_changes": [],
+                "parameter_bindings": {},
+                "predicate_candidate": "",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_9299e2eea6fff1c3",
+      "source": "s3",
+      "target": "s1",
+      "source_page_id": "p1",
+      "source_variant_id": "s3",
+      "target_page_id": "p1",
+      "target_variant_id": "s1",
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "关闭当前Open File文件选择器并返回播放列表",
+          "description": "关闭当前Open File文件选择器并返回播放列表"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "关闭当前Open File文件选择器并返回播放列表",
+      "semantic_description": "关闭当前Open File文件选择器并返回播放列表",
+      "region": "",
+      "attempts": [
+        {
+          "attempt_id": "vlc:5",
+          "event_id": "vlc:5",
+          "action_index": 5,
+          "action_edge_id": "ae_9299e2eea6fff1c3",
+          "source": "s3",
+          "target": "s1",
+          "action": {
+            "action_type": "PRESS",
+            "selector": {
+              "element_label": "关闭当前Open File文件选择器并返回播放列表",
+              "description": "关闭当前Open File文件选择器并返回播放列表"
+            },
+            "parameters": {
+              "key": "back"
+            }
+          },
+          "element_id": "",
+          "element_label": "关闭当前Open File文件选择器并返回播放列表",
+          "semantic_description": "关闭当前Open File文件选择器并返回播放列表",
+          "region": "",
+          "outcome": "success",
+          "detail": "返回动作成功关闭仍接管输入的Open File文件选择器，恢复到播放列表；文件类型菜单和文件选择器均不再可见。",
+          "landing_verified": true,
+          "target_page_name": "VLC Playlist",
+          "committed": true,
+          "timestamp": 1789790753.628723,
+          "evidence": {
+            "before_ref": "action_attempts/a5/before.png",
+            "after_ref": "action_attempts/a5/after.png",
+            "hidden_region_refs": [
+              "r9"
+            ],
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "关闭当前Open File文件选择器并返回播放列表",
+                "reason": "返回动作成功关闭仍接管输入的Open File文件选择器，恢复到播放列表；文件类型菜单和文件选择器均不再可见。",
+                "effect_kind": "navigation",
+                "observed_changes": [],
+                "parameter_bindings": {},
+                "predicate_candidate": "",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_5b400040945d718d",
+      "source": "s1",
+      "target": "s5",
+      "source_page_id": "p1",
+      "source_variant_id": "s1",
+      "target_page_id": "p1",
+      "target_variant_id": "s5",
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "顶部 Playback 菜单入口",
+          "region": "r2",
+          "description": "click 顶部 Playback 菜单入口"
+        }
+      },
+      "element_id": "",
+      "element_label": "顶部 Playback 菜单入口",
+      "semantic_description": "click 顶部 Playback 菜单入口",
+      "region": "r2",
+      "attempts": [
+        {
+          "attempt_id": "vlc:6",
+          "event_id": "vlc:6",
+          "action_index": 6,
+          "action_edge_id": "ae_5b400040945d718d",
+          "source": "s1",
+          "target": "s5",
+          "action": {
+            "action_type": "CLICK",
+            "selector": {
+              "element_label": "顶部 Playback 菜单入口",
+              "region": "r2",
+              "description": "click 顶部 Playback 菜单入口"
+            }
+          },
+          "element_id": "",
+          "element_label": "顶部 Playback 菜单入口",
+          "semantic_description": "click 顶部 Playback 菜单入口",
+          "region": "r2",
+          "outcome": "success",
+          "detail": "点击顶部Playback菜单成功，Playback菜单面板出现并接管输入。",
+          "landing_verified": true,
+          "target_page_name": "VLC Playlist",
+          "committed": true,
+          "timestamp": 1789790753.6288018,
+          "evidence": {
+            "before_ref": "action_attempts/a6/before.png",
+            "after_ref": "action_attempts/a6/after.png",
+            "revealed_region_refs": [
+              "r11"
+            ],
+            "probe_id": "t3",
+            "explicit_entry_task": true,
+            "entry_id": "co2",
+            "source_region_ref": "r2",
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "click 顶部 Playback 菜单入口",
+                "reason": "点击顶部Playback菜单成功，Playback菜单面板出现并接管输入。",
+                "effect_kind": "state_change",
+                "observed_changes": [
+                  {
+                    "scope": {
+                      "region_ref": "r2",
+                      "page_id": "p1",
+                      "state_id": "s5"
+                    },
+                    "fact": "visible_state",
+                    "before": "s1",
+                    "after": "s5"
+                  }
+                ],
+                "parameter_bindings": {},
+                "predicate_candidate": "visible_state == s5",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_9acf588152a9156f",
+      "source": "s5",
+      "target": "s5",
+      "source_page_id": "p1",
+      "source_variant_id": "s5",
+      "target_page_id": "p1",
+      "target_variant_id": "s5",
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "Playback菜单中的Chapter子菜单入口",
+          "region": "r11",
+          "description": "click Playback菜单中的Chapter子菜单入口"
+        }
+      },
+      "element_id": "",
+      "element_label": "Playback菜单中的Chapter子菜单入口",
+      "semantic_description": "click Playback菜单中的Chapter子菜单入口",
+      "region": "r11",
+      "attempts": [
+        {
+          "attempt_id": "vlc:7",
+          "event_id": "vlc:7",
+          "action_index": 7,
+          "action_edge_id": "ae_9acf588152a9156f",
+          "source": "s5",
+          "target": "s5",
+          "action": {
+            "action_type": "CLICK",
+            "selector": {
+              "element_label": "Playback菜单中的Chapter子菜单入口",
+              "region": "r11",
+              "description": "click Playback菜单中的Chapter子菜单入口"
+            }
+          },
+          "element_id": "",
+          "element_label": "Playback菜单中的Chapter子菜单入口",
+          "semantic_description": "click Playback菜单中的Chapter子菜单入口",
+          "region": "r11",
+          "outcome": "uncertain",
+          "detail": "同一 pending 报告连续 3 次未通过合同（PARTITION_VISUAL_UNCONFIRMED / page_report）；框架丢弃无法绑定的声明，保留 before/action/after 并停止重复动作。",
+          "landing_verified": false,
+          "target_page_name": "VLC Playlist",
+          "committed": true,
+          "timestamp": 1789790753.6288946,
+          "evidence": {
+            "before_ref": "action_attempts/a7/before.png",
+            "after_ref": "action_attempts/a7/after.png",
+            "probe_id": "t45",
+            "explicit_entry_task": true,
+            "entry_id": "co64",
+            "source_region_ref": "r11"
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": false
+    },
+    {
+      "action_edge_id": "ae_e3ac84f863a6f20b",
+      "source": "s6",
+      "target": "s6",
+      "source_page_id": "p1",
+      "source_variant_id": "s6",
+      "target_page_id": "p1",
+      "target_variant_id": "s6",
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "收起Playback菜单并返回播放列表",
+          "description": "收起Playback菜单并返回播放列表"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "收起Playback菜单并返回播放列表",
+      "semantic_description": "收起Playback菜单并返回播放列表",
+      "region": "",
+      "attempts": [
+        {
+          "attempt_id": "vlc:8",
+          "event_id": "vlc:8",
+          "action_index": 8,
+          "action_edge_id": "ae_e3ac84f863a6f20b",
+          "source": "s6",
+          "target": "s6",
+          "action": {
+            "action_type": "PRESS",
+            "selector": {
+              "element_label": "收起Playback菜单并返回播放列表",
+              "description": "收起Playback菜单并返回播放列表"
+            },
+            "parameters": {
+              "key": "back"
+            }
+          },
+          "element_id": "",
+          "element_label": "收起Playback菜单并返回播放列表",
+          "semantic_description": "收起Playback菜单并返回播放列表",
+          "region": "",
+          "outcome": "success",
+          "detail": "执行Back后图1与图2无可见变化，Playback菜单和Chapter子菜单仍保持打开状态，因此a8无效果。",
+          "landing_verified": true,
+          "target_page_name": "VLC Playlist",
+          "committed": true,
+          "timestamp": 1789790753.628943,
+          "evidence": {
+            "before_ref": "action_attempts/a8/before.png",
+            "after_ref": "action_attempts/a8/after.png"
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true
+    },
+    {
+      "action_edge_id": "ae_d137aa4026c3d58a",
+      "source": "s5",
+      "target": "s1",
+      "source_page_id": "p1",
+      "source_variant_id": "s5",
+      "target_page_id": "p1",
+      "target_variant_id": "s1",
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "关闭当前Playback菜单前景",
+          "description": "关闭当前Playback菜单前景"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "关闭当前Playback菜单前景",
+      "semantic_description": "关闭当前Playback菜单前景",
+      "region": "",
+      "attempts": [
+        {
+          "attempt_id": "vlc:9",
+          "event_id": "vlc:9",
+          "action_index": 9,
+          "action_edge_id": "ae_d137aa4026c3d58a",
+          "source": "s5",
+          "target": "s1",
+          "action": {
+            "action_type": "PRESS",
+            "selector": {
+              "element_label": "关闭当前Playback菜单前景",
+              "description": "关闭当前Playback菜单前景"
+            },
+            "parameters": {
+              "key": "back"
+            }
+          },
+          "element_id": "",
+          "element_label": "关闭当前Playback菜单前景",
+          "semantic_description": "关闭当前Playback菜单前景",
+          "region": "",
+          "outcome": "success",
+          "detail": "Back动作已生效：图1中的Playback菜单已在图2消失，恢复到已清点的播放列表。",
+          "landing_verified": true,
+          "target_page_name": "VLC Playlist",
+          "committed": true,
+          "timestamp": 1789790753.6289804,
+          "evidence": {
+            "before_ref": "action_attempts/a9/before.png",
+            "after_ref": "action_attempts/a9/after.png",
+            "hidden_region_refs": [
+              "r11"
+            ],
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "关闭当前Playback菜单前景",
+                "reason": "Back动作已生效：图1中的Playback菜单已在图2消失，恢复到已清点的播放列表。",
+                "effect_kind": "navigation",
+                "observed_changes": [],
+                "parameter_bindings": {},
+                "predicate_candidate": "",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_292e2dfb1fc099b3",
+      "source": "s1",
+      "target": "s2",
+      "source_page_id": "p1",
+      "source_variant_id": "s1",
+      "target_page_id": "p1",
+      "target_variant_id": "s2",
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "顶部 Media 菜单入口",
+          "description": "顶部 Media 菜单入口"
+        }
+      },
+      "element_id": "",
+      "element_label": "顶部 Media 菜单入口",
+      "semantic_description": "顶部 Media 菜单入口",
+      "region": "",
+      "attempts": [
+        {
+          "attempt_id": "vlc:10",
+          "event_id": "vlc:10",
+          "action_index": 10,
+          "action_edge_id": "ae_292e2dfb1fc099b3",
+          "source": "s1",
+          "target": "s2",
+          "action": {
+            "action_type": "CLICK",
+            "selector": {
+              "element_label": "顶部 Media 菜单入口",
+              "description": "顶部 Media 菜单入口"
+            }
+          },
+          "element_id": "",
+          "element_label": "顶部 Media 菜单入口",
+          "semantic_description": "顶部 Media 菜单入口",
+          "region": "",
+          "outcome": "success",
+          "detail": "a10点击Media菜单入口后，Media menu panel已出现并接管输入。框架未提供可用于结算的实际element_ref，因此不标记控件完成；实际可见结果为r8出现。",
+          "landing_verified": true,
+          "target_page_name": "VLC Playlist",
+          "committed": true,
+          "timestamp": 1789790753.6290581,
+          "evidence": {
+            "before_ref": "action_attempts/a10/before.png",
+            "after_ref": "action_attempts/a10/after.png",
+            "revealed_region_refs": [
+              "r8"
+            ],
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "顶部 Media 菜单入口",
+                "reason": "a10点击Media菜单入口后，Media menu panel已出现并接管输入。框架未提供可用于结算的实际element_ref，因此不标记控件完成；实际可见结果为r8出现。",
+                "effect_kind": "navigation",
+                "observed_changes": [],
+                "parameter_bindings": {},
+                "predicate_candidate": "",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_b686b526b02823bb",
+      "source": "s2",
+      "target": "s2",
+      "source_page_id": "p1",
+      "source_variant_id": "s2",
+      "target_page_id": "p1",
+      "target_variant_id": "s2",
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "Media 菜单中的 Open Multiple Files 多文件打开入口",
+          "region": "r8",
+          "description": "click Media 菜单中的 Open Multiple Files 多文件打开入口"
+        }
+      },
+      "element_id": "",
+      "element_label": "Media 菜单中的 Open Multiple Files 多文件打开入口",
+      "semantic_description": "click Media 菜单中的 Open Multiple Files 多文件打开入口",
+      "region": "r8",
+      "attempts": [
+        {
+          "attempt_id": "vlc:11",
+          "event_id": "vlc:11",
+          "action_index": 11,
+          "action_edge_id": "ae_b686b526b02823bb",
+          "source": "s2",
+          "target": "s2",
+          "action": {
+            "action_type": "CLICK",
+            "selector": {
+              "element_label": "Media 菜单中的 Open Multiple Files 多文件打开入口",
+              "region": "r8",
+              "description": "click Media 菜单中的 Open Multiple Files 多文件打开入口"
+            }
+          },
+          "element_id": "",
+          "element_label": "Media 菜单中的 Open Multiple Files 多文件打开入口",
+          "semantic_description": "click Media 菜单中的 Open Multiple Files 多文件打开入口",
+          "region": "r8",
+          "outcome": "uncertain",
+          "detail": "同一 pending 报告连续 3 次未通过合同（PARTITION_VISUAL_UNCONFIRMED / page_report）；框架丢弃无法绑定的声明，保留 before/action/after 并停止重复动作。",
+          "landing_verified": false,
+          "target_page_name": "VLC Playlist",
+          "committed": true,
+          "timestamp": 1789790753.6291485,
+          "evidence": {
+            "before_ref": "action_attempts/a11/before.png",
+            "after_ref": "action_attempts/a11/after.png",
+            "probe_id": "t25",
+            "explicit_entry_task": true,
+            "entry_id": "co40",
+            "source_region_ref": "r8"
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": false
+    }
+  ]
+}

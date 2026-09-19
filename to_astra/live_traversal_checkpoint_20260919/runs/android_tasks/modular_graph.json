@@ -1,0 +1,16 @@
+{
+  "directed": true,
+  "multigraph": false,
+  "graph": {},
+  "nodes": [],
+  "edges": [],
+  "app_name": "tasks",
+  "graph_schema_version": 3,
+  "action_counter": 0,
+  "stop_reason": "report_correction_exhausted",
+  "abnormal_buttons": [],
+  "pages": {},
+  "capabilities": {},
+  "scroll_ledger": [],
+  "action_edges": []
+}

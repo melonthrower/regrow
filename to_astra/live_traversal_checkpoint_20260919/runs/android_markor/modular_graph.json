@@ -1,0 +1,1561 @@
+{
+  "directed": true,
+  "multigraph": false,
+  "graph": {},
+  "nodes": [
+    {
+      "state_id": "s1",
+      "state_type": "visual",
+      "screenshot_path": "/data/shenghonghui/projects/GUI-ReWalk/artifacts/graph_release_capture_20260919/live_runs/current/android_markor/explore/screenshots/frame_00002.png",
+      "elements": [],
+      "app_name": "markor",
+      "visit_count": 1,
+      "action_path_from_root": [],
+      "unreachable": false,
+      "visual_fingerprint": {},
+      "page_name": "Files",
+      "page_id": "p1",
+      "variant_id": "s1",
+      "page_identity_version": "semantic_page_variant_v1",
+      "variant_signature": {
+        "name": "Documents 文件列表"
+      },
+      "observed_facts": {
+        "summary": "Files 标签处于选中状态；当前可见文件夹为 archive、checklists、empty、inbox、media、routes，并有返回上级目录入口。"
+      },
+      "visible_capabilities": [],
+      "semantic_blocks": [],
+      "region_partition_mapping": {},
+      "region_transition": {},
+      "perception_mode": "autonomous_vlm",
+      "geometry_mode": "fresh_grounding",
+      "id": "s1"
+    },
+    {
+      "state_id": "s2",
+      "state_type": "visual",
+      "screenshot_path": "/data/shenghonghui/projects/GUI-ReWalk/artifacts/graph_release_capture_20260919/live_runs/current/android_markor/explore/screenshots/frame_00004.png",
+      "elements": [],
+      "app_name": "markor",
+      "visit_count": 1,
+      "action_path_from_root": [],
+      "unreachable": false,
+      "visual_fingerprint": {},
+      "page_name": "Files",
+      "page_id": "p1",
+      "variant_id": "s2",
+      "page_identity_version": "semantic_page_variant_v1",
+      "variant_signature": {
+        "name": "文件浏览位置菜单"
+      },
+      "observed_facts": {
+        "summary": "右上方深色菜单接管输入，显示 AppData (private)、AppData (public)、Internal storage、Recently viewed documents、Popular documents、Favourites、Notebook 七个入口；背景 Documents 列表仅为上下文。"
+      },
+      "visible_capabilities": [],
+      "semantic_blocks": [],
+      "region_partition_mapping": {},
+      "region_transition": {},
+      "perception_mode": "autonomous_vlm",
+      "geometry_mode": "fresh_grounding",
+      "id": "s2"
+    },
+    {
+      "state_id": "s3",
+      "state_type": "visual",
+      "screenshot_path": "/data/shenghonghui/projects/GUI-ReWalk/artifacts/graph_release_capture_20260919/live_runs/current/android_markor/explore/screenshots/frame_00008.png",
+      "elements": [],
+      "app_name": "markor",
+      "visit_count": 1,
+      "action_path_from_root": [],
+      "unreachable": false,
+      "visual_fingerprint": {},
+      "page_name": "Files",
+      "page_id": "p1",
+      "variant_id": "s3",
+      "page_identity_version": "semantic_page_variant_v1",
+      "variant_signature": {
+        "name": "文件列表排序与显示菜单"
+      },
+      "observed_facts": {
+        "summary": "右上方深色菜单接管输入，提供 Name、Date、Size、MIME type 四种排序方式，以及 Folder first、Reverse order、.dotfiles 三个显示/排序选项；当前 Name、Folder first、.dotfiles 已选中，Reverse order 未选中。"
+      },
+      "visible_capabilities": [],
+      "semantic_blocks": [],
+      "region_partition_mapping": {},
+      "region_transition": {},
+      "perception_mode": "autonomous_vlm",
+      "geometry_mode": "fresh_grounding",
+      "id": "s3"
+    },
+    {
+      "state_id": "s4",
+      "state_type": "visual",
+      "screenshot_path": "/data/shenghonghui/projects/GUI-ReWalk/artifacts/graph_release_capture_20260919/live_runs/current/android_markor/explore/screenshots/frame_00012.png",
+      "elements": [],
+      "app_name": "markor",
+      "visit_count": 1,
+      "action_path_from_root": [],
+      "unreachable": false,
+      "visual_fingerprint": {},
+      "page_name": "Files",
+      "page_id": "p1",
+      "variant_id": "s4",
+      "page_identity_version": "semantic_page_variant_v1",
+      "variant_signature": {
+        "name": "搜索对话框"
+      },
+      "observed_facts": {
+        "summary": "模态搜索对话框接管输入，显示“Recursive search in current directory.”；包含搜索文本框、Regex search、Case sensitive、Search in content 三个未选中选项，以及 CANCEL 和 OK 按钮。"
+      },
+      "visible_capabilities": [],
+      "semantic_blocks": [],
+      "region_partition_mapping": {},
+      "region_transition": {},
+      "perception_mode": "autonomous_vlm",
+      "geometry_mode": "fresh_grounding",
+      "id": "s4"
+    },
+    {
+      "state_id": "s5",
+      "state_type": "visual",
+      "screenshot_path": "/data/shenghonghui/projects/GUI-ReWalk/artifacts/graph_release_capture_20260919/live_runs/current/android_markor/explore/screenshots/frame_00016.png",
+      "elements": [],
+      "app_name": "markor",
+      "visit_count": 1,
+      "action_path_from_root": [],
+      "unreachable": false,
+      "visual_fingerprint": {},
+      "page_name": "Files",
+      "page_id": "p1",
+      "variant_id": "s5",
+      "page_identity_version": "semantic_page_variant_v1",
+      "variant_signature": {
+        "name": "文件浏览更多菜单"
+      },
+      "observed_facts": {
+        "summary": "右上方深色菜单接管输入，显示 Import from device 和 Settings 两个入口；Documents 文件列表仅作为背景上下文。"
+      },
+      "visible_capabilities": [],
+      "semantic_blocks": [],
+      "region_partition_mapping": {},
+      "region_transition": {},
+      "perception_mode": "autonomous_vlm",
+      "geometry_mode": "fresh_grounding",
+      "id": "s5"
+    },
+    {
+      "state_id": "s6",
+      "state_type": "visual",
+      "screenshot_path": "/data/shenghonghui/projects/GUI-ReWalk/artifacts/graph_release_capture_20260919/live_runs/current/android_markor/explore/screenshots/frame_00018.png",
+      "elements": [],
+      "app_name": "markor",
+      "visit_count": 1,
+      "action_path_from_root": [],
+      "unreachable": false,
+      "visual_fingerprint": {},
+      "page_name": "Settings",
+      "page_id": "p2",
+      "variant_id": "s6",
+      "page_identity_version": "semantic_page_variant_v1",
+      "variant_signature": {
+        "name": "Settings 设置列表"
+      },
+      "observed_facts": {
+        "summary": "设置页面接管输入；顶部有返回箭头，列表中可见 General、Other、Edit mode、View mode、Markdown、todo.txt、Wikitext、Plain Text、AsciiDoc 和 Theme。"
+      },
+      "visible_capabilities": [],
+      "semantic_blocks": [],
+      "region_partition_mapping": {},
+      "region_transition": {},
+      "perception_mode": "autonomous_vlm",
+      "geometry_mode": "fresh_grounding",
+      "id": "s6"
+    },
+    {
+      "state_id": "s7",
+      "state_type": "visual",
+      "screenshot_path": "/data/shenghonghui/projects/GUI-ReWalk/artifacts/graph_release_capture_20260919/live_runs/current/android_markor/explore/screenshots/frame_00019.png",
+      "elements": [],
+      "app_name": "markor",
+      "visit_count": 1,
+      "action_path_from_root": [],
+      "unreachable": false,
+      "visual_fingerprint": {},
+      "page_name": "Files",
+      "page_id": "p1",
+      "variant_id": "s7",
+      "page_identity_version": "semantic_page_variant_v1",
+      "variant_signature": {
+        "name": "archive 文件列表"
+      },
+      "observed_facts": {
+        "summary": "顶部标题为 archive；列表显示上级目录入口“..”、archive_note.md 和 recipe_note.md，底部 Files 导航仍处于选中状态。"
+      },
+      "visible_capabilities": [],
+      "semantic_blocks": [],
+      "region_partition_mapping": {},
+      "region_transition": {},
+      "perception_mode": "autonomous_vlm",
+      "geometry_mode": "fresh_grounding",
+      "id": "s7"
+    }
+  ],
+  "edges": [
+    {
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "顶部文件夹图标，用于文件浏览工具",
+          "region": "r1",
+          "description": "click 顶部文件夹图标，用于文件浏览工具"
+        }
+      },
+      "element_id": "",
+      "element_label": "顶部文件夹图标，用于文件浏览工具",
+      "semantic_description": "click 顶部文件夹图标，用于文件浏览工具",
+      "region": "r1",
+      "effect_verdict": "success",
+      "effect_note": "点击顶部文件夹工具后，文件浏览位置菜单出现并接管输入；未执行菜单中的任何入口。",
+      "landing_verified": true,
+      "target_page_name": "Files",
+      "timestamp": 1789790631.6796527,
+      "action_index": 1,
+      "action_indices": [
+        1
+      ],
+      "action_edge_ids": [
+        "ae_85fdb6b2e3a1f226"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s1",
+      "target": "s2"
+    },
+    {
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "顶部列表样式图标，用于调整文件列表显示或排序",
+          "region": "r1",
+          "description": "click 顶部列表样式图标，用于调整文件列表显示或排序"
+        }
+      },
+      "element_id": "",
+      "element_label": "顶部列表样式图标，用于调整文件列表显示或排序",
+      "semantic_description": "click 顶部列表样式图标，用于调整文件列表显示或排序",
+      "region": "r1",
+      "effect_verdict": "success",
+      "effect_note": "图2显示点击 el2 后排序与显示菜单出现并接管输入，动作结果与预期的安全参数面板一致；未修改任何选项。",
+      "landing_verified": true,
+      "target_page_name": "Files",
+      "timestamp": 1789790631.6798615,
+      "action_index": 3,
+      "action_indices": [
+        3
+      ],
+      "action_edge_ids": [
+        "ae_66472e24042e4a65"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s1",
+      "target": "s3"
+    },
+    {
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "顶部搜索图标，用于搜索当前文件内容或文件名",
+          "region": "r1",
+          "description": "click 顶部搜索图标，用于搜索当前文件内容或文件名"
+        }
+      },
+      "element_id": "",
+      "element_label": "顶部搜索图标，用于搜索当前文件内容或文件名",
+      "semantic_description": "click 顶部搜索图标，用于搜索当前文件内容或文件名",
+      "region": "r1",
+      "effect_verdict": "success",
+      "effect_note": "a5 点击顶部搜索图标成功，搜索对话框出现并接管输入；未输入查询内容，也未点击 OK 提交。",
+      "landing_verified": true,
+      "target_page_name": "Files",
+      "timestamp": 1789790631.6800358,
+      "action_index": 5,
+      "action_indices": [
+        5
+      ],
+      "action_edge_ids": [
+        "ae_ba1d1584e546cca6"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s1",
+      "target": "s4"
+    },
+    {
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "顶部三点更多图标，打开文件浏览操作菜单",
+          "region": "r1",
+          "description": "click 顶部三点更多图标，打开文件浏览操作菜单"
+        }
+      },
+      "element_id": "",
+      "element_label": "顶部三点更多图标，打开文件浏览操作菜单",
+      "semantic_description": "click 顶部三点更多图标，打开文件浏览操作菜单",
+      "region": "r1",
+      "effect_verdict": "success",
+      "effect_note": "a7 点击顶部三点图标成功，文件浏览更多菜单出现并接管输入。背景文件列表仍可见但不属于当前可交互前景。",
+      "landing_verified": true,
+      "target_page_name": "Files",
+      "timestamp": 1789790631.6802106,
+      "action_index": 7,
+      "action_indices": [
+        7
+      ],
+      "action_edge_ids": [
+        "ae_6264e951f13140b0"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s1",
+      "target": "s5"
+    },
+    {
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "文件夹列表中的 archive 文件夹",
+          "region": "r2",
+          "description": "click 文件夹列表中的 archive 文件夹"
+        }
+      },
+      "element_id": "",
+      "element_label": "文件夹列表中的 archive 文件夹",
+      "semantic_description": "click 文件夹列表中的 archive 文件夹",
+      "region": "r2",
+      "effect_verdict": "success",
+      "effect_note": "动作成功将前景从 Documents 文件夹列表导航到 archive 目录，未修改文件内容；当前截图确认 archive 文件列表已显示。",
+      "landing_verified": true,
+      "target_page_name": "Files",
+      "timestamp": 1789790631.6805227,
+      "action_index": 10,
+      "action_indices": [
+        10
+      ],
+      "action_edge_ids": [
+        "ae_49ce07102ea24486"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s1",
+      "target": "s7"
+    },
+    {
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "关闭当前文件浏览位置菜单并返回 Files 文件列表",
+          "description": "关闭当前文件浏览位置菜单并返回 Files 文件列表"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "关闭当前文件浏览位置菜单并返回 Files 文件列表",
+      "semantic_description": "关闭当前文件浏览位置菜单并返回 Files 文件列表",
+      "region": "",
+      "effect_verdict": "success",
+      "effect_note": "系统返回成功收起接管输入的文件浏览位置菜单，当前已回到已清点的 Documents 文件列表；未进入受保护数据或修改文件。",
+      "landing_verified": true,
+      "target_page_name": "Files",
+      "timestamp": 1789790631.679762,
+      "action_index": 2,
+      "action_indices": [
+        2
+      ],
+      "action_edge_ids": [
+        "ae_d3cc1a15d84f8ef5"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s2",
+      "target": "s1"
+    },
+    {
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "收起当前文件列表排序与显示菜单",
+          "description": "收起当前文件列表排序与显示菜单"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "收起当前文件列表排序与显示菜单",
+      "semantic_description": "收起当前文件列表排序与显示菜单",
+      "region": "",
+      "effect_verdict": "success",
+      "effect_note": "系统返回成功收起当前排序与显示菜单，未选择或修改任何排序/显示选项；图2确认已返回 Documents 文件列表，顶部搜索图标重新可见。",
+      "landing_verified": true,
+      "target_page_name": "Files",
+      "timestamp": 1789790631.6799467,
+      "action_index": 4,
+      "action_indices": [
+        4
+      ],
+      "action_edge_ids": [
+        "ae_0e17f72a43814769"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s3",
+      "target": "s1"
+    },
+    {
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "关闭当前搜索对话框并返回 Files 文件列表",
+          "description": "关闭当前搜索对话框并返回 Files 文件列表"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "关闭当前搜索对话框并返回 Files 文件列表",
+      "semantic_description": "关闭当前搜索对话框并返回 Files 文件列表",
+      "region": "",
+      "effect_verdict": "success",
+      "effect_note": "返回动作成功收起搜索对话框，未输入查询、未提交搜索，也未改变文件或搜索参数；Files 文件列表恢复并可直接交互。",
+      "landing_verified": true,
+      "target_page_name": "Files",
+      "timestamp": 1789790631.680114,
+      "action_index": 6,
+      "action_indices": [
+        6
+      ],
+      "action_edge_ids": [
+        "ae_bf35ffccaf7645f0"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s4",
+      "target": "s1"
+    },
+    {
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "Settings，打开Markor设置页面",
+          "region": "r10",
+          "description": "click Settings，打开 Markor 设置页面"
+        }
+      },
+      "element_id": "",
+      "element_label": "Settings，打开Markor设置页面",
+      "semantic_description": "click Settings，打开 Markor 设置页面",
+      "region": "r10",
+      "effect_verdict": "success",
+      "effect_note": "点击前景菜单中的 Settings 后，当前截图显示 Markor Settings 页面，导航结果与预期一致，未修改任何设置。",
+      "landing_verified": true,
+      "target_page_name": "Settings",
+      "timestamp": 1789790631.6803215,
+      "action_index": 8,
+      "action_indices": [
+        8
+      ],
+      "action_edge_ids": [
+        "ae_47a4a15140d578bc"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s5",
+      "target": "s6"
+    },
+    {
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "返回上级 Documents 文件夹列表",
+          "description": "返回上级 Documents 文件夹列表"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "返回上级 Documents 文件夹列表",
+      "semantic_description": "返回上级 Documents 文件夹列表",
+      "region": "",
+      "effect_verdict": "success",
+      "effect_note": "系统返回动作成功将前景从 archive 目录恢复到上级 Documents 文件列表；未修改文件内容。",
+      "landing_verified": true,
+      "target_page_name": "Files",
+      "timestamp": 1789790631.680436,
+      "action_index": 9,
+      "action_indices": [
+        9
+      ],
+      "action_edge_ids": [
+        "ae_0f5f0824134efdc9"
+      ],
+      "transition_count": 1,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": "",
+      "routing_verified": true,
+      "source": "s7",
+      "target": "s1"
+    }
+  ],
+  "app_name": "markor",
+  "graph_schema_version": 3,
+  "action_counter": 11,
+  "stop_reason": "report_correction_exhausted",
+  "abnormal_buttons": [],
+  "pages": {
+    "p1": {
+      "page_id": "p1",
+      "semantic_name": "Files",
+      "variants": {
+        "s1": {
+          "variant_id": "s1",
+          "state_ids": [
+            "s1"
+          ],
+          "variant_signature": {
+            "name": "Documents 文件列表"
+          },
+          "observed_facts": {
+            "summary": "Files 标签处于选中状态；当前可见文件夹为 archive、checklists、empty、inbox、media、routes，并有返回上级目录入口。"
+          },
+          "visible_capabilities": []
+        },
+        "s2": {
+          "variant_id": "s2",
+          "state_ids": [
+            "s2"
+          ],
+          "variant_signature": {
+            "name": "文件浏览位置菜单"
+          },
+          "observed_facts": {
+            "summary": "右上方深色菜单接管输入，显示 AppData (private)、AppData (public)、Internal storage、Recently viewed documents、Popular documents、Favourites、Notebook 七个入口；背景 Documents 列表仅为上下文。"
+          },
+          "visible_capabilities": []
+        },
+        "s3": {
+          "variant_id": "s3",
+          "state_ids": [
+            "s3"
+          ],
+          "variant_signature": {
+            "name": "文件列表排序与显示菜单"
+          },
+          "observed_facts": {
+            "summary": "右上方深色菜单接管输入，提供 Name、Date、Size、MIME type 四种排序方式，以及 Folder first、Reverse order、.dotfiles 三个显示/排序选项；当前 Name、Folder first、.dotfiles 已选中，Reverse order 未选中。"
+          },
+          "visible_capabilities": []
+        },
+        "s4": {
+          "variant_id": "s4",
+          "state_ids": [
+            "s4"
+          ],
+          "variant_signature": {
+            "name": "搜索对话框"
+          },
+          "observed_facts": {
+            "summary": "模态搜索对话框接管输入，显示“Recursive search in current directory.”；包含搜索文本框、Regex search、Case sensitive、Search in content 三个未选中选项，以及 CANCEL 和 OK 按钮。"
+          },
+          "visible_capabilities": []
+        },
+        "s5": {
+          "variant_id": "s5",
+          "state_ids": [
+            "s5"
+          ],
+          "variant_signature": {
+            "name": "文件浏览更多菜单"
+          },
+          "observed_facts": {
+            "summary": "右上方深色菜单接管输入，显示 Import from device 和 Settings 两个入口；Documents 文件列表仅作为背景上下文。"
+          },
+          "visible_capabilities": []
+        },
+        "s7": {
+          "variant_id": "s7",
+          "state_ids": [
+            "s7"
+          ],
+          "variant_signature": {
+            "name": "archive 文件列表"
+          },
+          "observed_facts": {
+            "summary": "顶部标题为 archive；列表显示上级目录入口“..”、archive_note.md 和 recipe_note.md，底部 Files 导航仍处于选中状态。"
+          },
+          "visible_capabilities": []
+        }
+      }
+    },
+    "p2": {
+      "page_id": "p2",
+      "semantic_name": "Settings",
+      "variants": {
+        "s6": {
+          "variant_id": "s6",
+          "state_ids": [
+            "s6"
+          ],
+          "variant_signature": {
+            "name": "Settings 设置列表"
+          },
+          "observed_facts": {
+            "summary": "设置页面接管输入；顶部有返回箭头，列表中可见 General、Other、Edit mode、View mode、Markdown、todo.txt、Wikitext、Plain Text、AsciiDoc 和 Theme。"
+          },
+          "visible_capabilities": []
+        }
+      }
+    }
+  },
+  "capabilities": {},
+  "scroll_ledger": [],
+  "action_edges": [
+    {
+      "action_edge_id": "ae_85fdb6b2e3a1f226",
+      "source": "s1",
+      "target": "s2",
+      "source_page_id": "p1",
+      "source_variant_id": "s1",
+      "target_page_id": "p1",
+      "target_variant_id": "s2",
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "顶部文件夹图标，用于文件浏览工具",
+          "region": "r1",
+          "description": "click 顶部文件夹图标，用于文件浏览工具"
+        }
+      },
+      "element_id": "",
+      "element_label": "顶部文件夹图标，用于文件浏览工具",
+      "semantic_description": "click 顶部文件夹图标，用于文件浏览工具",
+      "region": "r1",
+      "attempts": [
+        {
+          "attempt_id": "markor:1",
+          "event_id": "markor:1",
+          "action_index": 1,
+          "action_edge_id": "ae_85fdb6b2e3a1f226",
+          "source": "s1",
+          "target": "s2",
+          "action": {
+            "action_type": "CLICK",
+            "selector": {
+              "element_label": "顶部文件夹图标，用于文件浏览工具",
+              "region": "r1",
+              "description": "click 顶部文件夹图标，用于文件浏览工具"
+            }
+          },
+          "element_id": "",
+          "element_label": "顶部文件夹图标，用于文件浏览工具",
+          "semantic_description": "click 顶部文件夹图标，用于文件浏览工具",
+          "region": "r1",
+          "outcome": "success",
+          "detail": "点击顶部文件夹工具后，文件浏览位置菜单出现并接管输入；未执行菜单中的任何入口。",
+          "landing_verified": true,
+          "target_page_name": "Files",
+          "committed": true,
+          "timestamp": 1789790631.679588,
+          "evidence": {
+            "before_ref": "action_attempts/a1/before.png",
+            "after_ref": "action_attempts/a1/after.png",
+            "revealed_region_refs": [
+              "r6"
+            ],
+            "probe_id": "t2",
+            "explicit_entry_task": true,
+            "entry_id": "co1",
+            "source_region_ref": "r1",
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "click 顶部文件夹图标，用于文件浏览工具",
+                "reason": "点击顶部文件夹工具后，文件浏览位置菜单出现并接管输入；未执行菜单中的任何入口。",
+                "effect_kind": "state_change",
+                "observed_changes": [
+                  {
+                    "scope": {
+                      "region_ref": "r1",
+                      "page_id": "p1",
+                      "state_id": "s2"
+                    },
+                    "fact": "visible_state",
+                    "before": "s1",
+                    "after": "s2"
+                  }
+                ],
+                "parameter_bindings": {},
+                "predicate_candidate": "visible_state == s2",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_d3cc1a15d84f8ef5",
+      "source": "s2",
+      "target": "s1",
+      "source_page_id": "p1",
+      "source_variant_id": "s2",
+      "target_page_id": "p1",
+      "target_variant_id": "s1",
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "关闭当前文件浏览位置菜单并返回 Files 文件列表",
+          "description": "关闭当前文件浏览位置菜单并返回 Files 文件列表"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "关闭当前文件浏览位置菜单并返回 Files 文件列表",
+      "semantic_description": "关闭当前文件浏览位置菜单并返回 Files 文件列表",
+      "region": "",
+      "attempts": [
+        {
+          "attempt_id": "markor:2",
+          "event_id": "markor:2",
+          "action_index": 2,
+          "action_edge_id": "ae_d3cc1a15d84f8ef5",
+          "source": "s2",
+          "target": "s1",
+          "action": {
+            "action_type": "PRESS",
+            "selector": {
+              "element_label": "关闭当前文件浏览位置菜单并返回 Files 文件列表",
+              "description": "关闭当前文件浏览位置菜单并返回 Files 文件列表"
+            },
+            "parameters": {
+              "key": "back"
+            }
+          },
+          "element_id": "",
+          "element_label": "关闭当前文件浏览位置菜单并返回 Files 文件列表",
+          "semantic_description": "关闭当前文件浏览位置菜单并返回 Files 文件列表",
+          "region": "",
+          "outcome": "success",
+          "detail": "系统返回成功收起接管输入的文件浏览位置菜单，当前已回到已清点的 Documents 文件列表；未进入受保护数据或修改文件。",
+          "landing_verified": true,
+          "target_page_name": "Files",
+          "committed": true,
+          "timestamp": 1789790631.679716,
+          "evidence": {
+            "before_ref": "action_attempts/a2/before.png",
+            "after_ref": "action_attempts/a2/after.png",
+            "hidden_region_refs": [
+              "r6"
+            ],
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "关闭当前文件浏览位置菜单并返回 Files 文件列表",
+                "reason": "系统返回成功收起接管输入的文件浏览位置菜单，当前已回到已清点的 Documents 文件列表；未进入受保护数据或修改文件。",
+                "effect_kind": "navigation",
+                "observed_changes": [],
+                "parameter_bindings": {},
+                "predicate_candidate": "",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_66472e24042e4a65",
+      "source": "s1",
+      "target": "s3",
+      "source_page_id": "p1",
+      "source_variant_id": "s1",
+      "target_page_id": "p1",
+      "target_variant_id": "s3",
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "顶部列表样式图标，用于调整文件列表显示或排序",
+          "region": "r1",
+          "description": "click 顶部列表样式图标，用于调整文件列表显示或排序"
+        }
+      },
+      "element_id": "",
+      "element_label": "顶部列表样式图标，用于调整文件列表显示或排序",
+      "semantic_description": "click 顶部列表样式图标，用于调整文件列表显示或排序",
+      "region": "r1",
+      "attempts": [
+        {
+          "attempt_id": "markor:3",
+          "event_id": "markor:3",
+          "action_index": 3,
+          "action_edge_id": "ae_66472e24042e4a65",
+          "source": "s1",
+          "target": "s3",
+          "action": {
+            "action_type": "CLICK",
+            "selector": {
+              "element_label": "顶部列表样式图标，用于调整文件列表显示或排序",
+              "region": "r1",
+              "description": "click 顶部列表样式图标，用于调整文件列表显示或排序"
+            }
+          },
+          "element_id": "",
+          "element_label": "顶部列表样式图标，用于调整文件列表显示或排序",
+          "semantic_description": "click 顶部列表样式图标，用于调整文件列表显示或排序",
+          "region": "r1",
+          "outcome": "success",
+          "detail": "图2显示点击 el2 后排序与显示菜单出现并接管输入，动作结果与预期的安全参数面板一致；未修改任何选项。",
+          "landing_verified": true,
+          "target_page_name": "Files",
+          "committed": true,
+          "timestamp": 1789790631.679817,
+          "evidence": {
+            "before_ref": "action_attempts/a3/before.png",
+            "after_ref": "action_attempts/a3/after.png",
+            "revealed_region_refs": [
+              "r7"
+            ],
+            "probe_id": "t3",
+            "explicit_entry_task": true,
+            "entry_id": "co2",
+            "source_region_ref": "r1",
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "click 顶部列表样式图标，用于调整文件列表显示或排序",
+                "reason": "图2显示点击 el2 后排序与显示菜单出现并接管输入，动作结果与预期的安全参数面板一致；未修改任何选项。",
+                "effect_kind": "state_change",
+                "observed_changes": [
+                  {
+                    "scope": {
+                      "region_ref": "r1",
+                      "page_id": "p1",
+                      "state_id": "s3"
+                    },
+                    "fact": "visible_state",
+                    "before": "s1",
+                    "after": "s3"
+                  }
+                ],
+                "parameter_bindings": {},
+                "predicate_candidate": "visible_state == s3",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_0e17f72a43814769",
+      "source": "s3",
+      "target": "s1",
+      "source_page_id": "p1",
+      "source_variant_id": "s3",
+      "target_page_id": "p1",
+      "target_variant_id": "s1",
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "收起当前文件列表排序与显示菜单",
+          "description": "收起当前文件列表排序与显示菜单"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "收起当前文件列表排序与显示菜单",
+      "semantic_description": "收起当前文件列表排序与显示菜单",
+      "region": "",
+      "attempts": [
+        {
+          "attempt_id": "markor:4",
+          "event_id": "markor:4",
+          "action_index": 4,
+          "action_edge_id": "ae_0e17f72a43814769",
+          "source": "s3",
+          "target": "s1",
+          "action": {
+            "action_type": "PRESS",
+            "selector": {
+              "element_label": "收起当前文件列表排序与显示菜单",
+              "description": "收起当前文件列表排序与显示菜单"
+            },
+            "parameters": {
+              "key": "back"
+            }
+          },
+          "element_id": "",
+          "element_label": "收起当前文件列表排序与显示菜单",
+          "semantic_description": "收起当前文件列表排序与显示菜单",
+          "region": "",
+          "outcome": "success",
+          "detail": "系统返回成功收起当前排序与显示菜单，未选择或修改任何排序/显示选项；图2确认已返回 Documents 文件列表，顶部搜索图标重新可见。",
+          "landing_verified": true,
+          "target_page_name": "Files",
+          "committed": true,
+          "timestamp": 1789790631.6799097,
+          "evidence": {
+            "before_ref": "action_attempts/a4/before.png",
+            "after_ref": "action_attempts/a4/after.png",
+            "hidden_region_refs": [
+              "r7"
+            ],
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "收起当前文件列表排序与显示菜单",
+                "reason": "系统返回成功收起当前排序与显示菜单，未选择或修改任何排序/显示选项；图2确认已返回 Documents 文件列表，顶部搜索图标重新可见。",
+                "effect_kind": "navigation",
+                "observed_changes": [],
+                "parameter_bindings": {},
+                "predicate_candidate": "",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_ba1d1584e546cca6",
+      "source": "s1",
+      "target": "s4",
+      "source_page_id": "p1",
+      "source_variant_id": "s1",
+      "target_page_id": "p1",
+      "target_variant_id": "s4",
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "顶部搜索图标，用于搜索当前文件内容或文件名",
+          "region": "r1",
+          "description": "click 顶部搜索图标，用于搜索当前文件内容或文件名"
+        }
+      },
+      "element_id": "",
+      "element_label": "顶部搜索图标，用于搜索当前文件内容或文件名",
+      "semantic_description": "click 顶部搜索图标，用于搜索当前文件内容或文件名",
+      "region": "r1",
+      "attempts": [
+        {
+          "attempt_id": "markor:5",
+          "event_id": "markor:5",
+          "action_index": 5,
+          "action_edge_id": "ae_ba1d1584e546cca6",
+          "source": "s1",
+          "target": "s4",
+          "action": {
+            "action_type": "CLICK",
+            "selector": {
+              "element_label": "顶部搜索图标，用于搜索当前文件内容或文件名",
+              "region": "r1",
+              "description": "click 顶部搜索图标，用于搜索当前文件内容或文件名"
+            }
+          },
+          "element_id": "",
+          "element_label": "顶部搜索图标，用于搜索当前文件内容或文件名",
+          "semantic_description": "click 顶部搜索图标，用于搜索当前文件内容或文件名",
+          "region": "r1",
+          "outcome": "success",
+          "detail": "a5 点击顶部搜索图标成功，搜索对话框出现并接管输入；未输入查询内容，也未点击 OK 提交。",
+          "landing_verified": true,
+          "target_page_name": "Files",
+          "committed": true,
+          "timestamp": 1789790631.679997,
+          "evidence": {
+            "before_ref": "action_attempts/a5/before.png",
+            "after_ref": "action_attempts/a5/after.png",
+            "revealed_region_refs": [
+              "r8",
+              "r9"
+            ],
+            "probe_id": "t4",
+            "explicit_entry_task": true,
+            "entry_id": "co3",
+            "source_region_ref": "r1",
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "click 顶部搜索图标，用于搜索当前文件内容或文件名",
+                "reason": "a5 点击顶部搜索图标成功，搜索对话框出现并接管输入；未输入查询内容，也未点击 OK 提交。",
+                "effect_kind": "state_change",
+                "observed_changes": [
+                  {
+                    "scope": {
+                      "region_ref": "r1",
+                      "page_id": "p1",
+                      "state_id": "s4"
+                    },
+                    "fact": "visible_state",
+                    "before": "s1",
+                    "after": "s4"
+                  }
+                ],
+                "parameter_bindings": {},
+                "predicate_candidate": "visible_state == s4",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_bf35ffccaf7645f0",
+      "source": "s4",
+      "target": "s1",
+      "source_page_id": "p1",
+      "source_variant_id": "s4",
+      "target_page_id": "p1",
+      "target_variant_id": "s1",
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "关闭当前搜索对话框并返回 Files 文件列表",
+          "description": "关闭当前搜索对话框并返回 Files 文件列表"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "关闭当前搜索对话框并返回 Files 文件列表",
+      "semantic_description": "关闭当前搜索对话框并返回 Files 文件列表",
+      "region": "",
+      "attempts": [
+        {
+          "attempt_id": "markor:6",
+          "event_id": "markor:6",
+          "action_index": 6,
+          "action_edge_id": "ae_bf35ffccaf7645f0",
+          "source": "s4",
+          "target": "s1",
+          "action": {
+            "action_type": "PRESS",
+            "selector": {
+              "element_label": "关闭当前搜索对话框并返回 Files 文件列表",
+              "description": "关闭当前搜索对话框并返回 Files 文件列表"
+            },
+            "parameters": {
+              "key": "back"
+            }
+          },
+          "element_id": "",
+          "element_label": "关闭当前搜索对话框并返回 Files 文件列表",
+          "semantic_description": "关闭当前搜索对话框并返回 Files 文件列表",
+          "region": "",
+          "outcome": "success",
+          "detail": "返回动作成功收起搜索对话框，未输入查询、未提交搜索，也未改变文件或搜索参数；Files 文件列表恢复并可直接交互。",
+          "landing_verified": true,
+          "target_page_name": "Files",
+          "committed": true,
+          "timestamp": 1789790631.6800807,
+          "evidence": {
+            "before_ref": "action_attempts/a6/before.png",
+            "after_ref": "action_attempts/a6/after.png",
+            "hidden_region_refs": [
+              "r8",
+              "r9"
+            ],
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "关闭当前搜索对话框并返回 Files 文件列表",
+                "reason": "返回动作成功收起搜索对话框，未输入查询、未提交搜索，也未改变文件或搜索参数；Files 文件列表恢复并可直接交互。",
+                "effect_kind": "navigation",
+                "observed_changes": [],
+                "parameter_bindings": {},
+                "predicate_candidate": "",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_6264e951f13140b0",
+      "source": "s1",
+      "target": "s5",
+      "source_page_id": "p1",
+      "source_variant_id": "s1",
+      "target_page_id": "p1",
+      "target_variant_id": "s5",
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "顶部三点更多图标，打开文件浏览操作菜单",
+          "region": "r1",
+          "description": "click 顶部三点更多图标，打开文件浏览操作菜单"
+        }
+      },
+      "element_id": "",
+      "element_label": "顶部三点更多图标，打开文件浏览操作菜单",
+      "semantic_description": "click 顶部三点更多图标，打开文件浏览操作菜单",
+      "region": "r1",
+      "attempts": [
+        {
+          "attempt_id": "markor:7",
+          "event_id": "markor:7",
+          "action_index": 7,
+          "action_edge_id": "ae_6264e951f13140b0",
+          "source": "s1",
+          "target": "s5",
+          "action": {
+            "action_type": "CLICK",
+            "selector": {
+              "element_label": "顶部三点更多图标，打开文件浏览操作菜单",
+              "region": "r1",
+              "description": "click 顶部三点更多图标，打开文件浏览操作菜单"
+            }
+          },
+          "element_id": "",
+          "element_label": "顶部三点更多图标，打开文件浏览操作菜单",
+          "semantic_description": "click 顶部三点更多图标，打开文件浏览操作菜单",
+          "region": "r1",
+          "outcome": "success",
+          "detail": "a7 点击顶部三点图标成功，文件浏览更多菜单出现并接管输入。背景文件列表仍可见但不属于当前可交互前景。",
+          "landing_verified": true,
+          "target_page_name": "Files",
+          "committed": true,
+          "timestamp": 1789790631.6801724,
+          "evidence": {
+            "before_ref": "action_attempts/a7/before.png",
+            "after_ref": "action_attempts/a7/after.png",
+            "revealed_region_refs": [
+              "r10"
+            ],
+            "probe_id": "t5",
+            "explicit_entry_task": true,
+            "entry_id": "co4",
+            "source_region_ref": "r1",
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "click 顶部三点更多图标，打开文件浏览操作菜单",
+                "reason": "a7 点击顶部三点图标成功，文件浏览更多菜单出现并接管输入。背景文件列表仍可见但不属于当前可交互前景。",
+                "effect_kind": "state_change",
+                "observed_changes": [
+                  {
+                    "scope": {
+                      "region_ref": "r1",
+                      "page_id": "p1",
+                      "state_id": "s5"
+                    },
+                    "fact": "visible_state",
+                    "before": "s1",
+                    "after": "s5"
+                  }
+                ],
+                "parameter_bindings": {},
+                "predicate_candidate": "visible_state == s5",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_47a4a15140d578bc",
+      "source": "s5",
+      "target": "s6",
+      "source_page_id": "p1",
+      "source_variant_id": "s5",
+      "target_page_id": "p2",
+      "target_variant_id": "s6",
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "Settings，打开Markor设置页面",
+          "region": "r10",
+          "description": "click Settings，打开 Markor 设置页面"
+        }
+      },
+      "element_id": "",
+      "element_label": "Settings，打开Markor设置页面",
+      "semantic_description": "click Settings，打开 Markor 设置页面",
+      "region": "r10",
+      "attempts": [
+        {
+          "attempt_id": "markor:8",
+          "event_id": "markor:8",
+          "action_index": 8,
+          "action_edge_id": "ae_47a4a15140d578bc",
+          "source": "s5",
+          "target": "s6",
+          "action": {
+            "action_type": "CLICK",
+            "selector": {
+              "element_label": "Settings，打开Markor设置页面",
+              "region": "r10",
+              "description": "click Settings，打开 Markor 设置页面"
+            }
+          },
+          "element_id": "",
+          "element_label": "Settings，打开Markor设置页面",
+          "semantic_description": "click Settings，打开 Markor 设置页面",
+          "region": "r10",
+          "outcome": "success",
+          "detail": "点击前景菜单中的 Settings 后，当前截图显示 Markor Settings 页面，导航结果与预期一致，未修改任何设置。",
+          "landing_verified": true,
+          "target_page_name": "Settings",
+          "committed": true,
+          "timestamp": 1789790631.6802711,
+          "evidence": {
+            "before_ref": "action_attempts/a8/before.png",
+            "after_ref": "action_attempts/a8/after.png",
+            "revealed_region_refs": [
+              "r11",
+              "r12"
+            ],
+            "hidden_region_refs": [
+              "r10"
+            ],
+            "probe_id": "t28",
+            "explicit_entry_task": true,
+            "entry_id": "co38",
+            "source_region_ref": "r10",
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "click Settings，打开 Markor 设置页面",
+                "reason": "点击前景菜单中的 Settings 后，当前截图显示 Markor Settings 页面，导航结果与预期一致，未修改任何设置。",
+                "effect_kind": "navigation",
+                "observed_changes": [],
+                "parameter_bindings": {},
+                "predicate_candidate": "",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_0f5f0824134efdc9",
+      "source": "s7",
+      "target": "s1",
+      "source_page_id": "p1",
+      "source_variant_id": "s7",
+      "target_page_id": "p1",
+      "target_variant_id": "s1",
+      "action": {
+        "action_type": "PRESS",
+        "selector": {
+          "element_label": "返回上级 Documents 文件夹列表",
+          "description": "返回上级 Documents 文件夹列表"
+        },
+        "parameters": {
+          "key": "back"
+        }
+      },
+      "element_id": "",
+      "element_label": "返回上级 Documents 文件夹列表",
+      "semantic_description": "返回上级 Documents 文件夹列表",
+      "region": "",
+      "attempts": [
+        {
+          "attempt_id": "markor:9",
+          "event_id": "markor:9",
+          "action_index": 9,
+          "action_edge_id": "ae_0f5f0824134efdc9",
+          "source": "s7",
+          "target": "s1",
+          "action": {
+            "action_type": "PRESS",
+            "selector": {
+              "element_label": "返回上级 Documents 文件夹列表",
+              "description": "返回上级 Documents 文件夹列表"
+            },
+            "parameters": {
+              "key": "back"
+            }
+          },
+          "element_id": "",
+          "element_label": "返回上级 Documents 文件夹列表",
+          "semantic_description": "返回上级 Documents 文件夹列表",
+          "region": "",
+          "outcome": "success",
+          "detail": "系统返回动作成功将前景从 archive 目录恢复到上级 Documents 文件列表；未修改文件内容。",
+          "landing_verified": true,
+          "target_page_name": "Files",
+          "committed": true,
+          "timestamp": 1789790631.6803906,
+          "evidence": {
+            "before_ref": "action_attempts/a9/before.png",
+            "after_ref": "action_attempts/a9/after.png",
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "返回上级 Documents 文件夹列表",
+                "reason": "系统返回动作成功将前景从 archive 目录恢复到上级 Documents 文件列表；未修改文件内容。",
+                "effect_kind": "navigation",
+                "observed_changes": [],
+                "parameter_bindings": {},
+                "predicate_candidate": "",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "route",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_49ce07102ea24486",
+      "source": "s1",
+      "target": "s7",
+      "source_page_id": "p1",
+      "source_variant_id": "s1",
+      "target_page_id": "p1",
+      "target_variant_id": "s7",
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "文件夹列表中的 archive 文件夹",
+          "region": "r2",
+          "description": "click 文件夹列表中的 archive 文件夹"
+        }
+      },
+      "element_id": "",
+      "element_label": "文件夹列表中的 archive 文件夹",
+      "semantic_description": "click 文件夹列表中的 archive 文件夹",
+      "region": "r2",
+      "attempts": [
+        {
+          "attempt_id": "markor:10",
+          "event_id": "markor:10",
+          "action_index": 10,
+          "action_edge_id": "ae_49ce07102ea24486",
+          "source": "s1",
+          "target": "s7",
+          "action": {
+            "action_type": "CLICK",
+            "selector": {
+              "element_label": "文件夹列表中的 archive 文件夹",
+              "region": "r2",
+              "description": "click 文件夹列表中的 archive 文件夹"
+            }
+          },
+          "element_id": "",
+          "element_label": "文件夹列表中的 archive 文件夹",
+          "semantic_description": "click 文件夹列表中的 archive 文件夹",
+          "region": "r2",
+          "outcome": "success",
+          "detail": "动作成功将前景从 Documents 文件夹列表导航到 archive 目录，未修改文件内容；当前截图确认 archive 文件列表已显示。",
+          "landing_verified": true,
+          "target_page_name": "Files",
+          "committed": true,
+          "timestamp": 1789790631.6804872,
+          "evidence": {
+            "before_ref": "action_attempts/a10/before.png",
+            "after_ref": "action_attempts/a10/after.png",
+            "probe_id": "t6",
+            "explicit_entry_task": true,
+            "entry_id": "co6",
+            "source_region_ref": "r2",
+            "effect_observations": [
+              {
+                "schema_version": "gui_rewalk.effect_observation.v1",
+                "capability_name": "click 文件夹列表中的 archive 文件夹",
+                "reason": "动作成功将前景从 Documents 文件夹列表导航到 archive 目录，未修改文件内容；当前截图确认 archive 文件列表已显示。",
+                "effect_kind": "state_change",
+                "observed_changes": [
+                  {
+                    "scope": {
+                      "region_ref": "r2",
+                      "page_id": "p1",
+                      "state_id": "s7"
+                    },
+                    "fact": "visible_state",
+                    "before": "s1",
+                    "after": "s7"
+                  }
+                ],
+                "parameter_bindings": {},
+                "predicate_candidate": "visible_state == s7",
+                "verdict": "supported"
+              }
+            ]
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": true,
+      "action_steps": 1,
+      "action_sequence": [],
+      "transition_kind": "execute",
+      "effect_kind": ""
+    },
+    {
+      "action_edge_id": "ae_5b7b84f47da2b87b",
+      "source": "s7",
+      "target": "",
+      "source_page_id": "p1",
+      "source_variant_id": "s7",
+      "target_page_id": "",
+      "target_variant_id": "",
+      "action": {
+        "action_type": "CLICK",
+        "selector": {
+          "element_label": "archive 文件夹列表中的 archive_note.md 文件",
+          "region": "r2",
+          "description": "click archive 文件夹列表中的 archive_note.md 文件"
+        }
+      },
+      "element_id": "",
+      "element_label": "archive 文件夹列表中的 archive_note.md 文件",
+      "semantic_description": "click archive 文件夹列表中的 archive_note.md 文件",
+      "region": "r2",
+      "attempts": [
+        {
+          "attempt_id": "markor:11",
+          "event_id": "markor:11",
+          "action_index": 11,
+          "action_edge_id": "ae_5b7b84f47da2b87b",
+          "source": "s7",
+          "target": "",
+          "action": {
+            "action_type": "CLICK",
+            "selector": {
+              "element_label": "archive 文件夹列表中的 archive_note.md 文件",
+              "region": "r2",
+              "description": "click archive 文件夹列表中的 archive_note.md 文件"
+            }
+          },
+          "element_id": "",
+          "element_label": "archive 文件夹列表中的 archive_note.md 文件",
+          "semantic_description": "click archive 文件夹列表中的 archive_note.md 文件",
+          "region": "r2",
+          "outcome": "pending",
+          "detail": "",
+          "landing_verified": false,
+          "target_page_name": "",
+          "committed": false,
+          "timestamp": 1789790631.6805754,
+          "evidence": {
+            "before_ref": "action_attempts/a11/before.png",
+            "after_ref": "action_attempts/a11/after.png",
+            "probe_id": "t41",
+            "explicit_entry_task": true,
+            "entry_id": "co56",
+            "source_region_ref": "r2"
+          }
+        }
+      ],
+      "attempt_count": 1,
+      "routing_verified": false
+    }
+  ]
+}

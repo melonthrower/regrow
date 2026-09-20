@@ -12,7 +12,7 @@ import uuid
 
 _ACTIVE=ContextVar('traversal_progress',default=None)
 PHASES={'discovery':'发现与登记','action':'动作选择与执行','update':'结果核对与更新','recovery':'异常恢复'}
-DETAILS={'task_proposal':'清点区块探索任务','function_registration':'整理区块功能','recovery_action':'判断恢复动作'}
+DETAILS={'task_correction':'纠正任务登记提案','task_proposal':'清点区块探索任务','function_registration':'整理区块功能','recovery_action':'判断恢复动作'}
 
 
 def read(path):
@@ -119,7 +119,7 @@ def snapshot(run):
             if missing and len(missing)==len(pending):
                 names=[region['controls'][t['control']]['name'] for n,t in missing]
                 blocker={'code':'task_control_unlocated','region':region['name'],'tasks':[n for n,t in missing],
-                    'reason':'待探索控件尚未在当前观察中定位：'+'、'.join(names),'next':'需要补充该区块的控件定位；重复启动不会自动修复定位缺口。'}
+                    'reason':'待探索控件尚未在当前观察中定位：'+'、'.join(names),'next':'下一步会补充该区块定位；同一画面已补查仍无结果时保留缺口并暂停。'}
                 break
     if blocker is None and state.get('next_action_mode')=='review_result':
         blocker={'code':'observation_needs_review','tasks':[],'reason':'当前观察或返回路径尚未确认。','next':'先复核观察，不能直接执行任务。'}

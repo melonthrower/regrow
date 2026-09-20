@@ -88,6 +88,9 @@ def request_from_run(root, run):
             if v.get('image'):v['image']=str((snapshot/'regions'/rid/v['image']).resolve())
     request=prepare(root,records,state,str(Path(run).resolve()/state['pending_frame']))
     manifest=Path(run)/'run_manifest.json'
+    if state.get('correction_context'):
+        dynamic=json.loads(request['user_prompt']);dynamic['待核对问题']=state['correction_context']
+        request['user_prompt']=request['dynamic_prompt']=json.dumps(dynamic,ensure_ascii=False,indent=2)
     target=registration().read(manifest).get('app') if manifest.exists() else None
     if target:
         dynamic=json.loads(request['user_prompt']);dynamic['目标应用']=target
@@ -174,6 +177,7 @@ def commit(root, run, call_ref):
             'foreground':reply['foreground'],'uncertainties':reply['uncertainties']})
         state['observation']['scope']=ctx['mode']
         state.pop('discovery_mode',None)
+        state.pop('correction_context',None)
         state.pop('exception',None);state.pop('recovery_handoff',None)
         if not state.get('working_region') and refs:state['working_region']=refs[0]
         if ctx['mode']=='relocate' and refs:

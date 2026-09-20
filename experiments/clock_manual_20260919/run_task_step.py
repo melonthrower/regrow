@@ -15,6 +15,7 @@ from action_commands import commands,execute as execute_action,validate as valid
 import region_functions
 import recover_loop
 import progress
+import task_correction
 
 
 @progress.tracked
@@ -42,19 +43,29 @@ def run_step(root,run,out):
         discovery_step.run_stage(root,run,call)
     q=current()
     if q['stage']=='task_proposal':
-        ref,reply=call(q);commit_plan(root,run,ref)
+        status=task_correction.run(root,run,q,call,out/'correction.json')
+        if status=='correction_blocked':
+            write_json(out/'result.json',{'status':status,'calls':calls,'gui_actions':0})
+            transport.account['status']=status;transport.save();return
         if discovery_step.load(run)[2].get('next_action_mode')=='discover':
             discovery_step.run_stage(root,run,call)
         q=current()
         if q['stage']=='task_proposal':
             write_json(out/'result.json',{'status':'task_proposal','calls':calls,'gui_actions':0})
             transport.account['status']='paused_after_rediscovery';transport.save();return
+    if q.get('needs_task_inspection'):
+        if task_correction.rediscover(run,q,'待执行任务的已登记控件缺少当前定位；核对控件是否可见。'):
+            discovery_step.run_stage(root,run,call)
+            q=current()
     if q['stage']=='function_registration':
         ref,reply=call(q);region_functions.commit(root,run,ref);q=current()
     write_json(out/'action_request.json',q)
     if not q['action_ready']:
         write_json(out/'result.json',{'status':q['stage'],'calls':calls,'gui_actions':0})
         transport.account['status']='paused_'+q['stage'];transport.save();return
+    if transport.account['max_http']-transport.account['http_started']<2:
+        write_json(out/'result.json',{'status':'ready_next_round','calls':calls,'gui_actions':0})
+        transport.account['status']='ready_next_round';transport.save();return
     q['role']='action_selection'
     ref,proposal=call(q);validate_action(proposal)
     binding=bind_action_target(q,proposal);write_json(out/'binding.json',binding)

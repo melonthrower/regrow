@@ -105,6 +105,7 @@ def commit_plan(root,run,call):
     reg=helper('register_update');discovery=helper('discovery_step')
     q=reg.read(Path(run)/f'calls/{call}/request.json');reply=reg.read(Path(run)/f'calls/{call}/response.json')
     rid=q['source']['region']
+    if q.get('role')=='task_correction':reply=reply['proposal']
     def mutate(records,state,snapshot,temp):
         if state['observation']['id']!=q['source']['observation'] or rid not in state['interactive_regions']:
             raise ValueError('task inventory belongs to an old observation')
@@ -141,7 +142,10 @@ def attach(root,records,state,working,base):
         else:
             names=[n for n in progress['pending'] if region['tasks'][n]['handling'] in ('explore','equivalent')
                    and (region['tasks'][n]['control'] in visible or region['tasks'][n]['control'] is None)]
-            if not names:q.update(action_ready=False,stage='task_blocked');return q
+            if not names:
+                q.update(action_ready=False,stage='task_blocked',needs_task_inspection=True)
+                q['source']['region']=rid
+                return q
             name=names[0];task=region['tasks'][name];cid=task['control'];task_region=rid
             if task['handling']=='equivalent':name=task['equivalent_to'];task=region['tasks'][name]
         kind=task.get('task_type','single_action')

@@ -40,10 +40,12 @@ def plan_request(root,records,state,rid):
     schema=proposal_schema()
     # Strict API requires every property; local validation still accepts old evidence.
     schema['properties']['operations']['items']['required'].append('findings')
+    schema['properties']['operations']['items']['properties']['control']['enum']=[c['name'] for c in region['controls'].values()]+['']
     dynamic={'区块':region['name'],'描述':region['description'],
         '控件':[{'name':c['name'],'已登记动作':[region['actions'][a]['result'] for a in c['action_refs']]} for c in region['controls'].values()],
         '已有任务':region.get('tasks',{}),
-        '说明':'逐个覆盖已登记控件；截图中还有未登记入口或未检查内容时，inventory不能为complete。空任务不自动表示清点完成。'}
+        '其他区块（不在本轮清点范围）':[{'名称':r['name'],'描述':r['description']} for other,r in records.items() if other!=rid],
+        '说明':'只清点本区块，control逐字使用给定控件名称；其他区块入口不影响本区块清点。本区块内仍有未辨认或未登记入口时用partial，仅说明缺口，不为未知入口编造任务。入口及任务已列齐就用complete；尚未执行的explore任务不影响清点完整性，完成进度由框架另算。空任务不自动表示清点完成。'}
     # Backend control IDs are absent from the model's task catalog.
     dynamic['已有任务']=[{'name':n,'control':region['controls'][t['control']]['name'] if t['control'] else region['name'],
                          'handling':t['handling'],'status':t['status'],'reason':t['reason']}

@@ -328,3 +328,5 @@ progress.py只记录真实阶段和投递/暂停状态：run/progress_current.js
 实现与验证见records/041_progress_window_20260920_01。本次只检查窗口和模拟运行控制，没有新增真实遍历动作或模型调用。
 
 2026-09-20任务清点接口修正：call0028因operations.items声明了findings但未列入required，被结构化输出接口以400拒绝。新模型请求必填findings，无事实返回[]；本地校验继续读取旧证据中缺省findings，不改已有登记。47项局部离线检查通过，未重新调用Luna或执行GUI；失败请求1HTTP/0GUI保持原记录，见records/042_task_schema_20260920_01。
+
+2026-09-20清点范围修正：call0032把底部导航纳入Clock内容区，登记拒绝未知owner。任务提案按当前区块控件名称约束control枚举，动态说明其他区块不在清点范围；固定规则区分“清单列齐”和“任务执行完成”。无已知参数仍返回findings=[]。48项离线检查通过；真实call0036只返回两个本区块控件、inventory=complete，登记通过（此前0033仍混淆清点/执行，已据实保留）。当前后续为task_blocked：最新观察只定位菜单入口，待探索加号未在control_refs，尚未接入补定位。未跳过该门禁、未点击设备，不能称完整动作轮已验收。详情见records/043_task_scope_20260920_01。

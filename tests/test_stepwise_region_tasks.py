@@ -150,3 +150,16 @@ def test_live_task_proposal_schema_requires_all_nested_properties():
         for child in schema.get('properties',{}).values():strict(child)
         if isinstance(schema.get('items'),dict):strict(schema['items'])
     strict(q['response_schema'])
+
+
+def test_task_proposal_is_bound_to_current_region_controls():
+    import json,jsonschema
+    _,records,state=fixture();state['observation']={'id':'test','image':'current.png'}
+    q=tasks().plan_request(ROOT,records,state,'menu')
+    enum=q['response_schema']['properties']['operations']['items']['properties']['control']['enum']
+    assert set(enum)=={c['name'] for c in records['menu']['controls'].values()}|{''}
+    bad=row(control='另一区块的导航按钮');bad['findings']=[]
+    with pytest.raises(jsonschema.ValidationError):jsonschema.validate(proposal([bad]),q['response_schema'])
+    context=json.loads(q['user_prompt'])
+    assert records['menu']['name'] not in [r['名称'] for r in context['其他区块（不在本轮清点范围）']]
+    assert '本区块' in context['说明']

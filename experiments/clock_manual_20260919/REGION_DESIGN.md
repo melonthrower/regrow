@@ -77,7 +77,7 @@ Luna整理functions时，输出功能名称、描述、作用对象object、完�
 
 ## 5. 单区块任务粒度与之后的指令重组、采集的边界
 
-Benchmark实际例子与取舍见[BENCHMARK_TASK_GRANULARITY.md](BENCHMARK_TASK_GRANULARITY.md)。当前functions的单位是一个功能区块中可实现的用户任务能力，有明确对象和结果；不是“输入文本”“点击按钮”等通用技能。一项设置修改可以是完整任务，不以动作数量决定粒度。参数弹层位置可关联，但不把多个独立业务区块协作称为单区块任务。
+一般规则及成对正反例见[BENCHMARK_TASK_GRANULARITY.md](BENCHMARK_TASK_GRANULARITY.md#通用判定规则与正反例)，同文保留Benchmark来源。固定prompt采用相同六条规则：用户结果、单区块完整目的、完成边界、约束槽位、与步骤数无关、证据边界。当前functions的单位是一个功能区块中可实现的用户任务能力，有明确对象和结果；不是“输入文本”“点击按钮”等通用技能。一项设置修改可以是完整任务，不以动作数量决定粒度。参数弹层位置可关联，但不把多个独立业务区块协作称为单区块任务。
 
 object和completion是Luna基于已有证据登记的语义描述，框架检查非空及任务/参数引用，不用关键词黑名单声称已经证明任务语义正确。缺少结果依据保留unconfirmed或不登记该功能；当前尚无新版prompt的Luna实测。
 

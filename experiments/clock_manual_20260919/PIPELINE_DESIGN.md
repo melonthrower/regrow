@@ -282,3 +282,9 @@ records/020保留之前文字召回适配的73项离线及保存结构回放证�
 
 实际Clock文本：system 1086→299字符，user 660→194字符（含换行，不是token）。副本生成文件见records/027_short_action_prompt_20260920_01/generated；截图/schema独立传入。0模型、0GUI，尚未验证精简后Luna行为。
 验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_stepwise_context.py tests/test_stepwise_exploration_tree.py tests/test_stepwise_resume_route.py tests/test_region_stepwise_flow.py -q --basetemp artifacts/tmp_tests/short_action_prompt_20260920_01/final`，27项通过；测试明确旧落点描述不再披露、动作历史与绑定仍有效、未到达保留路线。
+
+### 2026-09-20 动作后截图等待
+
+按用户要求，普通StepwiseFlow.execute在成功回执保存后等待2秒才返回，调用方随后获取更新截图；今后实机适配脚本不额外添加原来的1秒等待。恢复执行原有2秒等待保持不变。失败/未知回执不通过等待冒充成功。历史执行脚本和截图不改；a0005的一秒后截图不能据此称为两秒后验证，也不能仅凭后来的画面断定当时未加载。
+
+验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_stepwise_flow.py tests/test_region_stepwise_context.py -q --basetemp artifacts/tmp_tests/action_wait_20260920_01/test`，22项通过；覆盖成功后等待再交给截图适配器，以及失败/未知不等待的顺序。0新增模型、0GUI，未做新的实机加载验证。既有副本已同步，原框架未改。

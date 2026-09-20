@@ -4,6 +4,7 @@ Adapters supply the request, model transport, GUI delivery and persistence.
 No automatic loop, Page identity, extra reviewer or model retry is inserted.
 """
 from copy import deepcopy
+import time
 
 
 class StepwiseFlow:
@@ -71,6 +72,9 @@ class StepwiseFlow:
             self.record('execution', deepcopy(self.receipt))
             raise
         self.record('execution', deepcopy(self.receipt))
+        if self.receipt.get('exit_code') == 0:
+            # Return to the screenshot adapter only after the UI settling delay.
+            time.sleep(2)
         return self.receipt
 
     def settle(self, request):

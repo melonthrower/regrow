@@ -28,6 +28,15 @@ def test_rejected_choice_does_not_click():
  with pytest.raises(ValueError):f.execute(lambda p:False)
  assert actions==[] and f.phase=='execute'
 
+@pytest.mark.parametrize('exit_code,waits', [(0, [2]), (1, []), (None, [])])
+def test_wait_before_adapter_can_capture_after_frame(monkeypatch, exit_code, waits):
+ m=mod();events=[]
+ monkeypatch.setattr(m.time,'sleep',lambda seconds:events.append(seconds))
+ f=m.StepwiseFlow(lambda r,q:{'action':'tap'},lambda p:{'exit_code':exit_code},lambda *args:None)
+ f.observe({});f.choose({});f.execute(lambda p:True)
+ events.append('capture')
+ assert events==waits+['capture']
+
 def test_delivery_exception_never_retries():
  m=mod()
  def fail(p):raise RuntimeError('delivery unknown')

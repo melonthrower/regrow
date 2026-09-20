@@ -1,0 +1,134 @@
+from copy import deepcopy
+import json
+import pytest
+from tests.test_routed_task_constraints import alarm_region
+from tests.test_stepwise_region_tasks import tasks, proposal, row
+from tests.test_stepwise_resume_route import fixture, ROOT
+
+
+def module():
+    return tasks().helper('region_functions')
+
+
+def reply():
+    return {'functions':[{'name':'设置闹钟','description':'配置闹钟的时间、周期、振动和标签','object':'当前闹钟','completion':'当前闹钟配置显示目标参数，是否持久保存待核实',
+        'tasks':['时间','周期','振动','标签'],
+        'constraints':[n+' / '+n for n in ['时间','周期','振动','标签']],
+        'unconfirmed':['保存后的生效情况尚未验证']}], 'evidence':'依据已登记功能及参数整理'}
+
+
+def test_inventory_keeps_domains_and_locations_without_selecting_values_or_execution():
+    m,region,_=alarm_region();before=deepcopy(region['tasks'])
+    region['tasks']['时间']['findings']['时间']['sources'][0]['region']='time_picker'
+    mod=module();mod.register(region,reply(),'catalog')
+    f=region['functions']['设置闹钟']
+    assert 'complex_tasks' not in region and 'goal' not in f and 'status' not in f
+    assert f['constraints']['时间 / 时间']['domain']['type']=='time'
+    assert f['constraints']['标签 / 标签']['domain']['type']=='text'
+    assert f['constraints']['时间 / 时间']['locations'][0]['region']=='time_picker'
+    assert 'value' not in f['constraints']['时间 / 时间']
+    assert set(f['task_refs'])==set(before)
+    assert mod.review_current(region)
+    assert region['tasks']['时间']['status']=='done'
+    bad=reply();bad['functions'][0]['constraints'].append('铃声 / 铃声')
+    with pytest.raises(ValueError):mod.register(region,bad,'bad')
+    bad=reply();bad['functions'][0]['tasks'].remove('时间')
+    with pytest.raises(ValueError):mod.register(region,bad,'bad')
+
+
+def test_record_only_visible_parameter_can_feed_function_without_an_action():
+    m=tasks();_,r,s=fixture();region=r['menu'];p=row(handling='record');p['task_type']='parameter'
+    p['findings']=[{'name':'标签','description':'可填写文本', 'domain':{'type':'text','values':[],'min':None,'max':None},'conditions':[], 'evidence':'截图中有标签文本输入框'}]
+    m.apply_plan(region,proposal([p]),'plan')
+    assert m.coverage(region)['complete']
+    fact=module().catalog(region)['查看内容 / 标签']
+    assert fact['source']['source_call']=='plan' and 'attempt' not in fact['source']
+    result={'functions':[{'name':'编辑标签','description':'修改当前闹钟的标签','object':'当前闹钟','completion':'标签显示所填内容，确认方式尚未验证','tasks':['查看内容'],'constraints':['查看内容 / 标签'],'unconfirmed':[]}],'evidence':'可见输入能力'}
+    module().register(region,result,'f')
+    assert region['functions']['编辑标签']['constraints']['查看内容 / 标签']['locations']==[{'region':'menu','control':'open'}]
+    assert region['tasks']['查看内容']['attempts']==[]
+
+
+def test_three_step_triggers_and_completed_function_inventory_does_not_repeat():
+    flow,r,state=fixture();state['interactive_regions']=['menu'];m=tasks()
+    base=flow.assemble_context(ROOT,r,state,'menu')
+    q=m.attach(ROOT,r,state,'menu',base)
+    assert (q['pipeline_step'],q['stage'])==('discovery','task_proposal')
+    m.apply_plan(r['menu'],proposal([row()]),'p')
+    q=m.attach(ROOT,r,state,'menu',base)
+    assert q['pipeline_step']=='action' and q['source']['task_name']=='查看内容'
+    m.settle_task(r['menu'],{'task_name':'查看内容'}, {'action_result':{'exception':'none'},'task_result':{'name':'查看内容','status':'done','evidence':'已观察菜单内容','findings':[]}},'a')
+    q=m.attach(ROOT,r,state,'menu',base)
+    assert (q['pipeline_step'],q['stage'])==('discovery','function_registration')
+    assert not q['action_ready'] and q['screenshots']==[]
+    assert 'goal' not in json.dumps(q['response_schema'])
+    module().register(r['menu'],{'functions':[],'evidence':'只有导航，未确认独立业务功能'},'f')
+    q=m.attach(ROOT,r,state,'menu',base)
+    assert q['stage']!='function_registration'
+    r['menu']['tasks']['查看内容']['result_evidence']='补充新观察'
+    assert not module().review_current(r['menu'])
+
+
+def test_unknown_position_or_unfinished_tasks_do_not_trigger_function_registration():
+    m,region,_=alarm_region();mod=module();region['tasks']['时间']['status']='pending'
+    with pytest.raises(ValueError):mod.register(region,reply(),'f')
+    flow,r,s=fixture();s.update(next_action_mode='discover',interactive_regions=[])
+    base={'stage':'discovery','action_ready':False}
+    assert tasks().attach(ROOT,r,s,'menu',base)==base
+
+
+def test_function_commit_preserves_graph_and_rejects_stale_evidence(tmp_path):
+    from tests.test_region_registration import fixture as saved_fixture, module as reg_module, invoke
+    reg=reg_module();run,_,_=saved_fixture(tmp_path);pointer=invoke(reg,run)
+    sf=run/pointer['snapshot'];p=sf/'regions/r1/region.json';r=json.loads(p.read_text());m=tasks()
+    operations=[row(name=c['name'],control=c['name'],handling='record') for c in r['controls'].values()]
+    m.apply_plan(r,proposal(operations),'plan');p.write_text(json.dumps(r))
+    state=json.loads((sf/'runtime_state.json').read_text());mod=module();q=mod.request(ROOT,r,state)
+    out=run/'calls/functions';out.mkdir();(out/'request.json').write_text(json.dumps(q))
+    (out/'response.json').write_text(json.dumps({'functions':[],'evidence':'仅记录已知操作'}))
+    pointer=mod.commit(ROOT,run,'functions');after=json.loads((run/pointer['snapshot']/'regions/r1/region.json').read_text())
+    assert after['actions']==r['actions'] and after['transitions']==r['transitions'] and after['tasks']==r['tasks']
+    assert after['function_inventory']['source_call']=='functions'
+    p=run/pointer['snapshot']/'regions/r1/region.json';after['tasks'][operations[0]['name']]['reason']='new evidence';p.write_text(json.dumps(after))
+    out2=run/'calls/stale';out2.mkdir();(out2/'request.json').write_text(json.dumps(q));(out2/'response.json').write_text((out/'response.json').read_text())
+    with pytest.raises(ValueError):mod.commit(ROOT,run,'stale')
+
+
+def test_runner_routes_registration_before_exit_without_gui_or_instruction_generation(tmp_path,monkeypatch):
+    from tests.test_region_registration import fixture as saved_fixture, module as reg_module, invoke
+    monkeypatch.syspath_prepend(str(ROOT))
+    runner=tasks().helper('run_task_step');reg=reg_module();run,_,_=saved_fixture(tmp_path);pointer=invoke(reg,run)
+    sf=run/pointer['snapshot'];p=sf/'runtime_state.json';state=json.loads(p.read_text())
+    state.update(next_action_mode='explore',interactive_regions=['r1'])
+    state['observation'].update(image='frame.png',control_refs=['c1','c2']);p.write_text(json.dumps(state))
+    (run/'run_manifest.json').write_text(json.dumps({'device':'fake','app':'fake'}))
+    stages=[]
+    class Transport:
+        def save(self):pass
+        def screenshot(self,path):path.write_bytes(b'offline placeholder; never interpreted as GUI evidence')
+        def call(self,q):
+            stages.append(q['stage']);ref='call_'+str(len(stages));folder=run/'calls'/ref;folder.mkdir()
+            if q['stage']=='task_proposal':
+                response=proposal([row(name=n,control=n,handling='record') for n in ['Policy','Settings']])
+            else:
+                assert q['stage']=='function_registration' and q['screenshots']==[]
+                response={'functions':[],'evidence':'仅导航，无业务功能依据'}
+            (folder/'request.json').write_text(json.dumps(q));(folder/'response.json').write_text(json.dumps(response))
+            return ref,response
+        def adb(self,args):raise AssertionError('function registration must not execute')
+    monkeypatch.setattr(runner,'RecoveryRun',Transport)
+    out=tmp_path/'round';runner.run_step(ROOT,run,out)
+    assert stages==['task_proposal','function_registration']
+    result=json.loads((out/'result.json').read_text())
+    assert result['status']=='region_complete' and result['gui_actions']==0
+    snapshot=run/json.loads((run/'knowledge_current.json').read_text())['snapshot']
+    assert json.loads((snapshot/'regions/r1/region.json').read_text())['function_inventory']['source_call']=='call_2'
+
+
+def test_business_function_requires_object_and_completion_boundary():
+    import jsonschema
+    m,region,_=alarm_region();data=reply()
+    del data['functions'][0]['completion']
+    with pytest.raises(jsonschema.ValidationError):module().register(region,data,'missing_boundary')
+    data=reply();data['functions'][0]['object']=' '
+    with pytest.raises(ValueError):module().register(region,data,'missing_object')

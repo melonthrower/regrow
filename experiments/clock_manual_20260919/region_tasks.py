@@ -13,7 +13,9 @@ def helper(name):
 
 
 def proposal_schema():
-    return json.loads((Path(__file__).parent/'遍历prompt/输出格式/区块探索任务.schema').read_text())
+    value=json.loads((Path(__file__).parent/'遍历prompt/输出格式/区块探索任务.schema').read_text())
+    value['properties']['operations']['items']['properties']['findings']={'type':'array','items':json.loads((Path(__file__).parent/'遍历prompt/输出格式/参数发现.schema').read_text())}
+    return value
 
 
 def coverage(region):
@@ -43,7 +45,7 @@ def plan_request(root,records,state,rid):
     dynamic['已有任务']=[{'name':n,'control':region['controls'][t['control']]['name'] if t['control'] else region['name'],
                          'handling':t['handling'],'status':t['status'],'reason':t['reason']}
                         for n,t in region.get('tasks',{}).items()]
-    return {'stage':'task_proposal','role':'task_proposal','action_ready':False,
+    return {'pipeline_step':'discovery','stage':'task_proposal','role':'task_proposal','action_ready':False,
         'system_prompt':p.read_text(),'user_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),
         'dynamic_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),
         'screenshots':[state['observation']['image']],'image_refs':[state['observation']['image']],
@@ -67,7 +69,7 @@ def apply_plan(region,reply,call):
         if not name or name in seen or not row['reason'].strip():raise ValueError('task name/reason missing or repeated')
         seen.add(name)
         if cid is not None:covered.add(cid)
-        t={**row,'control':cid,'status':'pending','source_call':call,'attempts':[]}
+        t={**{k:v for k,v in row.items() if k!='findings'},'control':cid,'status':'pending','source_call':call,'attempts':[]}
         if row['handling']=='record':t['status']='record_only'
         if row['handling']=='defer':t['status']='blocked'
         if name in old:
@@ -75,6 +77,8 @@ def apply_plan(region,reply,call):
             if any(prior[k]!=t[k] for k in ('control','action','handling','equivalent_to','task_type')):
                 raise ValueError('cannot erase or reclassify existing task')
             t=prior
+        if row.get('findings'):
+            store_findings(t,row['findings'],{'region':region['id'],'task_region':region['id'],'task':name,'control':cid,'source_call':call})
         tasks[name]=t
     for name,t in tasks.items():
         if t['handling']=='equivalent':
@@ -122,6 +126,7 @@ def attach(root,records,state,working,base):
         q=plan_request(root,records,state,rid);q['progress']=base.get('progress',{});return q
     q=flow._assemble_local_context(root,records,state,rid)
     q['source']['working_region']=working
+    q['pipeline_step']='action'
     q['task_progress']=progress
     if continuation or progress['pending']:
         visible=set(state['observation']['control_refs'])
@@ -136,6 +141,7 @@ def attach(root,records,state,working,base):
         kind=task.get('task_type','single_action')
         if rid!=task_region and kind=='single_action':
             q=flow._assemble_action_context(root,records,state,task_region)
+            q['pipeline_step']='action'
             return q  # A one-step task cannot silently become another Region's work.
         if rid==task_region and not continuation and cid is not None:
             q['backend_candidates']=[c for c in q['backend_candidates'] if c['id']==cid]
@@ -152,9 +158,9 @@ def attach(root,records,state,working,base):
         text+='\n每轮只执行一步；收集目标所需的参数选项、输入范围或滚动后内容，不穷举参数组合。'
         text+='\n\n'+render(records[task_region])
     elif progress['complete']:
-        complex_tasks=helper('complex_tasks')
-        if complex_tasks.catalog(region) and not complex_tasks.review_current(region):
-            request=complex_tasks.request(root,region,state);request['progress']=progress;return request
+        functions=helper('region_functions')
+        if functions.supported_tasks(region) and not functions.review_current(region):
+            request=functions.request(root,region,state);request['progress']=progress;return request
         parent=routing.parent_region(records,state,rid)
         if not parent:q.update(action_ready=False,stage='region_complete');return q
         previous=[a for a in region['actions'].values() if a.get('operation')=='back']
@@ -193,6 +199,15 @@ def settle_task(owner,binding,reply,attempt):
     findings=assessment.get('findings',[])
     if task.get('task_type')=='parameter' and assessment['status']=='done' and not (findings or task.get('findings')):
         raise ValueError('parameter task needs observed parameter facts')
+    source={'region':binding.get('region_ref',owner['id']),'task_region':owner['id'],'task':name,
+            'attempt':attempt,'control':binding.get('control_ref',task['control'])}
+    store_findings(task,findings,source)
+    task.update(status=assessment['status'],result_evidence=assessment['evidence'])
+    if attempt not in task['attempts']:task['attempts'].append(attempt)
+
+
+def store_findings(task,findings,source):
+    """Visible facts and action-result facts share validation; provenance stays distinct."""
     import jsonschema
     schema=json.loads((Path(__file__).parent/'遍历prompt/输出格式/参数发现.schema').read_text())
     for fact in findings:
@@ -201,14 +216,12 @@ def settle_task(owner,binding,reply,attempt):
         d=fact['domain']
         if d['type']=='enum' and not d['values']:raise ValueError('empty observed options')
         if d['type']=='integer' and (d['min'] is None or d['max'] is None or d['min']>d['max']):raise ValueError('invalid observed range')
-        source={'region':binding.get('region_ref',owner['id']),'task_region':owner['id'],'task':name,'attempt':attempt,'control':binding.get('control_ref',task['control']),'evidence':fact['evidence']}
+        evidence={**source,'evidence':fact['evidence']}
         previous=task.get('findings',{}).get(fact['name'])
         sources=list(previous.get('sources',[previous['source']])) if previous else []
         if previous and (previous['domain']['type']!=d['type'] or previous['conditions']!=fact['conditions']):
             raise ValueError('different parameter conditions need separate fact names')
         if previous and d['type']=='enum':
             d={**d,'values':list(dict.fromkeys(previous['domain']['values']+d['values']))}
-        if source not in sources:sources.append(source)
-        task.setdefault('findings',{})[fact['name']]={**fact,'domain':d,'source':source,'sources':sources}
-    task.update(status=assessment['status'],result_evidence=assessment['evidence'])
-    if attempt not in task['attempts']:task['attempts'].append(attempt)
+        if evidence not in sources:sources.append(evidence)
+        task.setdefault('findings',{})[fact['name']]={**fact,'domain':d,'source':evidence,'sources':sources}

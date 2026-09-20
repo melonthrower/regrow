@@ -59,25 +59,6 @@ def alarm_region():
     return m,region,facts
 
 
-def test_complex_alarm_constraints_come_from_explored_domains_not_exact_prior_values():
-    m,region,facts=alarm_region();composer=m.helper('complex_tasks')
-    assert m.coverage(region)['complete']
-    reply={'tasks':[{'name':'周六早餐闹钟','goal':'创建每周六07:00振动闹钟，标签为早饭',
-        'constraints':[{'fact':name+' / '+name,'value':value} for name,kind,values,value in facts]}], 'evidence':'仅合成候选'}
-    composer.register(region,reply,'synthesis')
-    result=region['complex_tasks']['周六早餐闹钟']
-    assert result['status']=='candidate'
-    assert len(result['constraints'])==4
-    assert all(c['source']['attempt'].startswith('attempt_') for c in result['constraints'])
-    assert composer.review_current(region)
-    bad=deepcopy(reply);bad['tasks'][0]['constraints'][1]['value']='每周日'
-    with pytest.raises(ValueError):composer.register(region,bad,'bad')
-    bad=deepcopy(reply);bad['tasks'][0]['constraints'].append({'fact':'铃声 / 铃声','value':'鸟鸣'})
-    with pytest.raises(ValueError):composer.register(region,bad,'bad')
-    region['tasks']['时间']['status']='pending'
-    assert not composer.review_current(region)
-
-
 def test_parameter_done_requires_facts_and_command_input_does_not_fake_unicode():
     flow,r,s=fixture();m=tasks();p=row();p['task_type']='parameter';m.apply_plan(r['menu'],proposal([p]),'p')
     with pytest.raises(ValueError):m.settle_task(r['menu'],{'task_name':'查看内容'},
@@ -101,18 +82,3 @@ def test_parent_completion_returns_home_not_same_menu():
     s.update(interactive_regions=['middle'],region_path=['main','middle'],working_region='menu')
     q=m.attach(ROOT,r,s,'menu',flow.assemble_context(ROOT,r,s,'menu'))
     assert q['source']['return_to']=='main'
-
-
-def test_no_complex_registration_before_all_basic_tasks_complete():
-    m,region,facts=alarm_region();region['tasks']['时间']['status']='pending'
-    with pytest.raises(ValueError):m.helper('complex_tasks').register(region,{'tasks':[],'evidence':'not ready'},'c')
-
-
-def test_post_exploration_stage_precedes_return_and_does_not_repeat_same_facts():
-    m,region,facts=alarm_region();flow,_,state=fixture();state['interactive_regions']=['menu']
-    records={'menu':region}
-    q=m.attach(ROOT,records,state,'menu',flow.assemble_context(ROOT,records,state,'menu'))
-    assert q['stage']=='complex_task_proposal' and not q['action_ready']
-    m.helper('complex_tasks').register(region,{'tasks':[],'evidence':'完整业务尚缺提交验证依据'},'c')
-    q=m.attach(ROOT,records,state,'menu',flow.assemble_context(ROOT,records,state,'menu'))
-    assert q['stage']=='region_complete'

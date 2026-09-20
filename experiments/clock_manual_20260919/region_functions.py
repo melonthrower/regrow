@@ -1,0 +1,102 @@
+"""Region-owned reusable functions; instruction composition happens after traversal."""
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+
+
+def task_module():
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('region_tasks',Path(__file__).with_name('region_tasks.py'))
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
+
+
+def supported_tasks(region):
+    # An explicit visible capability need not be executed to enter the catalog.
+    return {name:t for name,t in region.get('tasks',{}).items() if t['status'] in ('done','record_only')}
+
+
+def catalog(region):
+    return {task_name+' / '+name:{**deepcopy(fact),'task':task_name}
+            for task_name,task in supported_tasks(region).items()
+            for name,fact in task.get('findings',{}).items()}
+
+
+def signature(region):
+    data={'name':region['name'],'description':region['description'],
+          'tasks':region.get('tasks',{}),'inventory':region.get('task_inventory'),
+          'controls':{cid:c['name'] for cid,c in region['controls'].items()}}
+    return hashlib.sha256(json.dumps(data,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+
+
+def review_current(region):
+    return region.get('function_inventory',{}).get('evidence_digest')==signature(region)
+
+
+def schema(root):
+    return json.loads((Path(root)/'遍历prompt/输出格式/区块功能登记.schema').read_text())
+
+
+def locations(sources):
+    result=[]
+    for source in sources:
+        item={'region':source['region'],'control':source.get('control')}
+        if item not in result:result.append(item)
+    return result
+
+
+def register(region,reply,call):
+    import jsonschema
+    jsonschema.validate(reply,schema(Path(__file__).parent))
+    if not task_module().coverage(region)['complete']:raise ValueError('Region exploration is not complete')
+    if not reply['evidence'].strip():raise ValueError('function inventory needs evidence')
+    facts=catalog(region);tasks=supported_tasks(region);result={}
+    for proposed in reply['functions']:
+        name=proposed['name'].strip();refs=proposed['tasks']
+        if not name or name in result or not proposed['description'].strip() or not proposed['object'].strip() or not proposed['completion'].strip() or not refs or any(n not in tasks for n in refs):
+            raise ValueError('function needs known supporting tasks')
+        constraints={};sources=[]
+        for key in proposed['constraints']:
+            fact=facts.get(key)
+            if not fact or fact['task'] not in refs:raise ValueError('constraint lacks supporting task evidence')
+            evidence=deepcopy(fact.get('sources',[fact['source']]))
+            constraints[key]={'name':fact['name'],'description':fact['description'],
+                'domain':deepcopy(fact['domain']),'conditions':list(fact['conditions']),
+                'locations':locations(evidence),'sources':evidence}
+            sources.extend(evidence)
+        entries=[{'region':region['id'],'control':tasks[n]['control']} for n in refs]
+        result[name]={'description':proposed['description'],'object':proposed['object'],'completion':proposed['completion'],
+            'region':region['id'],'task_refs':refs,
+            'locations':locations(entries+sources),'constraints':constraints,
+            'unconfirmed':list(proposed['unconfirmed']),'source_call':call}
+    # Old snapshots retain previous records. No GUI task, chosen value or graph edge is created.
+    region['functions']=result
+    region['function_inventory']={'source_call':call,'evidence':reply['evidence'],'evidence_digest':signature(region)}
+
+
+def request(root,region,state):
+    pr=Path(root)/'遍历prompt';path='任务/区块功能登记.prompt';text=(pr/path).read_text()
+    tasks=supported_tasks(region)
+    user={'区块':region['name'],'描述':region['description'],
+        '已登记操作':[{'任务':n,'说明':t['reason'],'依据':t.get('result_evidence',t['reason']),
+                     '登记方式':'直接观察，未执行' if t['status']=='record_only' else '探索后登记'} for n,t in tasks.items()],
+        '可设置约束':{name:{k:v for k,v in fact.items() if k not in ('source','sources')} for name,fact in catalog(region).items()},
+        '已有功能':[{k:v for k,v in f.items() if k in ('description','object','completion','unconfirmed')} | {'name':n}
+                   for n,f in region.get('functions',{}).items()],
+        '要求':'整理可复用功能，引用操作任务和参数事实名称。只登记可设置什么，不选择具体目标值、不生成指令、不执行。'}
+    dynamic=json.dumps(user,ensure_ascii=False,indent=2)
+    return {'pipeline_step':'discovery','stage':'function_registration','role':'function_registration','action_ready':False,
+        'system_prompt':text,'user_prompt':dynamic,'dynamic_prompt':dynamic,'screenshots':[],'image_refs':[],
+        'fixed_parts':[{'path':path,'text':text}],'response_schema':schema(root),
+        'source':{'region':region['id'],'observation':state['observation']['id'],'evidence_digest':signature(region)}}
+
+
+def commit(root,run,call):
+    tasks=task_module();reg=tasks.helper('register_update');discovery=tasks.helper('discovery_step')
+    q=reg.read(Path(run)/f'calls/{call}/request.json');reply=reg.read(Path(run)/f'calls/{call}/response.json')
+    rid=q['source']['region']
+    def mutate(records,state,snapshot,temp):
+        if q.get('stage')!='function_registration':raise ValueError('not a function registration request')
+        if signature(records[rid])!=q['source']['evidence_digest']:raise ValueError('function evidence changed since request')
+        register(records[rid],reply,call)
+    return discovery.publish(run,'functions-'+call,mutate)

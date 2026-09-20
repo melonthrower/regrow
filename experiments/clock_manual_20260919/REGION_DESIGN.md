@@ -33,61 +33,75 @@ working_region保留既有工作标记，调度不再把它当所有子区块唯
 
 任务清点complete、没有遗漏的新控件、全部探索任务done，才判定本区基础探索完成。部分清点或任务发现未登记控件时回到发现步。此完成只覆盖已声明的任务范围，不表示证明应用没有其他功能。
 
-## 3. 参数事实的物理记录
+## 3. 三步流程中的触发位置
 
-仍为每区一个region.json，不新增单独的每任务/每参数文件：
+| 环节 | 路由任务 | 功能登记 |
+| --- | --- | --- |
+| 发现与登记 | 先确认区块及当前控件；任务清单缺失或出现新控件时，task_proposal提出single_action / parameter / scroll任务并去重。当前有跨区任务时继续原目标，不把落点自动变成新业务目标。 | 直接可见的参数可随任务findings登记。基础任务全部完成且功能依据尚未整理时，function_registration整理功能目录。它是第一步的登记子环节，无GUI动作。 |
+| 动作 | 从待办中派发一个基础任务，必要时导航；每轮仅执行一步。 | 功能目录不进入动作队列，不执行组合功能，不挑选具体目标值。 |
+| 更新 | 根据真实前后图登记效果、参数发现和pending / done / blocked；框架重新计算探索进度。 | 新事实使原功能目录摘要过期，下一轮第一步重新整理；不每个动作额外调用功能整理。 |
+
+运行入口run_task_step.py依次处理必要的发现、任务清点、功能整理，再执行至多一个动作并更新后暂停。三步请求以pipeline_step=discovery / action / update标识；stage区分其内部子环节。位置未知或有异常时，先处理原发现/异常分支，不能越过门禁整理或执行。更新已登记且可信的区块清单不必再次拍图重报。
+
+发现与登记的两个子调用不强制同时发生：有待办就直接进入动作；任务全部完成才整理功能。纯导航区可以登记空functions并写明依据；完全没有任务的区块不为凑目录发模型调用。相同依据不重复整理，之后按实际来源链恢复待办。没有把功能目录缺失解释为需要创建一个业务实例来验证。
+
+## 4. 物理存储：参数事实与区块功能
+
+仍为每区一个region.json：
 
 ```text
 region.json
   controls[控件].task_refs
-  tasks[任务名]
+  tasks[路由任务名]
     task_type / control / handling / status / reason
     attempts / visited_regions
     findings[参数名]
-      description
-      domain: type + values 或 min/max
-      conditions
-      source / sources: 实际区块、原任务、动作、控件、观察依据
-  complex_tasks[候选名]
-    goal / constraints / status=candidate
-  complex_task_review: 参数事实摘要哈希与提出调用
+      description / domain / conditions
+      source / sources
+  functions[功能名称]
+    description / object / completion / region / task_refs
+    locations: [{region, control}]
+    constraints[任务名 / 参数名]
+      name / description / domain / conditions
+      locations: [{region, control}]
+      sources
+    unconfirmed / source_call
+  function_inventory: evidence / evidence_digest / source_call
 ```
 
-参数事实由更新步的task_result.findings提供，不由框架从名称推断。当前支持enum、integer、time（已确认HH:MM输入能力）、text。参数任务无实际参数信息不能done。同条件枚举分批出现时合并选项并保留多份来源；不同类型/条件不能无声合并为同一事实。条件继续用原观察文字保存，不伪造未验证依赖。
+findings由两种已有观察取得：任务清点时的截图直接观察，或更新步的task_result.findings。前者引用source_call，不生成attempt；后者引用实际动作及所在区块/控件。两者共用参数校验，不能从名称推断范围。类型支持enum、integer、time（已观察HH:MM输入能力）、text。同条件枚举分批合并并保留来源，不同类型/条件要求分别命名。
 
-模型输入用描述性任务名、参数名；结构性来源编号由程序关联。历史调用及其schema不重写。
+Luna整理functions时，输出功能名称、描述、作用对象object、完成边界completion、支持它的任务名、参数事实名、未确认事项。框架从引用复制约束的类型/值域/条件和来源，生成真实所在区块/控件索引；禁止未知引用，不要求模型重写ID或值域。支持同一功能关联多个控件以及参数位于子区块。明确可见而handling=record的能力也可入功能目录，不需要先执行。record表示直接观察，不等于效果验证。
 
-## 4. 基础探索完成后提出复杂任务
+功能目录保存可组合的材料，没有goal、选定value、待执行status或复杂任务队列。依据摘要包含任务及参数记录，新增事实后必须重新整理才可把目录当作当前版本读取；旧快照、请求/回复仍保留。图的跳转边依然只来自真实动作更新，功能整理不新增边。
 
-region_tasks.attach在本区基础探索完成后，若有已完成任务产生的参数事实且尚未审阅该版本，派发complex_task_proposal。模型只收到已探索功能与参数；不把当前截图当作未登记功能的补充来源。提交后进入原返回/结束流程，不执行候选。事实变化后摘要失效，可重新提出。
+## 5. 单区块任务粒度与之后的指令重组、采集的边界
 
-每项约束引用“任务名 / 参数名”及具体值。框架要求引用存在、任务已完成、枚举值属于观察集合、整数/时间符合已确认范围；文本目标允许新值，不要求探索时曾输入同一句话。随后自动附带动作证据与条件。无法形成有依据的完整业务目标时，模型可返回空候选并说明缺口。
+Benchmark实际例子与取舍见[BENCHMARK_TASK_GRANULARITY.md](BENCHMARK_TASK_GRANULARITY.md)。当前functions的单位是一个功能区块中可实现的用户任务能力，有明确对象和结果；不是“输入文本”“点击按钮”等通用技能。一项设置修改可以是完整任务，不以动作数量决定粒度。参数弹层位置可关联，但不把多个独立业务区块协作称为单区块任务。
 
-例子（用于离线合成夹具，不是当前Clock的真实探索结果）：
+object和completion是Luna基于已有证据登记的语义描述，框架检查非空及任务/参数引用，不用关键词黑名单声称已经证明任务语义正确。缺少结果依据保留unconfirmed或不登记该功能；当前尚无新版prompt的Luna实测。
 
-| 目标约束 | 需要的探索事实 |
-| --- | --- |
-| 每周六 | 周期参数含“每周六” |
-| 07:00 | 已确认时间输入能力及格式 |
-| 振动开启 | 振动参数含“开启” |
-| 标签“早饭” | 已确认标签支持文本输入 |
+遍历记录“设置闹钟”及其可设置约束：
 
-候选目标可以是“创建每周六07:00振动闹钟，标签为早饭”。缺少铃声事实时不能附加鸟鸣铃声；未观察的周期值不能作为已支持约束。逐参数有依据不证明组合兼容、提交成功或最终业务完成，status始终为candidate，后续执行仍需验证前置条件及最终结果。
+| 约束 | 本阶段保存 | 所在位置 |
+| --- | --- | --- |
+| 时间 | 输入类型、已观察格式/范围 | 实际时间设置区块与控件 |
+| 周期 | 已观察周期选项 | 实际周期选择区块与控件 |
+| 振动 | 已观察开关选项及条件 | 振动控件所在区块 |
+| 标签 | 已观察文本输入能力 | 标签编辑区块与控件 |
 
-借鉴原region_function_collection_research的“已有参数支持新目标值、候选不等于实际执行”边界；不移植旧Page/State账本，不改变原批量采集入口。
+上表说明结构，不是本轮Clock实测数据。遍历阶段不构造“每周六07:00振动闹钟，标签早饭”。后续指令重组才选择目标及合法约束值、组合功能；采集再使用所在区块和真实图关系定位，执行具体任务。参数可设置不证明组合兼容或业务已生效，unconfirmed保留提交行为、条件等缺口。
 
-## 5. 动作和平台边界
+沿用原记录的分层：design/modules/region_function_collection_research.md的功能目录与FunctionInstructionDesigner相互分离；当前原实现region_function_inventory也包含未执行操作的parameter_information、结果和locations。本实验复用这一语义边界，不移植原Page/State账本或启动下游生成器。此次纠正撤下上一轮具体复杂任务生成代码与prompt；历史副本与Git保留。
 
-普通tap/back/none保持五字段。参数任务需要输入时才增加text；scroll才增加end_x/end_y。区域滑动两端必须在匹配出的区块图范围内；输入仍先匹配实际控件。动作后等待2秒再截图。
+## 6. 动作边界和实现
 
-run_task_step每轮最多6HTTP、1个逻辑动作；输入的定位点击加文字投递最多2个GUI命令，逐命令计费。复用ADB基础设施及原AndroidController的ASCII输入限制；非ASCII输入在任何点击前拒绝，不静默改写“早饭”。这不限制文本约束候选的语义表达，但当前适配器不能声称完成中文标签输入。没有本轮Unicode输入或闹钟创建实机验收。
+普通tap/back/none保持五字段；参数输入才增加text，滚动才增加end_x/end_y。动作后等2秒截图，ASCII输入限制不变。功能目录的文本能力记录不等于执行适配器已支持所有文字，也不需要为登记而实际输入。
 
-## 6. 实现位置与本次验证
+- region_tasks.py：任务清点、续接、覆盖计算、参数事实；按进度触发功能登记。
+- region_functions.py：引用已有任务/参数整理functions，附上位置及来源；不生成指令。
+- task_routing.py：实际进入链，分开任务所属与实际动作区块。
+- run_task_step.py：将task_proposal / function_registration接入第一步，后续仍为动作和更新。
+- 固定prompt：任务/区块探索任务.prompt、任务/任务结果核对.prompt、任务/区块功能登记.prompt；参数发现.schema作为独立格式片段复用。
 
-- region_tasks.py：三类任务、跨区续接、派生覆盖、参数事实登记。
-- task_routing.py：实际进入链、任务所属与物理落点分离。
-- complex_tasks.py：完成后提出候选、值域/引用校验及证据附着。
-- action_commands.py、stepwise_flow.py、register_update.py：动作生成、位置绑定和实际归属登记。
-- 独立prompt/schema：任务/区块探索任务.prompt、任务/任务结果核对.prompt、任务/复杂功能任务.prompt及输出格式目录。
-
-本轮93项聚焦离线回归通过，另新增跨区参数实际登记用例1项通过（共94项不同用例）。覆盖主页→菜单→子区块来源链、父区完成返回、参数任务跨区、滚动范围、四约束候选、未知值拒绝、尚未完成不得合成及task/action不同owner的保存。命令及日志见records/034_routed_tasks_20260920_01/REPORT.md。闹钟示例全部为合成夹具；本轮0模型/0GUI，设备仍停在此前系统提示阻塞处。
+验证及合成记录见records/035_function_inventory_20260920_01/REPORT.md。本轮只进行离线合同与模拟运行入口验证，没有Luna/设备执行，不宣称已获得Clock闹钟功能目录。

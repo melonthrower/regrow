@@ -16,7 +16,7 @@ def build_update_request(root, dynamic, screenshots):
         schema['properties']['task_result']['properties']['findings']={'type':'array','items':json.loads((pr/'输出格式/参数发现.schema').read_text())}
         schema['properties']['task_result']['required'].append('findings')
         parts.append({'path':'任务/任务结果核对.prompt','text':(pr/'任务/任务结果核对.prompt').read_text()})
-    return {'role':'observation_update', 'stage':stage['stage'],
+    return {'pipeline_step':'update','role':'observation_update', 'stage':stage['stage'],
             'system_prompt':'\n\n'.join(p['text'] for p in parts),
             'user_prompt':json.dumps(dynamic, ensure_ascii=False, indent=2),
             'screenshots':list(screenshots),

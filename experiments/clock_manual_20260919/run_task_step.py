@@ -12,7 +12,7 @@ from update_step import build_update_request
 import discovery_step
 import jsonschema
 from action_commands import commands
-import complex_tasks
+import region_functions
 
 
 def run_step(root,run,out):
@@ -29,7 +29,7 @@ def run_step(root,run,out):
         ref,reply=transport.call(q);calls.append(ref);return ref,reply
     def current():
         q=assemble_current_context(root,run)
-        if q['stage']!='complex_task_proposal':q.update(screenshots=[str(out/'current.png')],image_refs=[str(out/'current.png')])
+        if q['stage']!='function_registration':q.update(screenshots=[str(out/'current.png')],image_refs=[str(out/'current.png')])
         return q
     if discovery_step.load(run)[2].get('next_action_mode')=='discover':
         discovery_step.run_stage(root,run,call)
@@ -42,8 +42,8 @@ def run_step(root,run,out):
         if q['stage']=='task_proposal':
             write_json(out/'result.json',{'status':'task_proposal','calls':calls,'gui_actions':0})
             transport.account['status']='paused_after_rediscovery';transport.save();return
-    if q['stage']=='complex_task_proposal':
-        ref,reply=call(q);complex_tasks.commit(root,run,ref);q=current()
+    if q['stage']=='function_registration':
+        ref,reply=call(q);region_functions.commit(root,run,ref);q=current()
     write_json(out/'action_request.json',q)
     if not q['action_ready']:
         write_json(out/'result.json',{'status':q['stage'],'calls':calls,'gui_actions':0})

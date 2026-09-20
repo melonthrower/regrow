@@ -64,7 +64,7 @@ def prepare(root,records,state,frame):
              '本轮定位区块':records.get(focus,{}).get('name'),'程序匹配候选':candidates,'本轮局部控件':controls,
              '未检查范围':'其他区块控件未枚举；本轮局部控件也不代表完整清单。',
              '省略的候选数量':plan.get('omitted_candidates',0)}
-    return {'role':'observation','stage':'discovery','system_prompt':'\n\n'.join(p['text'] for p in parts),
+    return {'pipeline_step':'discovery','role':'observation','stage':'discovery','system_prompt':'\n\n'.join(p['text'] for p in parts),
         'user_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),'screenshots':[frame],
         'response_schema':schema(root,plan['mode']),'fixed_parts':parts,
         'discovery_context':{'mode':plan['mode'],'focus':focus,'region_names':names,'control_names':cnames,'visual_plan':plan}}

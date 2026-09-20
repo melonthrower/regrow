@@ -207,3 +207,13 @@ recover_external.py复用本run的call_once.py模型通信及ADB环境。程序�
 本run只包含本次逐步Clock实验。0006是a0002点击后的结果观察；0007/0008复用a0002同一前后图做更新prompt复核，source_evidence明确same_attempt=a0002/new_observation=false。它们不是额外遍历动作。当前知识按a0001/a0002两次真实动作组织；a0002采用0008评估，旧复核留在calls/及旧快照，不追加为区块历史。调用编号属于证据定位，不表示探索步数；详见records/016_region_slim_20260920_01/call_provenance.json。
 
 当前更新schema不再要求remaining_entries/region_completion，prompt不要求枚举其他待探索入口或判定整区完成。导入已有调用时按该调用保存的response.schema.json验证原答，不篡改0008回复以假装新schema已实测。当前新prompt/schema仅离线检查，尚未重新调用Luna。
+
+### 2026-09-20 动作步：从当前落点继续未完成区块
+
+`assemble_context`将工作区块和第一步动作来源分开。工作区块不可交互但运行分支允许探索时，从当前可交互区块做多源广度优先搜索，只使用有执行回执、确定应用内结果、来源控件及tap操作的已登记正向边。当前第一步必须有本观察的控件图片；最少动作步数不代表实时保证可达。无路径不生成点击请求，不根据reached_by倒推反向边。
+
+动态上下文依次披露任务、当前落点、工作区块入口记录、编号的最短已知路径及仅执行第一步的边界。固定prompt继续复用02动作流程，补充到达任务区块的规则。后台source.region是首步控件真实所属区块，source.working_region保留待继续任务；绑定候选仅包含首步入口，不泄露后台ID给模型。到达后的更新与后续动作沿用原三环节，无额外模型调用。
+
+首次手工动作a0001旧知识缺operation，读取该动作dispatch中匹配来源区块/控件的真实kind补入请求内存，不改旧快照、不从自然语言猜操作。当前恢复快照仍沿用此前保存形式；本次只改上下文，不迁移恢复存储或补做GUI。
+
+验证：60项聚焦离线测试通过，覆盖最短/多步/方向/失败边/缺失当前控件/异常分支/任务保持。副本render_region_context入口读取真实Clock快照，生成1步主体→菜单路径；0模型/0GUI。产物与复现命令见records/018_region_resume_20260920_01，原框架不变。

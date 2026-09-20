@@ -232,7 +232,7 @@ def graph_state(graph, observation_ref=None):
             'action_history_supplied':graph.get('action_edges') is not None}
 
 
-def assemble_context(root, records, state, region_ref):
+def _assemble_local_context(root, records, state, region_ref):
     """Render names and recorded statements, never fabricate outcome summaries."""
     import json
     from pathlib import Path
@@ -313,6 +313,88 @@ def assemble_context(root, records, state, region_ref):
             'source':{'observation':obs['id'],'region':region_ref}}
 
 
+def shortest_known_path(records, state, target):
+    """Fewest recorded directed tap edges; first control must be observed now."""
+    from collections import deque
+    starts=[r for r in state['interactive_regions'] if r in records]
+    queue=deque((r, []) for r in starts);seen=set(starts)
+    obs=state['observation']
+    while queue:
+        source,path=queue.popleft()
+        if source==target:return path
+        region=records[source]
+        for edge in region['transitions']:
+            dest=edge['target_region'];cid=edge['source_control']
+            action=region['actions'].get(edge['attempt'],{})
+            result=action.get('result',{})
+            if (dest not in records or dest in seen or cid not in region['controls']
+                    or action.get('control')!=cid or action.get('operation')!='tap'
+                    or action.get('delivery')!='executed_receipt_zero'
+                    or result.get('exception', 'none')!='none'
+                    or not (result.get('exception')=='none' or result.get('status')=='observed_effect')):
+                continue
+            if not path and (cid not in obs['control_refs'] or not any(
+                    v['evidence'].get('observation')==obs['id'] and v.get('image')
+                    for v in region['controls'][cid]['observations'])):
+                continue
+            step={'source_region':source, 'source_control':cid,
+                  'target_region':dest, 'attempt':edge['attempt'], 'operation':'tap'}
+            seen.add(dest);queue.append((dest,path+[step]))
+    return None
+
+
+def assemble_context(root, records, state, region_ref):
+    """Keep unfinished work while navigating from the currently observed Regions."""
+    request=_assemble_local_context(root,records,state,region_ref)
+    if region_ref in state['interactive_regions'] or state.get('next_action_mode')!='explore':
+        return request
+    import json
+    from pathlib import Path
+    path=shortest_known_path(records,state,region_ref)
+    target=records[region_ref]
+    lines=[f"本轮任务：继续「{target['name']}」中尚未完成的探索。", '',
+           '当前落点（最近一次更新的观察）：',
+           '可交互区块：'+('、'.join(records[r]['name'] for r in state['interactive_regions'] if r in records) or '未确认'),
+           f"「{target['name']}」当前不可交互；以下入口为历史记录，请按附图核对。",
+           '附图为保存帧，不证明设备此刻状态；执行前仍需核对。', '',
+           f"待继续探索区块：{target['name']}", target['description'], '本区块入口记录：']
+    for c in target['controls'].values():
+        actions=[target['actions'][a] for a in c['action_refs']]
+        if not actions:
+            summary='本次遍历记录中无动作记录' if state.get('action_history_supplied',True) else '未提供动作记录，进度未知'
+            lines.append(f"- {c['name']}：{summary}。")
+        else:
+            a=actions[-1];result=a['result']
+            lines.append(f"- {c['name']}："+('已执行' if a['delivery']=='executed_receipt_zero' else '执行未确认')+'。')
+            lines.append('  已登记结果：'+(result.get('description') or result.get('evidence') or '未提供结果描述。'))
+            if result.get('exception') not in (None,'none'):
+                lines.append('  该次动作异常：'+result['exception'])
+    lines.extend(['', '前往待继续区块的路径：'])
+    if path:
+        lines.append(f'最短已知路径（{len(path)} 步）：')
+        for i,edge in enumerate(path,1):
+            owner=records[edge['source_region']];c=owner['controls'][edge['source_control']]
+            lines.append(f"{i}. {owner['name']} → 点击「{c['name']}」 → {records[edge['target_region']]['name']}")
+        lines.extend(['依据：已有动作执行回执和动作后的区块观察；最短仅指已记录路径的动作步数。',
+                      '历史路径不保证此刻仍可执行。此次仅选择路径第一步，核对当前截图中的入口；执行后先更新落点，再继续任务。'])
+        first=path[0]
+        current=_assemble_local_context(root,records,state,first['source_region'])
+        request['backend_candidates']=[c for c in current['backend_candidates'] if c['id']==first['source_control']]
+        request['source']['region']=first['source_region']
+        pr=Path(root)/'遍历prompt';stage=json.loads((pr/'流程/02_动作选择.json').read_text())
+        fixed=[{'path':v,'text':(pr/v).read_text()} for v in stage['parts']]
+        request.update(stage=stage['stage'],action_ready=True,fixed_parts=fixed,
+                       system_prompt='\n\n'.join(p['text'].strip() for p in fixed),
+                       response_schema=json.loads((pr/stage['schema']).read_text()),response_schema_path=stage['schema'])
+    else:
+        lines.append('从当前可交互区块出发，没有已验证的到达路径；不猜测返回边，不生成点击请求。')
+    lines.append('无动作记录不等于功能未完成；已有尝试也不代表区块探索完成。')
+    request['navigation_path']=path
+    request['source']['working_region']=region_ref
+    request['user_prompt']=request['dynamic_prompt']='\n'.join(lines)
+    return request
+
+
 def assemble_region_choice(root, graph, observation_ref, region_ref):
     """Saved-graph replay adapter; uses the same record schema and renderer."""
     state=graph_state(graph,observation_ref)
@@ -334,6 +416,15 @@ def assemble_current_context(root, run, region_ref):
     if (snapshot/'recovery.json').exists():
         recovery=json.loads((snapshot/'recovery.json').read_text())
         if recovery['actions']:state['recovery_arrival']=recovery['actions'][-1]
+    # Early manual records omitted operation; recover only from matching delivery evidence.
+    for rid,region in records.items():
+        for aid,action in region['actions'].items():
+            if action.get('operation'):continue
+            dispatch_file=run/'action_attempts'/aid/'dispatch.json'
+            if not dispatch_file.exists():continue
+            dispatch=json.loads(dispatch_file.read_text())
+            if dispatch.get('source_region')==rid and dispatch.get('source_control')==action['control']:
+                action['operation']=dispatch.get('action',{}).get('kind')
     # Resolve references only in this in-memory request, never rewrite knowledge.
     for ref,r in records.items():
         for c in r['controls'].values():

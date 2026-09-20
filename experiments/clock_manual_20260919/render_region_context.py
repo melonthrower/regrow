@@ -31,7 +31,7 @@ def main():
     (args.output/'REPORT.md').write_text(
         '# 框架生成的区块上下文\n\n'
         '从 knowledge_current.json 读取已提交区块，未调用模型或执行GUI。'
-        '当前区块不可交互或有待处理分支时，仅生成历史；没有动作prompt或动作schema。\n\n'
+        '待继续区块不可交互时，从当前落点生成最短已知路径及第一步动作请求；没有可用路径或仍有待处理分支时，仅生成历史。\n\n'
         '[上下文](dynamic.prompt) · [进度](progress.json) · [组装记录](request.json)\n\n'
         '原始模型描述按来源读取；只披露本区及必要来源，内部编号留在后台。\n')
     print(request['dynamic_prompt'])

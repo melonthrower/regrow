@@ -247,7 +247,7 @@ def _assemble_local_context(root, records, state, region_ref):
     lines=[f"当前探索区块：{region['name']}（模型候选）",region['description'],
            '历史范围：该区块已登记的记录；截图为保存帧，不证明设备当前状态。',
            '当前观察：'+('区块在可交互清单中。' if interactive else '区块不在可交互清单中，以下控件为历史记录。'),
-           '', '本区块入口进度：']
+           '']
     backend=[];statuses={}
     for cid,c in region['controls'].items():
         attempts=[region['actions'][aid] for aid in c['action_refs']]
@@ -260,11 +260,6 @@ def _assemble_local_context(root, records, state, region_ref):
         progress['controls_with_unresolved_attempts']+=unresolved
         if supplied and not attempts:progress['controls_without_record']+=1
         summary='未提供动作记录，进度未知' if not supplied else ('所提供图中无动作记录' if not attempts else ('有执行回执' if delivered else '执行未确认'))
-        lines.append(f"- {c['name']}：{summary}")
-        if attempts:
-            result=attempts[-1]['result']
-            if result.get('exception'):lines.append('  异常：'+result['exception'])
-            lines.append('  模型记录：'+(result.get('description') or result.get('evidence') or '未提供结果描述。'))
         statuses[cid]={'attempts':c['action_refs'],'summary':summary}
         if cid in visible:
             matching=[v for v in c['observations'] if v['evidence'].get('observation')==obs['id']]
@@ -343,7 +338,82 @@ def shortest_known_path(records, state, target, *, require_control=True):
     return None
 
 
+def render_exploration_tree(records, state, region_ref, *, limit=8):
+    """Task-relative view of existing evidence; no new graph or completion state.
+
+    Adapts original region_work.environment_view's focus/collapse semantics to
+    the experimental Region records. Navigation is not containment.
+    """
+    region = records[region_ref]
+    visible_regions = state['interactive_regions']
+    here = region_ref in visible_regions
+    current_controls = set(state['observation']['control_refs']) if here else set()
+    supplied = state.get('action_history_supplied', True)
+    lines = ['探索树（已有记录的局部展开）',
+             '当前位置（最近已确认观察）：' + ('、'.join(
+                 records[r]['name'] for r in visible_regions if r in records) or '未确认'),
+             region['name'] + ('【工作区块；当前可交互】' if here else '【工作区块；当前未确认可交互】')]
+    controls = list(region['controls'].items())
+    # Prefer actionable appearances and unexplored entries; do not enumerate
+    # every other Region's controls to construct this bounded view.
+    controls.sort(key=lambda item: (item[0] not in current_controls, bool(item[1]['action_refs'])))
+    for cid, control in controls[:limit]:
+        attempts = [(aid, region['actions'][aid]) for aid in control['action_refs']]
+        if not attempts:
+            status = '所提供图中无动作记录' if supplied else '未提供动作记录（未提供动作历史），进度未知'
+        else:
+            last = attempts[-1][1]
+            result = last['result']
+            if last['delivery'] != 'executed_receipt_zero':
+                status = '投递未确认'
+            elif result.get('exception') == 'external_app':
+                status = '已执行；应用外跳转'
+            elif result.get('exception') == 'uncertain' or result.get('status') == 'uncertain':
+                status = '已执行；结果待确认'
+            else:
+                status = '已执行；详见已登记结果'
+        appearance = '当前观察已定位' if cid in current_controls else '本轮未定位'
+        lines.append(f"  ├─ {control['name']}：{status}；{appearance}")
+        if attempts:
+            result = attempts[-1][1]['result']
+            description = result.get('description') or result.get('evidence')
+            if description:
+                lines.append('  │  最近结果：' + description)
+        destinations = set()
+        for edge in region['transitions']:
+            if edge['source_control'] != cid:
+                continue
+            action = region['actions'].get(edge['attempt'], {})
+            result = action.get('result', {})
+            target = edge['target_region']
+            if (target in records and target not in destinations
+                    and action.get('control') == cid
+                    and action.get('delivery') == 'executed_receipt_zero'
+                    and result.get('exception', 'none') == 'none'
+                    and (result.get('exception') == 'none' or result.get('status') == 'observed_effect')):
+                destinations.add(target)
+                lines.append('  │  已观察跳转 → ' + records[target]['name'] + '（详情折叠，不代表探索完成）')
+    if len(controls) > limit:
+        lines.append(f'  └─ 另有 {len(controls)-limit} 个已登记控件折叠，不代表探索完成。')
+    children = [r['name'] for r in records.values() if r.get('parent_region') == region_ref and r is not region]
+    if children:
+        lines.append('已登记子区块（独立探索，详情折叠）：' + '、'.join(children[:limit]))
+        if len(children) > limit:
+            lines.append(f'另有 {len(children)-limit} 个子区块折叠。')
+    lines.append(f'其余 {len(records)-1} 个已登记区块不展开控件；折叠不代表探索完成。')
+    lines.append('树中无动作记录只描述已提供历史；已执行不代表功能或区块完成，未知控件数量不作推断。')
+    return '\n'.join(lines)
+
+
 def assemble_context(root, records, state, region_ref):
+    request = _assemble_action_context(root, records, state, region_ref)
+    tree = render_exploration_tree(records, state, region_ref)
+    request['exploration_tree'] = tree
+    request['user_prompt'] = request['dynamic_prompt'] = tree + '\n\n' + request['dynamic_prompt']
+    return request
+
+
+def _assemble_action_context(root, records, state, region_ref):
     """Keep unfinished work while navigating from the currently observed Regions."""
     request=_assemble_local_context(root,records,state,region_ref)
     if region_ref in state['interactive_regions'] or state.get('next_action_mode')!='explore':
@@ -357,18 +427,7 @@ def assemble_context(root, records, state, region_ref):
            '可交互区块：'+('、'.join(records[r]['name'] for r in state['interactive_regions'] if r in records) or '未确认'),
            f"「{target['name']}」当前不可交互；以下入口为历史记录，请按附图核对。",
            '附图为保存帧，不证明设备此刻状态；执行前仍需核对。', '',
-           f"待继续探索区块：{target['name']}", target['description'], '本区块入口记录：']
-    for c in target['controls'].values():
-        actions=[target['actions'][a] for a in c['action_refs']]
-        if not actions:
-            summary='本次遍历记录中无动作记录' if state.get('action_history_supplied',True) else '未提供动作记录，进度未知'
-            lines.append(f"- {c['name']}：{summary}。")
-        else:
-            a=actions[-1];result=a['result']
-            lines.append(f"- {c['name']}："+('已执行' if a['delivery']=='executed_receipt_zero' else '执行未确认')+'。')
-            lines.append('  已登记结果：'+(result.get('description') or result.get('evidence') or '未提供结果描述。'))
-            if result.get('exception') not in (None,'none'):
-                lines.append('  该次动作异常：'+result['exception'])
+           f"待继续探索区块：{target['name']}", target['description']]
     lines.extend(['', '前往待继续区块的路径：'])
     if path:
         lines.append(f'最短已知路径（{len(path)} 步）：')

@@ -222,30 +222,27 @@
     "action_result": {
       "type": "object",
       "properties": {
-        "status": {
+        "exception": {
           "type": "string",
           "enum": [
-            "observed_effect",
-            "no_effect",
+            "none",
+            "external_app",
             "uncertain"
-          ]
+          ],
+          "description": "动作后是否出现需要特殊处理的情况：none未观察到已定义异常，不表示成功；external_app进入目标应用外；uncertain证据不足以判断。"
+        },
+        "description": {
+          "type": "string",
+          "description": "实际观察到的结果和未确认事项，不把预期当事实。"
         },
         "evidence": {
           "type": "string"
-        },
-        "goal_status": {
-          "type": "string",
-          "enum": [
-            "achieved",
-            "not_achieved",
-            "unverified"
-          ]
         }
       },
       "required": [
-        "status",
-        "evidence",
-        "goal_status"
+        "exception",
+        "description",
+        "evidence"
       ],
       "additionalProperties": false
     },
@@ -278,32 +275,6 @@
         ],
         "additionalProperties": false
       }
-    },
-    "current_context": {
-      "type": "object",
-      "properties": {
-        "scope": {
-          "type": "string",
-          "enum": [
-            "target_app",
-            "external_app",
-            "system",
-            "uncertain"
-          ]
-        },
-        "description": {
-          "type": "string"
-        },
-        "evidence": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "scope",
-        "description",
-        "evidence"
-      ],
-      "additionalProperties": false
     },
     "working_context": {
       "type": "object",
@@ -382,7 +353,6 @@
     "uncertainties",
     "action_result",
     "previous_regions",
-    "current_context",
     "working_context",
     "exploration_update",
     "handoff_summary"

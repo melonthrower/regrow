@@ -56,3 +56,11 @@ stepwise_flow.region_records 从真实graph_snapshots/0002物化region_records/0
 call0007重放a0002真实前后图、实际回执和动作前graph0002历史；未提供call0006结论或验收答案，未执行新动作。Luna输出external_app、goal_status=unverified、保留溢出菜单、Privacy policy已执行，其余4入口待探、region_completion=incomplete；regions/controls为空，交接摘要无下一步建议。界面范围与工作区块分开；不可见不删除历史，不把外部前景空清单当完成。更新候选使用名称而非持久ID，旧节点匹配仍需后台接线；同名歧义不在本次验收范围。
 
 验证命令：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python experiments/clock_manual_20260919/luna_runs/clock_region_20260919_01/calls/0007/verify.py`。schema、实际动作、4个剩余入口、名称、原始证据不变与外部区块隔离断言通过；人工核对截图/原答支持所述结论且无下一动作建议。新增1模型HTTP（200，10.15秒）、0GUI，累计7调用/2动作。没有重复生成观察或动作边，旧graph0003及call0006原样保留，新答仅保存为更新候选。单个应用外样例通过，不代表同应用更新、返回、同名或完整pipeline验证。当前继续停在更新步。
+
+## 2026-09-20 动作结果异常字段与分支候选
+
+统一设计已改为action_result.exception（none/external_app/uncertain）＋description＋evidence，删除独立current_context和goal_status以及重复status字段。none不代表成功；目标是否显示与未确认内容写描述。03清单切换到当前更新prompt/schema，update_step.build_update_request为维护的组装入口，不再依赖某次call的独立片段列表。旧真实请求不改写。
+
+新增update_step.route_update：schema及一致性检查通过后输出分支候选；external_app→recover_scope，uncertain→review_result，none且目标区块可用→explore，none空清单→review_result；回执未确认→review_execution，不以模型异常覆盖执行事实。无效格式/缺字段不默认none；剩余入口与complete矛盾、外部前景与目标清单矛盾拒绝。候选不会提交运行状态或执行GUI，统一落盘与激活恢复尚未接线。
+
+验证命令：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_stepwise_update_exception.py tests/test_region_stepwise_context.py -q --basetemp artifacts/tmp_tests/update_exception_20260920_01/green`，20 passed；修改行为前新测试因缺少实现失败，日志保留。实模型call0008复用a0002原图/回执和动作前历史，不提供旧回复；1请求HTTP200，13.35秒，0GUI。实际输出external_app、描述保留内容未确认、4入口待探索，route_update生成validated_candidate/recover_scope；verify.py所有断言通过。旧graph与截图不变，没有重复登记观察/动作。本run累计8调用/2动作，仍停在更新候选验证，不声明完整pipeline或恢复已验收。

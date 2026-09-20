@@ -15,8 +15,8 @@
 - 流程/01_发现.json：发现区块/控件，只观察建档；assemble.py读取。
 - 流程/02_动作选择.json：读取区块历史，选择一个动作；stepwise_flow.assemble_region_choice读取。没有分区/控件清单识别指令，不要求control_ref或region_ref。
 - 程序执行：没有模型prompt；检查目标和后果后投递一次，保存回执与前后截图。
-- 流程/03_结果核对.json：动作前后比较、结果与Region增量；作为后续结果步组装清单，尚未统一实机接线。复用识别片段仅用于新出现/变化内容，不是重新做整屏发现。结果步旧Region引用合同本轮未改。
+- 流程/03_结果核对.json：动作前后比较、结果与Region增量；由update_step.build_update_request读取；固定指令已切换为当前更新prompt，统一登记与实机恢复仍待接线。复用识别片段仅用于新出现/变化内容，不是重新做整屏发现。当前更新以名称关联候选，持久编号留在后台。
 
 上述JSON只组织固定片段和schema；历史、截图等动态内容单独组装。内部请求的backend_candidates用于后台关联，不包含在模型user/system输入中。坐标与描述不唯一匹配时保持unresolved；不凭旧框保证当前身份或自动执行。
 
-更新/动作后观察与状态更新.prompt 是本次更新步候选：复用识别规则，新增动作目标是否证实、应用范围、保留工作区块、探索状态及交接摘要；输出格式独立为 动作后更新.schema。call0007已用同一实际动作的证据通过一次Luna验证，未新增动作。候选组装清单保存在该call的stage.json；既有03清单尚未替换，待统一更新写入/下一动作交接，不把候选验证当作完整流水线已接通。
+更新步当前使用动作后更新.schema，action_result仅包含exception、description、evidence，不再输出独立范围字段或goal_status。exception为none/external_app/uncertain；none不是成功。03清单是当前唯一更新组装清单，旧实际请求保留原schema快照。update_step.route_update产生分支候选，正式提交与恢复执行尚未接线。

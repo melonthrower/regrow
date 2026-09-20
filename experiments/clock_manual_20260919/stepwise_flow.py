@@ -313,7 +313,7 @@ def _assemble_local_context(root, records, state, region_ref):
             'source':{'observation':obs['id'],'region':region_ref}}
 
 
-def shortest_known_path(records, state, target):
+def shortest_known_path(records, state, target, *, require_control=True):
     """Fewest recorded directed tap edges; first control must be observed now."""
     from collections import deque
     starts=[r for r in state['interactive_regions'] if r in records]
@@ -333,7 +333,7 @@ def shortest_known_path(records, state, target):
                     or result.get('exception', 'none')!='none'
                     or not (result.get('exception')=='none' or result.get('status')=='observed_effect')):
                 continue
-            if not path and (cid not in obs['control_refs'] or not any(
+            if require_control and not path and (cid not in obs['control_refs'] or not any(
                     v['evidence'].get('observation')==obs['id'] and v.get('image')
                     for v in region['controls'][cid]['observations'])):
                 continue
@@ -403,6 +403,21 @@ def assemble_region_choice(root, graph, observation_ref, region_ref):
     return assemble_context(root,region_records(graph,observation_ref),state,region_ref)
 
 
+def resolve_action_operations(records, run):
+    import json
+    from pathlib import Path
+    run=Path(run)
+    # Early manual records omitted operation; recover only from matching delivery evidence.
+    for rid,region in records.items():
+        for aid,action in region['actions'].items():
+            if action.get('operation'):continue
+            dispatch_file=run/'action_attempts'/aid/'dispatch.json'
+            if not dispatch_file.exists():continue
+            dispatch=json.loads(dispatch_file.read_text())
+            if dispatch.get('source_region')==rid and dispatch.get('source_control')==action['control']:
+                action['operation']=dispatch.get('action',{}).get('kind')
+
+
 def assemble_current_context(root, run, region_ref=None):
     import json
     from pathlib import Path
@@ -418,15 +433,7 @@ def assemble_current_context(root, run, region_ref=None):
     if (snapshot/'recovery.json').exists():
         recovery=json.loads((snapshot/'recovery.json').read_text())
         if recovery['actions']:state['recovery_arrival']=recovery['actions'][-1]
-    # Early manual records omitted operation; recover only from matching delivery evidence.
-    for rid,region in records.items():
-        for aid,action in region['actions'].items():
-            if action.get('operation'):continue
-            dispatch_file=run/'action_attempts'/aid/'dispatch.json'
-            if not dispatch_file.exists():continue
-            dispatch=json.loads(dispatch_file.read_text())
-            if dispatch.get('source_region')==rid and dispatch.get('source_control')==action['control']:
-                action['operation']=dispatch.get('action',{}).get('kind')
+    resolve_action_operations(records,run)
     # Resolve references only in this in-memory request, never rewrite knowledge.
     for ref,r in records.items():
         for c in r['controls'].values():

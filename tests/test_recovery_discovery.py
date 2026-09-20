@@ -11,16 +11,11 @@ def test_recovery_needs_no_region_identity():
  e={'actions':[{'delivery':'executed_receipt_zero','operation':'back','result':{'exception':'none'}}]}
  assert m.next_mode(e)=='discover'
 
-def test_discovery_uses_history_images_and_existing_stage(tmp_path):
- m=mod('discovery_step');frame=tmp_path/'current.png'
- from PIL import Image
- Image.new('RGB',(50,80)).save(frame)
- records={'r1':{'name':'主体','description':'时钟','observations':[{'image':str(frame)}], 'controls':{'c1':{'name':'菜单','observations':[{'image':str(frame),'icon_description':'三个圆点'}]}}}}
- q=m._build_review_request(ROOT,records,'主体',str(frame))
- assert q['stage']=='discovery' and len(q['screenshots'])==2
- assert '历史参考图2' in q['user_prompt'] and 'previous_name' in q['system_prompt']
- assert 'action_result' not in q['response_schema']['properties']
- assert '不判断页面身份' in q['system_prompt']
+def test_relocation_schema_does_not_allow_control_enumeration():
+ m=mod('discovery_step')
+ assert m.schema(ROOT,'relocate')['properties']['controls']['maxItems']==0
+ assert m.schema(ROOT,'local')['properties']['controls']['maxItems']==8
+
 
 def test_uncertain_identity_does_not_publish(tmp_path):
  m=mod('discovery_step')
@@ -36,7 +31,8 @@ def seeded_run(tmp_path):
     fixture=importlib.util.module_from_spec(s);s.loader.exec_module(fixture)
     run,graph,reply=fixture.fixture(tmp_path);fixture.invoke(fixture.module(),run)
     from PIL import Image
-    Image.new('RGB',(50,80)).save(run/'returned.png')
+    import numpy as np
+    Image.fromarray(np.random.default_rng(7).integers(0,256,(80,50,3),dtype=np.uint8)).save(run/'returned.png')
     import json,os
     snapshot,records,state=mod('discovery_step').load(run)
     records['r1']['observations'][-1]['image']=os.path.relpath(run/'returned.png',snapshot/'regions/r1')
@@ -44,25 +40,12 @@ def seeded_run(tmp_path):
     return run
 
 def discovery_reply():
-    return {'foreground':{'description':'Menu','evidence':'current image','uncertainty':''},
+    return {'focus_presence':'interactive','foreground':{'description':'Menu','evidence':'current image','uncertainty':''},
       'regions':[{'name':'Menu','description':'Menu content','reason':'menu grouping','parent_index':None,'bbox':{'left':0,'top':0,'right':50,'bottom':80},'previous_name':'Menu','identity':'same','identity_evidence':'same grouping and labels'}],
       'controls':[{'region_index':0,'text':n,'icon_appearance':'','state':'visible','possible_operation':'tap','uncertainty':'','bbox':None,'icon_bbox':None,'identity':'same','previous_name':n,'identity_evidence':'same text'} for n in ['Policy','Settings']],'excluded':[],'uncertainties':[]}
 
-def observed_reply():
-    reply=discovery_reply()
-    for p in reply['regions']+reply['controls']:
-        for k in ('identity','previous_name','identity_evidence'):p.pop(k)
-    return reply
-
-def identity_reply():
-    reply=discovery_reply()
-    return {k:[{index:i,**{f:p[f] for f in ('identity','previous_name','identity_evidence')}} for i,p in enumerate(reply[k])] for k,index in [('regions','region_index'),('controls','control_index')]}
-
 def prepare_review(m,run):
-    import json
-    q=m.request_from_run(ROOT,run);folder=run/'calls/0002';folder.mkdir()
-    (folder/'request.json').write_text(json.dumps(q));(folder/'response.json').write_text(json.dumps(observed_reply()))
-    return m.build_identity_request(ROOT,run,'0002')
+    return m.request_from_run(ROOT,run)
 
 
 def test_recovery_checkpoint_and_discovery_share_registration_without_actions(tmp_path):
@@ -76,7 +59,7 @@ def test_recovery_checkpoint_and_discovery_share_registration_without_actions(tm
     assert len(records['r1']['observations'])==len(previous['observations'])
     with pytest.raises(ValueError,match='discovery required'):
         mod('stepwise_flow').assemble_current_context(ROOT,run)
-    q=prepare_review(m,run);reply=identity_reply()
+    q=prepare_review(m,run);reply=discovery_reply()
     call=run/'calls/0003';call.mkdir()
     (call/'request.json').write_text(json.dumps(q));(call/'response.json').write_text(json.dumps(reply))
     m.commit(ROOT,run,'0003')
@@ -92,7 +75,7 @@ def test_recovery_checkpoint_and_discovery_share_registration_without_actions(tm
 def test_discovery_bad_identity_leaves_pointer_pending(tmp_path):
     import json
     m=mod('discovery_step');run=seeded_run(tmp_path);m.await_discovery(run,'returned.png','test-return')
-    q=prepare_review(m,run);reply=identity_reply();reply['regions'][0]['identity']='uncertain'
+    q=prepare_review(m,run);reply=discovery_reply();reply['regions'][0]['identity']='uncertain'
     call=run/'calls/0003';call.mkdir();(call/'request.json').write_text(json.dumps(q));(call/'response.json').write_text(json.dumps(reply))
     before=(run/'knowledge_current.json').read_bytes()
     with pytest.raises(ValueError,match='identity'):m.commit(ROOT,run,'0003')
@@ -107,21 +90,21 @@ def test_runner_hands_off_once_to_discovery_not_action_update(tmp_path,monkeypat
     runner.root=ROOT;runner.run=run;runner.package='Clock';runner.device='fake'
     runner.ledger=run/'test_ledger.json';runner.account={'attempts':[]}
     from PIL import Image
-    runner.screenshot=lambda p:Image.new('RGB',(50,80)).save(p)
+    import shutil
+    runner.screenshot=lambda p:shutil.copy2(run/'returned.png',p)
     calls=[];actions=[]
     def call(q):
         calls.append(q['stage']);number=f'{len(calls)+1:04d}';folder=run/'calls'/number;folder.mkdir()
         if len(calls)==1:reply={'foreground':'external_app','action':'back','reason':'Chrome','expected_change':'Clock','uncertainty':''}
         elif len(calls)==2:reply={'foreground':'target_app','action':'none','reason':'Clock visible','expected_change':'discovery','uncertainty':''}
-        elif q['stage']=='discovery':reply=observed_reply()
-        else:reply=identity_reply()
+        else:reply=discovery_reply()
         (folder/'request.json').write_text(json.dumps(q));(folder/'response.json').write_text(json.dumps(reply))
         return number,reply
     runner.call=call
     runner.execute=lambda folder,decision,episode,call:actions.append(decision['action']) or {'exit_code':0}
     monkeypatch.setattr(runner_module.time,'sleep',lambda n:None)
     runner.run_episode()
-    assert calls==['recovery_action','recovery_action','discovery','discovery_identity'] and actions==['back']
+    assert calls==['recovery_action','recovery_action','discovery'] and actions==['back']
     assert runner.account['status']=='discovery_complete'
     _,records,state=mod('discovery_step').load(run)
     assert state['working_region']=='r1' and list(records['r1']['actions'])==['a1']

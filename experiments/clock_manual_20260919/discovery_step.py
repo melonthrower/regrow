@@ -19,134 +19,71 @@ def registration():
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 
 
-def schema(root):
-    props={}
-    for key,index in [('regions','region_index'),('controls','control_index')]:
-        fields={index:{'type':'integer','minimum':0},'identity':{'type':'string','enum':['same','new','uncertain']},
-                'previous_name':{'type':['string','null']},'identity_evidence':{'type':'string'}}
-        props[key]={'type':'array','items':{'type':'object','properties':fields,'required':list(fields),'additionalProperties':False}}
-    return {'type':'object','properties':props,'required':list(props),'additionalProperties':False}
-
-
-def _build_review_request(root, records, working_name, screenshot):
-    pr=Path(root)/'遍历prompt'
-    parts=[{'path':p,'text':(pr/p).read_text()} for p in ('通用/证据边界.prompt','身份比较/区块与控件复认.prompt')]
-    images=[screenshot];history=[]
-    for r in records.values():
-        item={'名称':r['name'],'描述':r['description'],'控件':[]}
-        appearances=[v for v in r['observations'] if v.get('image')]
-        if appearances:
-            images.append(appearances[-1]['image']);item['代表图']=f'历史参考图{len(images)}'
-        for c in r['controls'].values():
-            v=c['observations'][-1]
-            item['控件'].append({'名称':c['name'],'图标':v.get('icon_description','')})
-            if not appearances and v.get('image'):
-                images.append(v['image']);item['控件'][-1]['代表图']=f'历史参考图{len(images)}'
-        history.append(item)
-    dynamic={'本轮任务':'复核已发现区块与召回候选的身份；不重新划分、不选择动作。',
-             '待继续探索区块':working_name,'当前截图':'图1；仅此图表示当前观察。',
-             '已知区块':history,'历史图说明':'图2及以后只作身份参考，不证明当前可见或可交互。'}
-    return {'role':'observation','stage':'discovery','system_prompt':'\n\n'.join(p['text'] for p in parts),
-            'user_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),'screenshots':images,
-            'response_schema':schema(root),'fixed_parts':parts}
-
-
-def build_request(root, records, working_name, screenshot):
-    """Observe first; never expose the whole historical library to the model."""
-    pr=Path(root)/'遍历prompt';stage=json.loads((pr/'流程/01_发现.json').read_text())
-    parts=[{'path':p,'text':(pr/p).read_text()} for p in stage['parts']]
-    return {'role':'observation','stage':'discovery','system_prompt':'\n\n'.join(p['text'] for p in parts),
-            'user_prompt':json.dumps({'本轮任务':'仅发现当前截图的可交互区块和控件；随后由框架召回历史候选。','待继续探索区块':working_name},ensure_ascii=False),
-            'screenshots':[screenshot],'response_schema':json.loads((pr/stage['schema']).read_text()),'fixed_parts':parts}
-
-
-def build_identity_request(root, run, observation_call):
-    reg=registration();run=Path(run).resolve();prior,records,state=load(run)
-    observed=reg.read(run/'calls'/observation_call/'response.json')
-    initial=reg.read(run/'calls'/observation_call/'request.json')
-    if initial['stage']!='discovery':raise ValueError('expected current discovery observation')
-    jsonschema.validate(observed,initial['response_schema'])
-    if (run/initial['screenshots'][0]).resolve()!=(run/state['pending_frame']).resolve():raise ValueError('observation frame changed')
-    import importlib.util
-    spec=importlib.util.spec_from_file_location('region_recall',Path(__file__).with_name('region_recall.py'))
-    recall=importlib.util.module_from_spec(spec);spec.loader.exec_module(recall)
-    working=state['working_region'];neighbors={working}
-    for rid,r in records.items():
-        for edge in r['transitions']:
-            if rid==working:neighbors.add(edge['target_region'])
-            if edge['target_region']==working:neighbors.add(rid)
-    candidates=recall.shortlist(records,observed,neighbors)
-    def has_visual(rid):
-        r=records[rid]
-        visuals=r['observations']+[v for c in r['controls'].values() for v in c['observations']]
-        return any(v.get('image') and (prior/'regions'/rid/v['image']).is_file() for v in visuals)
-    candidates={i:[rid for rid in ids if has_visual(rid)] for i,ids in candidates.items()}
-    selected={rid:deepcopy(records[rid]) for ids in candidates.values() for rid in ids}
-    # Human names are local handles; keep an exact per-request mapping in the backend.
-    name_map={};control_map={}
-    for index,(rid,r) in enumerate(selected.items(),1):
-        original=r['name'];display=original
-        if sum(x['name']==original for x in selected.values())>1:display=f'{original}（候选{index}）'
-        r['name']=display;name_map[display]=rid
-        control_map[display]={}
-        for ci,(cid,c) in enumerate(r['controls'].items(),1):
-            label=c['name']
-            if sum(x['name']==label for x in records[rid]['controls'].values())>1:label=f'{label}（候选{ci}）'
-            c['name']=label;control_map[display][label]=cid
-        for v in r['observations']+[v for c in r['controls'].values() for v in c['observations']]:
-            if v.get('image'):v['image']=str((prior/'regions'/rid/v['image']).resolve())
-    q=_build_review_request(root,selected,records[working]['name'],initial['screenshots'][0])
-    q['stage']='discovery_identity'
-    dynamic=json.loads(q['user_prompt']);dynamic['本轮已发现']=observed
-    dynamic['逐区候选']=[{'当前区块':observed['regions'][i]['name'],'历史候选':[selected[r]['name'] for r in ids]} for i,ids in candidates.items()]
-    dynamic['复核约束']='只返回身份判断；region_index和control_index分别引用本轮已发现数组的0起始行号，每行恰好一次，不重写观察内容。候选是召回结果，不表示相同。没有合适候选可以为new；证据不足为uncertain。'
-    q['user_prompt']=json.dumps(dynamic,ensure_ascii=False,indent=2)
-    q['identity_context']={'observation_call':observation_call,'candidates':candidates,'region_names':name_map,'control_names':control_map}
-    return q
-
-
-def validate_review(request, reply, records, observed):
-    """Names are only round-local selectors; never resolve against the whole library."""
-    ctx=request['identity_context']
-    if len(reply['regions'])!=len(observed['regions']) or len(reply['controls'])!=len(observed['controls']):raise ValueError('identity review changed discovery inventory')
-    result=deepcopy(observed)
-    for key,index in [('regions','region_index'),('controls','control_index')]:
-        if sorted(item[index] for item in reply[key])!=list(range(len(observed[key]))):raise ValueError('identity review omitted or duplicated rows')
-        for item in reply[key]:
-            result[key][item[index]].update({k:v for k,v in item.items() if k!=index})
-    for i,r in enumerate(result['regions']):
-        if r['identity']=='same':
-            rid=ctx['region_names'].get(r['previous_name'])
-            allowed=ctx['candidates'].get(str(i),ctx['candidates'].get(i,[]))
-            if rid not in allowed:raise ValueError('identity outside shortlisted candidates')
-            r['previous_name']=records[rid]['name'];r['_matched_id']=rid
-    for c in result['controls']:
-        if c['identity']=='same':
-            rid=result['regions'][c['region_index']].get('_matched_id')
-            owner=next((n for n,r in ctx['region_names'].items() if r==rid),None)
-            cid=ctx['control_names'].get(owner,{}).get(c['previous_name'])
-            if not rid or cid not in records[rid]['controls']:raise ValueError('unknown control in candidate Region')
-            c['previous_name']=records[rid]['controls'][cid]['name'];c['_matched_id']=cid
-
-    return result
+def schema(root,mode):
+    value=json.loads((Path(root)/'遍历prompt/输出格式/首屏观察.schema').read_text())
+    for key in ('regions','controls'):
+        item=value['properties'][key]['items']
+        item['properties'].update(previous_name={'type':['string','null']},identity={'type':'string','enum':['same','new','uncertain']},identity_evidence={'type':'string'})
+        item['required']+=['previous_name','identity','identity_evidence']
+    value['properties']['focus_presence']={'type':'string','enum':['interactive','not_interactive','uncertain']}
+    value['required'].append('focus_presence')
+    value['properties']['controls']['maxItems']=8 if mode=='local' else 0
+    if mode=='local':value['properties']['regions']['maxItems']=1
+    return value
 
 
 def validate_identity(reply):
     for item in reply['regions']+reply['controls']:
         if item['identity']=='uncertain' or (item['identity']=='same')!=bool(item['previous_name']):
-            raise ValueError('unresolved or inconsistent identity; discovery must be reviewed')
+            raise ValueError('unresolved or inconsistent identity')
+
+
+def prepare(root,records,state,frame):
+    reg=registration();locator=reg.sibling('visual_region_locator')
+    focus=state.get('inspection_region') or state.get('working_region')
+    plan=locator.plan(records,focus,frame,force_relocate=state.get('discovery_mode')=='relocate',
+        required_control=state.get('required_control'),offset=state.get('control_scan',{}).get(focus,0))
+    names={};cnames={};candidates=[]
+    for candidate in plan['regions']:
+        rid=candidate['region'];r=records[rid];label=r['name']
+        if sum(x['name']==label for x in records.values())>1:label+=f'（候选{len(names)+1}）'
+        names[label]=rid
+        anchors=[{'名称':r['controls'][h['control']]['name'],'位置':h['box']} for h in candidate['anchors']]
+        candidates.append({'名称':label,'描述':r['description'],'区块图匹配':candidate['whole'],'定位锚点':anchors})
+    controls=[]
+    if plan['mode']=='local':
+        for item in plan['controls']:
+            cid=item['control'];c=records[focus]['controls'][cid];label=c['name']
+            if sum(x['name']==label for x in records[focus]['controls'].values())>1:label+=f'（候选{len(cnames)+1}）'
+            cnames[label]=cid;controls.append({'名称':label,'视觉匹配':item['match']})
+    pr=Path(root)/'遍历prompt'
+    files=['通用/证据边界.prompt','区块识别/当前表面识别.prompt','区块识别/功能区块划分.prompt',
+           '视觉记录/坐标与裁剪.prompt','任务/工作区块定位.prompt' if plan['mode']=='local' else '任务/当前区块重定位.prompt']
+    parts=[{'path':f,'text':(pr/f).read_text()} for f in files]
+    dynamic={'待继续任务':records.get(state.get('working_region'),{}).get('name'),
+             '本轮定位区块':records.get(focus,{}).get('name'),'程序匹配候选':candidates,'本轮局部控件':controls,
+             '未检查范围':'其他区块控件未枚举；本轮局部控件也不代表完整清单。',
+             '省略的候选数量':plan.get('omitted_candidates',0)}
+    return {'role':'observation','stage':'discovery','system_prompt':'\n\n'.join(p['text'] for p in parts),
+        'user_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),'screenshots':[frame],
+        'response_schema':schema(root,plan['mode']),'fixed_parts':parts,
+        'discovery_context':{'mode':plan['mode'],'focus':focus,'region_names':names,'control_names':cnames,'visual_plan':plan}}
 
 
 def load(run):
     reg=registration();run=Path(run);snapshot=run/reg.read(run/'knowledge_current.json')['snapshot']
     records={p.parent.name:reg.read(p) for p in (snapshot/'regions').glob('*/region.json')}
+    reg.sibling('stepwise_flow').resolve_action_operations(records,run)
     return snapshot,records,reg.read(snapshot/'runtime_state.json')
 
 
 def request_from_run(root, run):
     snapshot,records,state=load(run)
     if state.get('next_action_mode')!='discover':raise ValueError('not awaiting discovery')
-    return build_request(root,records,records[state['working_region']]['name'],str(Path(run).resolve()/state['pending_frame']))
+    for rid,r in records.items():
+        for v in r['observations']+[v for c in r['controls'].values() for v in c['observations']]:
+            if v.get('image'):v['image']=str((snapshot/'regions'/rid/v['image']).resolve())
+    return prepare(root,records,state,str(Path(run).resolve()/state['pending_frame']))
 
 
 def publish(run, tag, mutate):
@@ -185,23 +122,72 @@ def await_discovery(run, frame, evidence):
 
 def commit(root, run, call_ref):
     reg=registration();run=Path(run).resolve();call=run/'calls'/call_ref
-    request=reg.read(call/'request.json');reply=reg.read(call/'response.json')
-    if request['stage']!='discovery_identity':raise ValueError('identity review required before registration')
-    jsonschema.validate(reply,schema(root));validate_identity(reply)
-    _,records,current=load(run)
-    observed=reg.read(run/'calls'/request['identity_context']['observation_call']/'response.json')
-    reply=validate_review(request,reply,records,observed)
+    request=reg.read(call/'request.json');reply=reg.read(call/'response.json');ctx=request['discovery_context']
+    jsonschema.validate(reply,schema(root,ctx['mode']))
+    _,known,current=load(run)
     if current.get('next_action_mode')!='discover':raise ValueError('not awaiting discovery')
     frame=current['pending_frame']
-    if (run/request['screenshots'][0]).resolve()!=(run/frame).resolve():raise ValueError('discovery screenshot differs from pending observation')
+    if (run/request['screenshots'][0]).resolve()!=(run/frame).resolve():raise ValueError('discovery frame changed')
+    if ctx['mode']=='local' and reply['focus_presence']!='interactive':
+        def expand(records,state,snapshot,temp):
+            state.update(discovery_mode='relocate',reason='local_position_unconfirmed',interactive_regions=[],observation=None)
+        return publish(run,'expand-discovery-'+call_ref,expand)
+    validate_identity(reply)
+    for r in reply['regions']:
+        if r['identity']=='same':
+            rid=ctx['region_names'].get(r['previous_name'])
+            if rid not in known:raise ValueError('unknown candidate Region')
+            r['_matched_id']=rid;r['previous_name']=known[rid]['name']
+    if ctx['mode']=='local' and (len(reply['regions'])!=1 or reply['regions'][0].get('_matched_id')!=ctx['focus']):
+        raise ValueError('local discovery changed focus; relocate first')
+    for c in reply['controls']:
+        if c['identity']=='same':
+            cid=ctx['control_names'].get(c['previous_name'])
+            rid=reply['regions'][c['region_index']].get('_matched_id')
+            if cid not in known.get(rid,{}).get('controls',{}):raise ValueError('unknown candidate control')
+            c['_matched_id']=cid;c['previous_name']=known[rid]['controls'][cid]['name']
     def mutate(records,state,snapshot,temp):
         obs='discovery:'+call_ref
         refs=reg.materialize_regions(records,reply,call_ref,obs)
         reg.save_region_images(records,refs,reply,call_ref,run,frame,snapshot,temp)
-        state.update(source_call=call_ref,update_status='committed',interactive_regions=refs,
-            next_action_mode='explore' if refs else 'review_result',phase='ready_for_next_action' if refs else 'review_result',
-            observation={'id':obs,'image':frame,'control_refs':[cid for rid in refs for cid,c in records[rid]['controls'].items() if c['observations'][-1]['evidence'].get('source_call')==call_ref],
-                         'foreground':reply['foreground'],'uncertainties':reply['uncertainties']})
-        state.update(reason='discovery_complete' if refs else 'empty_inventory',handoff_summary=reply['foreground']['description'])
-        state.pop('pending_frame',None)
+        state.update(source_call=call_ref,interactive_regions=refs,next_action_mode='explore' if refs else 'review_result',
+            phase='ready_for_next_action',observation={'id':obs,'image':frame,
+            'control_refs':[cid for rid in refs for cid,c in records[rid]['controls'].items() if c['observations'][-1]['evidence'].get('source_call')==call_ref],
+            'foreground':reply['foreground'],'uncertainties':reply['uncertainties']})
+        state['observation']['scope']=ctx['mode']
+        state.pop('discovery_mode',None)
+        if not state.get('working_region') and refs:state['working_region']=refs[0]
+        if ctx['mode']=='relocate' and refs:
+            schedule_local_inspection(records,state)
+        elif ctx['mode']=='local':
+            state.setdefault('control_scan',{})[ctx['focus']]=ctx['visual_plan']['next_offset']
+            state['control_inventory_status']='partial'  # Never interpret a bounded batch as complete.
+            if not state['observation']['control_refs']:
+                state.update(next_action_mode='review_result',reason='no_confirmed_local_controls')
+            if state.get('required_control') and state['required_control'] not in state['observation']['control_refs']:
+                state.update(next_action_mode='review_result',reason='route_control_unconfirmed')
+            state.pop('inspection_region',None);state.pop('required_control',None)
+        state['handoff_summary']=reply['foreground']['description']
+        if state['next_action_mode']!='discover':state.pop('pending_frame',None)
     return publish(run,'discovery-'+call_ref,mutate)
+
+
+def schedule_local_inspection(records,state):
+    target=state['working_region'];refs=state['interactive_regions']
+    route=registration().sibling('stepwise_flow').shortest_known_path(records,state,target,require_control=False)
+    if target in refs:
+        state['inspection_region']=target;state.pop('required_control',None)
+    elif route:
+        state['inspection_region']=route[0]['source_region'];state['required_control']=route[0]['source_control']
+    else:
+        state.update(next_action_mode='review_result',reason='no_known_route');return
+    state.update(next_action_mode='discover',reason='locate_local_controls',phase='awaiting_discovery')
+
+
+def run_stage(root,run,call):
+    """Share the same stage driver after recovery or another lost-location event."""
+    for _ in range(3):
+        request=request_from_run(root,run);ref,_=call(request)
+        pointer=commit(root,run,ref)
+        if load(run)[2]['next_action_mode']!='discover':return pointer
+    raise ValueError('discovery remains unresolved; inspect saved evidence')

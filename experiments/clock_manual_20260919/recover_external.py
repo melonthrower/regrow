@@ -115,11 +115,7 @@ class RecoveryRun:
                 discovery_step.await_discovery(self.run,frame,choice_call)
                 self.account['status']='awaiting_discovery';self.save()
                 # Same first-stage discovery and registration, not an action update.
-                request=discovery_step.request_from_run(self.root,self.run)
-                call,reply=self.call(request)
-                request=discovery_step.build_identity_request(self.root,self.run,call)
-                call,reply=self.call(request)
-                pointer=discovery_step.commit(self.root,self.run,call)
+                pointer=discovery_step.run_stage(self.root,self.run,self.call)
                 state=read(self.run/pointer['snapshot']/'runtime_state.json')
                 self.account['status']='discovery_complete' if state['next_action_mode']=='explore' else 'review_discovery'
                 self.save()

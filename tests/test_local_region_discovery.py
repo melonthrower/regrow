@@ -1,0 +1,50 @@
+from pathlib import Path
+import importlib.util
+ROOT=Path(__file__).resolve().parents[1]/'experiments/clock_manual_20260919'
+def mod(name):
+ s=importlib.util.spec_from_file_location(name,ROOT/(name+'.py'));m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
+
+def records(n=30):
+ return {f'r{i}':{'name':f'Region{i}','description':'content','observations':[{'image':f'region{i}.png'}], 'controls':{f'c{j}':{'name':f'Control{j}','observations':[{'image':f'c{i}-{j}.png'}]} for j in range(100)}} for i in range(n)}
+
+def test_local_does_not_scan_other_regions_or_all_controls():
+ m=mod('visual_region_locator');calls=[]
+ def locate(template,scene):
+  calls.append(template);return {'accepted':True,'box':[10,10,40,40],'score':1}
+ plan=m.plan(records(),'r0','frame.png',locate=locate)
+ assert plan['mode']=='local' and len(plan['controls'])<=8 and len(calls)<=9
+ assert all('region0' in str(p) or 'c0-' in str(p) for p in calls)
+
+def test_failed_local_search_expands_region_scope_but_not_full_control_library():
+ m=mod('visual_region_locator');calls=[]
+ def locate(template,scene):
+  calls.append(template);return {'accepted':False}
+ plan=m.plan(records(5),'r0','frame.png',locate=locate)
+ assert plan['mode']=='relocate' and plan['controls']==[] and len(calls)<=20
+ assert plan['focus_status']=='unconfirmed'
+
+def test_local_rejection_expands_without_registering_false_region(tmp_path):
+ import json
+ s=importlib.util.spec_from_file_location('fixtures',Path(__file__).with_name('test_recovery_discovery.py'));f=importlib.util.module_from_spec(s);s.loader.exec_module(f)
+ m=mod('discovery_step');run=f.seeded_run(tmp_path);m.await_discovery(run,'returned.png','return')
+ q=m.request_from_run(ROOT,run);assert q['discovery_context']['mode']=='local'
+ reply=f.discovery_reply();reply.update(focus_presence='not_interactive',regions=[],controls=[])
+ folder=run/'calls/0002';folder.mkdir();(folder/'request.json').write_text(json.dumps(q));(folder/'response.json').write_text(json.dumps(reply))
+ before=m.load(run)[1]
+ m.commit(ROOT,run,'0002');_,after,state=m.load(run)
+ assert state['discovery_mode']=='relocate' and state['working_region']=='r1'
+ assert len(before['r1']['observations'])==len(after['r1']['observations'])
+ assert m.request_from_run(ROOT,run)['response_schema']['properties']['controls']['maxItems']==0
+
+def test_required_control_bypasses_batch_cursor():
+ m=mod('visual_region_locator')
+ q=m.plan(records(1),'r0','frame',offset=88,required_control='c99',locate=lambda *args:{'accepted':True,'box':[0,0,20,20]})
+ assert [c['control'] for c in q['controls']]==['c99']
+
+def test_discovery_and_action_reader_share_old_operation_resolution(tmp_path):
+ import json
+ m=mod('stepwise_flow');r=records(1);r['r0']['actions']={'a1':{'control':'c0','operation':None}}
+ p=tmp_path/'action_attempts/a1';p.mkdir(parents=True)
+ (p/'dispatch.json').write_text(json.dumps({'source_region':'r0','source_control':'c0','action':{'kind':'tap'}}))
+ m.resolve_action_operations(r,tmp_path)
+ assert r['r0']['actions']['a1']['operation']=='tap'

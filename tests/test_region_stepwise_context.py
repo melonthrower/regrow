@@ -32,7 +32,7 @@ def test_local_context_no_fake_history_and_input_unchanged():
     assert q['progress']['controls_with_delivery']==0
     assert q['progress']['controls_without_record']==1
     assert 'completion' not in q['progress']
-    assert 'Settings：所提供图中无动作记录' in q['dynamic_prompt']
+    assert 'Settings：尚未点击' in q['dynamic_prompt']
     assert 'Menu appeared' in q['dynamic_prompt']
     assert 'Input ownership uncertain' in q['dynamic_prompt']
     assert q['image_refs']==['after.png']
@@ -62,7 +62,7 @@ def test_missing_records_and_dangling_reference():
     m=module();g=graph();del g['action_edges']
     q=m.assemble_region_choice(ROOT,g,'o2','r2')
     assert q['progress']['controls_without_record'] is None
-    assert '未提供动作记录' in q['dynamic_prompt']
+    assert '未提供动作历史' in q['dynamic_prompt']
     g=graph();g['action_edges'][0]['source_control']='missing'
     with pytest.raises(ValueError):m.assemble_region_choice(ROOT,g,'o2','r2')
 

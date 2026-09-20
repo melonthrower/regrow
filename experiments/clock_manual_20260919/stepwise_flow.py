@@ -244,9 +244,8 @@ def _assemble_local_context(root, records, state, region_ref):
               'controls_with_observed_effect':0, 'controls_with_unresolved_attempts':0,
               'controls_without_record':0 if supplied else None,
               'scope':'registered_region_controls'}
-    lines=[f"当前探索区块：{region['name']}（模型候选）",region['description'],
+    lines=[f"当前探索区块：{region['name']}",region['description'],
            '历史范围：该区块已登记的记录；截图为保存帧，不证明设备当前状态。',
-           '当前观察：'+('区块在可交互清单中。' if interactive else '区块不在可交互清单中，以下控件为历史记录。'),
            '']
     backend=[];statuses={}
     for cid,c in region['controls'].items():
@@ -345,14 +344,11 @@ def render_exploration_tree(records, state, region_ref, *, limit=8):
     the experimental Region records. Navigation is not containment.
     """
     region = records[region_ref]
-    visible_regions = state['interactive_regions']
-    here = region_ref in visible_regions
-    current_controls = set(state['observation']['control_refs']) if here else set()
+    if region_ref not in state['interactive_regions']:
+        return ''
+    current_controls = set(state['observation']['control_refs'])
     supplied = state.get('action_history_supplied', True)
-    lines = ['探索树（已有记录的局部展开）',
-             '当前位置（最近已确认观察）：' + ('、'.join(
-                 records[r]['name'] for r in visible_regions if r in records) or '未确认'),
-             region['name'] + ('【工作区块；当前可交互】' if here else '【工作区块；当前未确认可交互】')]
+    lines = [region['name']]
     controls = list(region['controls'].items())
     # Prefer actionable appearances and unexplored entries; do not enumerate
     # every other Region's controls to construct this bounded view.
@@ -360,25 +356,23 @@ def render_exploration_tree(records, state, region_ref, *, limit=8):
     for cid, control in controls[:limit]:
         attempts = [(aid, region['actions'][aid]) for aid in control['action_refs']]
         if not attempts:
-            status = '所提供图中无动作记录' if supplied else '未提供动作记录（未提供动作历史），进度未知'
+            status = '尚未点击。' if supplied else '未提供动作历史。'
         else:
             last = attempts[-1][1]
             result = last['result']
+            operation = {'tap': '点击', 'long_press': '长按', 'swipe': '滑动'}.get(last.get('operation'), '执行动作')
             if last['delivery'] != 'executed_receipt_zero':
-                status = '投递未确认'
-            elif result.get('exception') == 'external_app':
-                status = '已执行；应用外跳转'
-            elif result.get('exception') == 'uncertain' or result.get('status') == 'uncertain':
-                status = '已执行；结果待确认'
+                status = operation + '投递未确认。'
             else:
-                status = '已执行；详见已登记结果'
-        appearance = '当前观察已定位' if cid in current_controls else '本轮未定位'
-        lines.append(f"  ├─ {control['name']}：{status}；{appearance}")
-        if attempts:
-            result = attempts[-1][1]['result']
-            description = result.get('description') or result.get('evidence')
-            if description:
-                lines.append('  │  最近结果：' + description)
+                # Verbatim first-sentence excerpt, not a guessed semantic label.
+                description = result.get('description') or result.get('evidence') or '未提供结果描述'
+                excerpt = description.split('。')[0].split('\n')[0]
+                if len(excerpt) > 80:
+                    excerpt = excerpt[:80] + '…'
+                status = operation + ' → ' + excerpt
+                if result.get('exception') == 'uncertain' or result.get('status') == 'uncertain':
+                    status += '（结果待确认）'
+        lines.append(f"  ├─ {control['name']}：{status}")
         destinations = set()
         for edge in region['transitions']:
             if edge['source_control'] != cid:
@@ -400,8 +394,6 @@ def render_exploration_tree(records, state, region_ref, *, limit=8):
         lines.append('已登记子区块（独立探索，详情折叠）：' + '、'.join(children[:limit]))
         if len(children) > limit:
             lines.append(f'另有 {len(children)-limit} 个子区块折叠。')
-    lines.append(f'其余 {len(records)-1} 个已登记区块不展开控件；折叠不代表探索完成。')
-    lines.append('树中无动作记录只描述已提供历史；已执行不代表功能或区块完成，未知控件数量不作推断。')
     return '\n'.join(lines)
 
 
@@ -409,7 +401,8 @@ def assemble_context(root, records, state, region_ref):
     request = _assemble_action_context(root, records, state, region_ref)
     tree = render_exploration_tree(records, state, region_ref)
     request['exploration_tree'] = tree
-    request['user_prompt'] = request['dynamic_prompt'] = tree + '\n\n' + request['dynamic_prompt']
+    if tree:
+        request['user_prompt'] = request['dynamic_prompt'] = tree + '\n\n' + request['dynamic_prompt']
     return request
 
 

@@ -7,10 +7,9 @@ def test_tree_keeps_work_separate_from_location_and_navigation():
     before = deepcopy((records, state))
     request = m.assemble_context(ROOT, records, state, 'menu')
     tree = request['exploration_tree']
-    assert '当前位置（最近已确认观察）：主体' in tree
-    assert '菜单【工作区块；当前未确认可交互】' in tree
+    assert tree == ''
     assert '最短已知路径（1 步）' in request['dynamic_prompt']
-    assert request['dynamic_prompt'].count(tree) == 1
+    assert '探索树' not in request['dynamic_prompt']
     assert (records, state) == before
 
 
@@ -28,7 +27,8 @@ def test_external_outcome_is_not_an_internal_branch_or_completion():
     q = m.assemble_context(ROOT, records, state, 'menu')
     tree = q['exploration_tree']
     assert 'Chrome 欢迎页，政策内容未出现' in tree
-    assert '应用外跳转' in tree
+    assert '当前观察已定位' not in tree
+    assert '当前可交互' not in tree
     assert '→ 中间区' not in tree
     assert '已探索完成' not in tree
     assert 'attempt' not in tree

@@ -257,8 +257,15 @@ records/020保留之前文字召回适配的73项离线及保存结构回放证�
 
 沿用原框架 `gui_rewalk/src/core/explore/region_work.py:environment_view` 的工作范围与当前前景分离、局部展开和分支折叠设计。实验侧由 `stepwise_flow.render_exploration_tree` 直接读取当前 Region records/state，接入唯一 `assemble_context`；不调用模型、不新增持久树、不引入旧 Page/State 账本、不改变候选绑定或动作回复合同。原框架不改。
 
-动态部分展示当前确认位置、工作区块、最多8个控件的最近尝试结果及可靠正向跳转；优先本观察控件，再优先无动作记录的控件。其他区块不展开控件，超额控件明确折叠，不推断覆盖完成。包含关系只来自parent_region；跳转单独标注并折叠落点，循环不递归展开。外部异常仅为控件结果，不生成外部区块。完整历史仍在Region JSON；原有逐项历史列表合并进树，避免双份披露；到达路径和动作来源说明继续保留。
+动态探索树仅在确认工作区块已到达后展示区块名、最多8个控件的最近尝试结果及可靠正向跳转；不披露当前定位/可交互标签。未到达只提供任务及路线；优先本观察控件，再优先无动作记录的控件。其他区块不展开控件，超额控件明确折叠，不推断覆盖完成。包含关系只来自parent_region；跳转单独标注并折叠落点，循环不递归展开。外部异常仅为控件结果，不生成外部区块。完整历史仍在Region JSON；原有逐项历史列表合并进树，避免双份披露；到达路径和动作来源说明继续保留。
 
 固定解释独立放在 `遍历prompt/历史上下文/探索树阅读.prompt`，由 `流程/02_动作选择.json` 组合。每次请求保存 `exploration_tree` 及完整动态prompt供核对，后台编号不进入树的结构标签。调用方仍须检查当前截图，不以历史位置保证实时位置。
 
 验证命令：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_stepwise_exploration_tree.py tests/test_region_stepwise_context.py tests/test_stepwise_resume_route.py tests/test_region_stepwise_flow.py -q --basetemp artifacts/tmp_tests/stepwise_tree_20260920_01/verified`。25项离线通过；覆盖任务/落点分离、外部结果不成为内部边、未知历史、折叠、方向与不重复展开。初次测试导入路径错误已改为tests包路径，失败日志保留。实际副本从call0015提交的Clock快照生成请求，见 `records/024_action_tree_20260920_01/generated`；0新模型、0GUI，不声明Luna已验证新树。旧副本源文件及哈希清单保存在source_history/before_action_tree_20260920_01。
+
+
+### 2026-09-20 探索树简写与Luna选择
+
+无动作记录且历史完整时写“尚未点击”；历史缺失写“未提供动作历史”。实际尝试按已登记operation显示动作（未知操作类型不猜点击），并摘录结果描述首句，最多80字符加省略号；不再展开Chrome欢迎页按钮等详细证据。此为原文摘录，不是语义摘要，可能仍保留动作前缀；详细记录未修改。结果待确认和投递未确认不伪装成功。未到达工作区块返回空树，保留原到达路线；已到达树内去掉位置/定位/交互状态标签。
+
+验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_stepwise_exploration_tree.py tests/test_region_stepwise_context.py tests/test_stepwise_resume_route.py tests/test_region_stepwise_flow.py -q --basetemp artifacts/tmp_tests/compact_tree_20260920_01/final`，25项通过。初次旧文案断言失败，按新合同更新后通过；未改变历史缺失语义。实际副本读取最新已提交菜单观察，附最新设备截图调用Luna call0016，选择Settings、tap(638,519)，名称与控件图唯一匹配通过。1模型、0GUI投递，未观察设置页面。请求/回复/截图/预算及执行脚本保存在records/025_compact_tree_choice_20260920_01；没有验证包。

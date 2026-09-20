@@ -269,3 +269,9 @@ records/020保留之前文字召回适配的73项离线及保存结构回放证�
 无动作记录且历史完整时写“尚未点击”；历史缺失写“未提供动作历史”。实际尝试按已登记operation显示动作（未知操作类型不猜点击），并摘录结果描述首句，最多80字符加省略号；不再展开Chrome欢迎页按钮等详细证据。此为原文摘录，不是语义摘要，可能仍保留动作前缀；详细记录未修改。结果待确认和投递未确认不伪装成功。未到达工作区块返回空树，保留原到达路线；已到达树内去掉位置/定位/交互状态标签。
 
 验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_stepwise_exploration_tree.py tests/test_region_stepwise_context.py tests/test_stepwise_resume_route.py tests/test_region_stepwise_flow.py -q --basetemp artifacts/tmp_tests/compact_tree_20260920_01/final`，25项通过。初次旧文案断言失败，按新合同更新后通过；未改变历史缺失语义。实际副本读取最新已提交菜单观察，附最新设备截图调用Luna call0016，选择Settings、tap(638,519)，名称与控件图唯一匹配通过。1模型、0GUI投递，未观察设置页面。请求/回复/截图/预算及执行脚本保存在records/025_compact_tree_choice_20260920_01；没有验证包。
+
+### 2026-09-20 动作回复收敛为五字段
+
+动作步唯一回复格式为target、action、x、y、reason；删除必填expected_change/data_effect/uncertainty。固定单步建议与任务prompt同步删除预测要求。影响决策的不确定性写入reason；无法定位返回none及null坐标。executed属于程序执行记录，不进入模型回复。发现/更新中的观察不确定性字段不受此变更影响，历史calls使用各自保存的schema，不改旧回复。
+
+验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_stepwise_context.py tests/test_region_stepwise_flow.py tests/test_stepwise_resume_route.py tests/test_region_registration.py -q --basetemp artifacts/tmp_tests/minimal_action_20260920_01/green`，45项通过。新增tap/none五字段验证和多余字段拒绝；现有绑定/执行/登记通过。副本已同步，完整组装请求见records/026_minimal_action_20260920_01/generated/request.json，固定prompt、动态prompt、schema分别保存。0模型、0GUI；call0016仍是旧八字段的真实证据，Settings建议尚未执行。

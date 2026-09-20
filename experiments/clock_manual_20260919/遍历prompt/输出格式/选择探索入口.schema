@@ -4,15 +4,6 @@
     "target": {
       "type": "string"
     },
-    "reason": {
-      "type": "string"
-    },
-    "expected_change": {
-      "type": "string"
-    },
-    "data_effect": {
-      "type": "string"
-    },
     "action": {
       "type": "string",
       "enum": [
@@ -32,19 +23,16 @@
         "null"
       ]
     },
-    "uncertainty": {
+    "reason": {
       "type": "string"
     }
   },
   "required": [
     "target",
-    "reason",
-    "expected_change",
-    "data_effect",
     "action",
     "x",
     "y",
-    "uncertainty"
+    "reason"
   ],
   "additionalProperties": false
 }

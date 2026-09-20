@@ -3,6 +3,7 @@ from copy import deepcopy
 from pathlib import Path
 import importlib.util
 import pytest
+import jsonschema
 
 ROOT = Path(__file__).resolve().parents[1] / 'experiments/clock_manual_20260919'
 
@@ -11,6 +12,18 @@ def module():
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
     return m
+
+
+@pytest.mark.parametrize('action,x,y', [('tap', 100, 200), ('none', None, None)])
+def test_action_reply_requires_only_decision_fields(action, x, y):
+    q = module().assemble_region_choice(ROOT, graph(), 'o2', 'r2')
+    reply = {'target': 'Settings', 'action': action, 'x': x, 'y': y,
+             'reason': '继续探索' if action == 'tap' else '位置无法确认'}
+    jsonschema.validate(reply, q['response_schema'])
+    assert set(q['response_schema']['properties']) == set(reply)
+    for field in ('data_effect', 'expected_change', 'uncertainty', 'executed'):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate({**reply, field: 'extra'}, q['response_schema'])
 
 def graph():
     return {'regions':[{'id':'r1','proposal':{'name':'Main'}}, {'id':'r2','proposal':{'name':'Menu'}}],

@@ -6,6 +6,7 @@ from functools import wraps
 import importlib.util
 import json
 import os
+import subprocess
 from pathlib import Path
 import uuid
 
@@ -32,6 +33,22 @@ def _write(session):
         pass
 
 
+def failure_reason(error,run):
+    reason='运行校验或调用失败；当前步骤没有完成。'
+    if str(error)=='task owner ambiguous or missing':reason='任务提案引用了未登记或无法唯一匹配的控件。'
+    elif str(error)=='cannot erase or reclassify existing task':reason='任务提案改写了已有任务的归属或类型，框架拒绝覆盖。'
+    try:
+        call=error.cmd[-1] if isinstance(error,subprocess.CalledProcessError) and isinstance(error.cmd,list) and len(error.cmd)>=3 and Path(error.cmd[-2]).name=='call_once.py' else None
+        path=run/'calls'/str(call)/'http_error.json'
+        if call and path.exists():
+            response=read(path);status=response.get('status')
+            if status==400:reason='模型接口拒绝本轮请求格式（HTTP 400），需要检查请求与输出格式。'
+            elif status==429:reason='模型接口限制了本轮请求（HTTP 429）。'
+            elif isinstance(status,int):reason=f'模型接口返回 HTTP {status}，未完成本轮调用。'
+    except (OSError,ValueError,KeyError):pass
+    return {'code':type(error).__name__,'reason':reason,'next':'检查本轮日志与最近调用；不把中断当作探索完成。'}
+
+
 @contextmanager
 def round_status(run,out):
     session={'run':str(Path(run).resolve()),'output':str(Path(out).resolve()),'round':uuid.uuid4().hex,
@@ -39,7 +56,8 @@ def round_status(run,out):
     token=_ACTIVE.set(session);_write(session)
     try:
         yield
-    except BaseException:
+    except BaseException as error:
+        session['failure']=failure_reason(error,Path(run))
         session.update(status='interrupted',detail='执行中断，请检查本轮日志');_write(session);raise
     else:
         session.update(status='paused',detail='本轮已停止，等待下一步');_write(session)
@@ -90,8 +108,23 @@ def snapshot(run):
     observed=sum(any(actions.get(a,{}).get('result') for a in c.get('action_refs',[])) for c in controls.values())
     active=state.get('active_task') or {}
     current=runtime.get('task') or active.get('name')
+    blocker=None
+    if runtime['status']=='interrupted':
+        blocker={**runtime.get('failure',{'code':'execution_interrupted','reason':'上轮执行中断，尚未确认的结果不能视为完成。','next':'检查最近调用与运行日志后再继续。'}),'tasks':[]}
+    else:
+        for rid in state.get('interactive_regions',[]):
+            region=regions[rid];visible=set((state.get('observation') or {}).get('control_refs',[]))
+            pending=[(n,t) for n,t in region.get('tasks',{}).items() if t.get('status')=='pending' and t.get('handling')=='explore']
+            missing=[(n,t) for n,t in pending if t.get('control') and t['control'] not in visible]
+            if missing and len(missing)==len(pending):
+                names=[region['controls'][t['control']]['name'] for n,t in missing]
+                blocker={'code':'task_control_unlocated','region':region['name'],'tasks':[n for n,t in missing],
+                    'reason':'待探索控件尚未在当前观察中定位：'+'、'.join(names),'next':'需要补充该区块的控件定位；重复启动不会自动修复定位缺口。'}
+                break
+    if blocker is None and state.get('next_action_mode')=='review_result':
+        blocker={'code':'observation_needs_review','tasks':[],'reason':'当前观察或返回路径尚未确认。','next':'先复核观察，不能直接执行任务。'}
     return {'status':runtime['status'],'phase':runtime.get('phase'),'phase_label':PHASES.get(runtime.get('phase')),
-        'detail':runtime.get('detail'),'updated_at':runtime.get('updated_at'),'source_call':state.get('source_call'),
+        'blocker':blocker,'detail':runtime.get('detail'),'updated_at':runtime.get('updated_at'),'source_call':state.get('source_call'),
         'work_region':{'name':work.get('name','尚未定位'),'description':work.get('description','')},
         'visible_regions':[regions[r]['name'] for r in state.get('interactive_regions',[]) if r in regions],
         'current_task':current if runtime['status']=='running' else None,'unfinished_task':active.get('name'),

@@ -199,7 +199,8 @@ def test_discovery_publishes_same_record_shape_before_action(tmp_path):
     assert q['stage']=='task_proposal'
 
 
-def test_next_action_can_start_from_newly_registered_region_without_old_graph_entry(tmp_path):
+@pytest.mark.parametrize('keep_legacy_graph',[True,False])
+def test_next_action_can_start_from_newly_registered_region_without_old_graph_entry(tmp_path,keep_legacy_graph):
     m=module();run,g,r=fixture(tmp_path)
     g['action_edges']=[]
     (run/'graph_snapshots/0001.json').write_text(json.dumps(g))
@@ -221,7 +222,8 @@ def test_next_action_can_start_from_newly_registered_region_without_old_graph_en
     r['working_context']['region_name']='Settings panel'
     r['exploration_update'].update(entry_name='Done')
     attempt('a2','0002','r0002','c0003','update:0001')
-    second=m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')
+    if not keep_legacy_graph:(run/'graph_snapshots/0001.json').unlink()
+    second=m.commit_update(ROOT,run,'graph_snapshots/0001.json' if keep_legacy_graph else None,'0002','a2')
     target=json.loads((run/second['snapshot']/'regions/r0002/region.json').read_text())
     assert target['controls']['c0003']['action_refs']==['a2']
     assert target['actions']['a2']['result']['exception']=='external_app'

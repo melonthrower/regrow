@@ -1,4 +1,4 @@
-"""Serve a read-only traversal monitor beside the existing Android mirror."""
+"""Traversal progress, run controls and optional application selection."""
 import argparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -47,19 +47,26 @@ class RoundRunner:
             return self.status()
 
 
-def server(run,mirror,port=0,runner=None):
+def server(run,mirror,port=0,runner=None,hub=None):
     parsed=urlsplit(mirror)
     if parsed.scheme!='http' or parsed.hostname not in ('localhost','127.0.0.1') or parsed.username or parsed.password:
         raise ValueError('mirror must be a local HTTP origin')
     mirror=f'http://127.0.0.1:{parsed.port or 80}'
-    runner=runner or RoundRunner(run);token=secrets.token_urlsafe(32)
+    runner=runner or (RoundRunner(run) if run else None);token=secrets.token_urlsafe(32)
+    def active():return (hub.run,hub.runner) if hub else (run,runner)
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             path=urlsplit(self.path).path
             try:
                 if path=='/':body=Path(__file__).with_name('progress_window.html').read_text().replace('__RUN_TOKEN__',token).encode();mime='text/html; charset=utf-8'
+                elif path=='/applications.json':
+                    value=hub.catalog() if hub else {'apps':[]};body=json.dumps(value,ensure_ascii=False).encode();mime='application/json; charset=utf-8'
+                elif path=='/health':
+                    body=json.dumps({'service':'stepwise_launcher','root':str(hub.parent.resolve()) if hub else None}).encode();mime='application/json'
                 elif path=='/progress.json':
-                    value=progress.snapshot(run);value['runner']=runner.status()
+                    active_run,active_runner=active()
+                    value=progress.snapshot(active_run) if active_run else {'no_run':True,'status':'idle'}
+                    value['runner']=active_runner.status() if active_runner else {'running':False}
                     if value['runner']['running'] and value['status']!='running':
                         value.update(status='running',phase=None,phase_label=None,current_task=None,detail='本轮正在启动或收尾')
                     body=json.dumps(value,ensure_ascii=False).encode();mime='application/json; charset=utf-8'
@@ -72,10 +79,18 @@ def server(run,mirror,port=0,runner=None):
             except (OSError,ValueError,KeyError):self.send_error(503,'Data temporarily unavailable')
         def do_POST(self):
             path=urlsplit(self.path).path
-            if path not in ('/next','/start','/pause'):self.send_error(404);return
+            if path not in ('/next','/start','/pause','/select'):self.send_error(404);return
             if self.headers.get('X-Run-Token')!=token:self.send_error(403);return
             try:
-                result=runner.pause() if path=='/pause' else runner.start('auto' if path=='/start' else 'step')
+                if path=='/select':
+                    if hub is None:raise ValueError('Application launcher is unavailable')
+                    size=int(self.headers.get('Content-Length','0'))
+                    if not 0<size<=4096:raise ValueError('Invalid selection request')
+                    selection=json.loads(self.rfile.read(size));result=hub.select(selection['package'],selection['mode'],selection.get('run_id'))
+                else:
+                    _,active_runner=active()
+                    if active_runner is None:raise ValueError('Select an application first')
+                    result=active_runner.pause() if path=='/pause' else active_runner.start('auto' if path=='/start' else 'step')
             except RuntimeError:self.send_error(409,'A traversal round is already running');return
             except (OSError,ValueError,KeyError):self.send_error(503,'Could not start traversal');return
             body=json.dumps(result).encode();self.send_response(202);self.send_header('Content-Type','application/json')

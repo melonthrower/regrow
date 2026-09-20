@@ -66,7 +66,7 @@ def attach_execution(records, run):
 
 def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     root, run = Path(root), Path(run).resolve()
-    graph = read(run/graph_ref)
+    graph = read(run/graph_ref) if graph_ref else {'action_edges':[],'observations':[]}
     reply = read(run/f'calls/{call_ref}/response.json')
     receipt = read(run/f'action_attempts/{attempt_ref}/receipt.json')
     saved_schema=run/f'calls/{call_ref}/response.schema.json'

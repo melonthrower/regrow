@@ -105,7 +105,7 @@ def run_step(root,run,out):
         task=records[binding.get('task_region',binding['region_ref'])]['tasks'][binding['task_name']]
         dynamic['任务目标']={'type':task.get('task_type'),'reason':task['reason'],'已有参数发现':task.get('findings',{})}
     u=build_update_request(root,dynamic,[str((folder/n).relative_to(run)) for n in ['before.png','after.png']])
-    flow.settle(u);pointer=commit_update(root,run,'graph_snapshots/0003.json',calls[-1],attempt)
+    flow.settle(u);pointer=commit_update(root,run,None,calls[-1],attempt)
     write_json(folder/'commit.json',pointer)
     nextq=assemble_current_context(root,run);write_json(out/'next_request.json',nextq)
     write_json(out/'result.json',{'status':'updated','calls':calls,'attempt':attempt,'gui_actions':1,'pointer':pointer,'next_stage':nextq['stage']})

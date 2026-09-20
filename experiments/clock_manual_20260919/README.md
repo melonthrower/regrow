@@ -15,3 +15,7 @@
 最新精简入口：[菜单JSON](luna_runs/clock_region_20260919_01/knowledge_snapshots/a0002-0008-d2131ccb19c3/regions/r0003/region.json)、[上下文](records/016_region_slim_20260920_01/context/dynamic.prompt)、[来源及验证](records/016_region_slim_20260920_01/REPORT.md)。不再保存bbox/icon_bbox或区块history/exploration，按控件图匹配当前所附帧；进度从实际动作推导。0007/0008属于同一次a0002的复核，不增加探索步。
 
 异常恢复实现及实机结果见[报告](records/017_external_recovery_20260920_01/REPORT.md)。唯一恢复prompt在遍历prompt/异常处理/返回目标应用.prompt；副本stepwise/recover_external.py为本次执行入口。
+
+### 当前终端启动入口
+
+运行 `./experiments/clock_manual_20260919/启动遍历.sh`，在窗口展开“选择应用 · 继续 / 新开遍历”。继续保留历史并重新观察；新开保留应用数据，单独建图。窗口包含阶段、任务、阻塞原因和动作结果。程序尝试打开系统浏览器；远程无图形桌面时需在客户端打开打印的地址（默认本机39595端口）。当前Codex转发窗口为 http://localhost:63995/ 。实现与验证边界见PIPELINE_DESIGN.md §13。

@@ -86,7 +86,13 @@ def request_from_run(root, run):
     for rid,r in records.items():
         for v in r['observations']+[v for c in r['controls'].values() for v in c['observations']]:
             if v.get('image'):v['image']=str((snapshot/'regions'/rid/v['image']).resolve())
-    return prepare(root,records,state,str(Path(run).resolve()/state['pending_frame']))
+    request=prepare(root,records,state,str(Path(run).resolve()/state['pending_frame']))
+    manifest=Path(run)/'run_manifest.json'
+    target=registration().read(manifest).get('app') if manifest.exists() else None
+    if target:
+        dynamic=json.loads(request['user_prompt']);dynamic['目标应用']=target
+        request['user_prompt']=json.dumps(dynamic,ensure_ascii=False,indent=2)
+    return request
 
 
 def publish(run, tag, mutate):

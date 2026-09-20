@@ -20,19 +20,17 @@ def registration():
 
 
 def schema(root):
-    value=json.loads((Path(root)/'遍历prompt/输出格式/首屏观察.schema').read_text())
-    for key in ('regions','controls'):
-        item=value['properties'][key]['items']
-        item['properties'].update(previous_name={'type':['string','null']},
-            identity={'type':'string','enum':['same','new','uncertain']},identity_evidence={'type':'string'})
-        item['required']+=['previous_name','identity','identity_evidence']
-    return value
+    props={}
+    for key,index in [('regions','region_index'),('controls','control_index')]:
+        fields={index:{'type':'integer','minimum':0},'identity':{'type':'string','enum':['same','new','uncertain']},
+                'previous_name':{'type':['string','null']},'identity_evidence':{'type':'string'}}
+        props[key]={'type':'array','items':{'type':'object','properties':fields,'required':list(fields),'additionalProperties':False}}
+    return {'type':'object','properties':props,'required':list(props),'additionalProperties':False}
 
 
-def build_request(root, records, working_name, screenshot):
-    pr=Path(root)/'遍历prompt';stage=json.loads((pr/'流程/01_发现.json').read_text())
-    parts=[{'path':p,'text':(pr/p).read_text()} for p in stage['parts']]
-    parts.append({'path':'身份比较/区块与控件复认.prompt','text':(pr/'身份比较/区块与控件复认.prompt').read_text()})
+def _build_review_request(root, records, working_name, screenshot):
+    pr=Path(root)/'遍历prompt'
+    parts=[{'path':p,'text':(pr/p).read_text()} for p in ('通用/证据边界.prompt','身份比较/区块与控件复认.prompt')]
     images=[screenshot];history=[]
     for r in records.values():
         item={'名称':r['name'],'描述':r['description'],'控件':[]}
@@ -45,12 +43,92 @@ def build_request(root, records, working_name, screenshot):
             if not appearances and v.get('image'):
                 images.append(v['image']);item['控件'][-1]['代表图']=f'历史参考图{len(images)}'
         history.append(item)
-    dynamic={'本轮任务':'发现当前可交互区块，和已有记录比较身份；只观察，不选择动作。',
+    dynamic={'本轮任务':'复核已发现区块与召回候选的身份；不重新划分、不选择动作。',
              '待继续探索区块':working_name,'当前截图':'图1；仅此图表示当前观察。',
              '已知区块':history,'历史图说明':'图2及以后只作身份参考，不证明当前可见或可交互。'}
     return {'role':'observation','stage':'discovery','system_prompt':'\n\n'.join(p['text'] for p in parts),
             'user_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),'screenshots':images,
             'response_schema':schema(root),'fixed_parts':parts}
+
+
+def build_request(root, records, working_name, screenshot):
+    """Observe first; never expose the whole historical library to the model."""
+    pr=Path(root)/'遍历prompt';stage=json.loads((pr/'流程/01_发现.json').read_text())
+    parts=[{'path':p,'text':(pr/p).read_text()} for p in stage['parts']]
+    return {'role':'observation','stage':'discovery','system_prompt':'\n\n'.join(p['text'] for p in parts),
+            'user_prompt':json.dumps({'本轮任务':'仅发现当前截图的可交互区块和控件；随后由框架召回历史候选。','待继续探索区块':working_name},ensure_ascii=False),
+            'screenshots':[screenshot],'response_schema':json.loads((pr/stage['schema']).read_text()),'fixed_parts':parts}
+
+
+def build_identity_request(root, run, observation_call):
+    reg=registration();run=Path(run).resolve();prior,records,state=load(run)
+    observed=reg.read(run/'calls'/observation_call/'response.json')
+    initial=reg.read(run/'calls'/observation_call/'request.json')
+    if initial['stage']!='discovery':raise ValueError('expected current discovery observation')
+    jsonschema.validate(observed,initial['response_schema'])
+    if (run/initial['screenshots'][0]).resolve()!=(run/state['pending_frame']).resolve():raise ValueError('observation frame changed')
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('region_recall',Path(__file__).with_name('region_recall.py'))
+    recall=importlib.util.module_from_spec(spec);spec.loader.exec_module(recall)
+    working=state['working_region'];neighbors={working}
+    for rid,r in records.items():
+        for edge in r['transitions']:
+            if rid==working:neighbors.add(edge['target_region'])
+            if edge['target_region']==working:neighbors.add(rid)
+    candidates=recall.shortlist(records,observed,neighbors)
+    def has_visual(rid):
+        r=records[rid]
+        visuals=r['observations']+[v for c in r['controls'].values() for v in c['observations']]
+        return any(v.get('image') and (prior/'regions'/rid/v['image']).is_file() for v in visuals)
+    candidates={i:[rid for rid in ids if has_visual(rid)] for i,ids in candidates.items()}
+    selected={rid:deepcopy(records[rid]) for ids in candidates.values() for rid in ids}
+    # Human names are local handles; keep an exact per-request mapping in the backend.
+    name_map={};control_map={}
+    for index,(rid,r) in enumerate(selected.items(),1):
+        original=r['name'];display=original
+        if sum(x['name']==original for x in selected.values())>1:display=f'{original}（候选{index}）'
+        r['name']=display;name_map[display]=rid
+        control_map[display]={}
+        for ci,(cid,c) in enumerate(r['controls'].items(),1):
+            label=c['name']
+            if sum(x['name']==label for x in records[rid]['controls'].values())>1:label=f'{label}（候选{ci}）'
+            c['name']=label;control_map[display][label]=cid
+        for v in r['observations']+[v for c in r['controls'].values() for v in c['observations']]:
+            if v.get('image'):v['image']=str((prior/'regions'/rid/v['image']).resolve())
+    q=_build_review_request(root,selected,records[working]['name'],initial['screenshots'][0])
+    q['stage']='discovery_identity'
+    dynamic=json.loads(q['user_prompt']);dynamic['本轮已发现']=observed
+    dynamic['逐区候选']=[{'当前区块':observed['regions'][i]['name'],'历史候选':[selected[r]['name'] for r in ids]} for i,ids in candidates.items()]
+    dynamic['复核约束']='只返回身份判断；region_index和control_index分别引用本轮已发现数组的0起始行号，每行恰好一次，不重写观察内容。候选是召回结果，不表示相同。没有合适候选可以为new；证据不足为uncertain。'
+    q['user_prompt']=json.dumps(dynamic,ensure_ascii=False,indent=2)
+    q['identity_context']={'observation_call':observation_call,'candidates':candidates,'region_names':name_map,'control_names':control_map}
+    return q
+
+
+def validate_review(request, reply, records, observed):
+    """Names are only round-local selectors; never resolve against the whole library."""
+    ctx=request['identity_context']
+    if len(reply['regions'])!=len(observed['regions']) or len(reply['controls'])!=len(observed['controls']):raise ValueError('identity review changed discovery inventory')
+    result=deepcopy(observed)
+    for key,index in [('regions','region_index'),('controls','control_index')]:
+        if sorted(item[index] for item in reply[key])!=list(range(len(observed[key]))):raise ValueError('identity review omitted or duplicated rows')
+        for item in reply[key]:
+            result[key][item[index]].update({k:v for k,v in item.items() if k!=index})
+    for i,r in enumerate(result['regions']):
+        if r['identity']=='same':
+            rid=ctx['region_names'].get(r['previous_name'])
+            allowed=ctx['candidates'].get(str(i),ctx['candidates'].get(i,[]))
+            if rid not in allowed:raise ValueError('identity outside shortlisted candidates')
+            r['previous_name']=records[rid]['name'];r['_matched_id']=rid
+    for c in result['controls']:
+        if c['identity']=='same':
+            rid=result['regions'][c['region_index']].get('_matched_id')
+            owner=next((n for n,r in ctx['region_names'].items() if r==rid),None)
+            cid=ctx['control_names'].get(owner,{}).get(c['previous_name'])
+            if not rid or cid not in records[rid]['controls']:raise ValueError('unknown control in candidate Region')
+            c['previous_name']=records[rid]['controls'][cid]['name'];c['_matched_id']=cid
+
+    return result
 
 
 def validate_identity(reply):
@@ -68,9 +146,6 @@ def load(run):
 def request_from_run(root, run):
     snapshot,records,state=load(run)
     if state.get('next_action_mode')!='discover':raise ValueError('not awaiting discovery')
-    for rid,r in records.items():
-        for v in r['observations']+[v for c in r['controls'].values() for v in c['observations']]:
-            if v.get('image'):v['image']=str((snapshot/'regions'/rid/v['image']).resolve())
     return build_request(root,records,records[state['working_region']]['name'],str(Path(run).resolve()/state['pending_frame']))
 
 
@@ -111,9 +186,11 @@ def await_discovery(run, frame, evidence):
 def commit(root, run, call_ref):
     reg=registration();run=Path(run).resolve();call=run/'calls'/call_ref
     request=reg.read(call/'request.json');reply=reg.read(call/'response.json')
-    if request['stage']!='discovery':raise ValueError('not a discovery reply')
+    if request['stage']!='discovery_identity':raise ValueError('identity review required before registration')
     jsonschema.validate(reply,schema(root));validate_identity(reply)
-    _,_,current=load(run)
+    _,records,current=load(run)
+    observed=reg.read(run/'calls'/request['identity_context']['observation_call']/'response.json')
+    reply=validate_review(request,reply,records,observed)
     if current.get('next_action_mode')!='discover':raise ValueError('not awaiting discovery')
     frame=current['pending_frame']
     if (run/request['screenshots'][0]).resolve()!=(run/frame).resolve():raise ValueError('discovery screenshot differs from pending observation')

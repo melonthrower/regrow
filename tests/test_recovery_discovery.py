@@ -16,7 +16,7 @@ def test_discovery_uses_history_images_and_existing_stage(tmp_path):
  from PIL import Image
  Image.new('RGB',(50,80)).save(frame)
  records={'r1':{'name':'主体','description':'时钟','observations':[{'image':str(frame)}], 'controls':{'c1':{'name':'菜单','observations':[{'image':str(frame),'icon_description':'三个圆点'}]}}}}
- q=m.build_request(ROOT,records,'主体',str(frame))
+ q=m._build_review_request(ROOT,records,'主体',str(frame))
  assert q['stage']=='discovery' and len(q['screenshots'])==2
  assert '历史参考图2' in q['user_prompt'] and 'previous_name' in q['system_prompt']
  assert 'action_result' not in q['response_schema']['properties']
@@ -37,12 +37,33 @@ def seeded_run(tmp_path):
     run,graph,reply=fixture.fixture(tmp_path);fixture.invoke(fixture.module(),run)
     from PIL import Image
     Image.new('RGB',(50,80)).save(run/'returned.png')
+    import json,os
+    snapshot,records,state=mod('discovery_step').load(run)
+    records['r1']['observations'][-1]['image']=os.path.relpath(run/'returned.png',snapshot/'regions/r1')
+    (snapshot/'regions/r1/region.json').write_text(json.dumps(records['r1']))
     return run
 
 def discovery_reply():
     return {'foreground':{'description':'Menu','evidence':'current image','uncertainty':''},
       'regions':[{'name':'Menu','description':'Menu content','reason':'menu grouping','parent_index':None,'bbox':{'left':0,'top':0,'right':50,'bottom':80},'previous_name':'Menu','identity':'same','identity_evidence':'same grouping and labels'}],
-      'controls':[],'excluded':[],'uncertainties':[]}
+      'controls':[{'region_index':0,'text':n,'icon_appearance':'','state':'visible','possible_operation':'tap','uncertainty':'','bbox':None,'icon_bbox':None,'identity':'same','previous_name':n,'identity_evidence':'same text'} for n in ['Policy','Settings']],'excluded':[],'uncertainties':[]}
+
+def observed_reply():
+    reply=discovery_reply()
+    for p in reply['regions']+reply['controls']:
+        for k in ('identity','previous_name','identity_evidence'):p.pop(k)
+    return reply
+
+def identity_reply():
+    reply=discovery_reply()
+    return {k:[{index:i,**{f:p[f] for f in ('identity','previous_name','identity_evidence')}} for i,p in enumerate(reply[k])] for k,index in [('regions','region_index'),('controls','control_index')]}
+
+def prepare_review(m,run):
+    import json
+    q=m.request_from_run(ROOT,run);folder=run/'calls/0002';folder.mkdir()
+    (folder/'request.json').write_text(json.dumps(q));(folder/'response.json').write_text(json.dumps(observed_reply()))
+    return m.build_identity_request(ROOT,run,'0002')
+
 
 def test_recovery_checkpoint_and_discovery_share_registration_without_actions(tmp_path):
     import json
@@ -55,10 +76,10 @@ def test_recovery_checkpoint_and_discovery_share_registration_without_actions(tm
     assert len(records['r1']['observations'])==len(previous['observations'])
     with pytest.raises(ValueError,match='discovery required'):
         mod('stepwise_flow').assemble_current_context(ROOT,run)
-    q=m.request_from_run(ROOT,run);reply=discovery_reply()
-    call=run/'calls/0002';call.mkdir()
+    q=prepare_review(m,run);reply=identity_reply()
+    call=run/'calls/0003';call.mkdir()
     (call/'request.json').write_text(json.dumps(q));(call/'response.json').write_text(json.dumps(reply))
-    m.commit(ROOT,run,'0002')
+    m.commit(ROOT,run,'0003')
     snap,records,state=m.load(run)
     assert state['next_action_mode']=='explore' and state['working_region']=='r1' and state['interactive_regions']==['r1']
     assert list(records)==['r1'] and records['r1']['transitions']==[]
@@ -71,10 +92,10 @@ def test_recovery_checkpoint_and_discovery_share_registration_without_actions(tm
 def test_discovery_bad_identity_leaves_pointer_pending(tmp_path):
     import json
     m=mod('discovery_step');run=seeded_run(tmp_path);m.await_discovery(run,'returned.png','test-return')
-    q=m.request_from_run(ROOT,run);reply=discovery_reply();reply['regions'][0]['identity']='uncertain'
-    call=run/'calls/0002';call.mkdir();(call/'request.json').write_text(json.dumps(q));(call/'response.json').write_text(json.dumps(reply))
+    q=prepare_review(m,run);reply=identity_reply();reply['regions'][0]['identity']='uncertain'
+    call=run/'calls/0003';call.mkdir();(call/'request.json').write_text(json.dumps(q));(call/'response.json').write_text(json.dumps(reply))
     before=(run/'knowledge_current.json').read_bytes()
-    with pytest.raises(ValueError,match='identity'):m.commit(ROOT,run,'0002')
+    with pytest.raises(ValueError,match='identity'):m.commit(ROOT,run,'0003')
     assert (run/'knowledge_current.json').read_bytes()==before
 
 def test_runner_hands_off_once_to_discovery_not_action_update(tmp_path,monkeypatch):
@@ -92,14 +113,15 @@ def test_runner_hands_off_once_to_discovery_not_action_update(tmp_path,monkeypat
         calls.append(q['stage']);number=f'{len(calls)+1:04d}';folder=run/'calls'/number;folder.mkdir()
         if len(calls)==1:reply={'foreground':'external_app','action':'back','reason':'Chrome','expected_change':'Clock','uncertainty':''}
         elif len(calls)==2:reply={'foreground':'target_app','action':'none','reason':'Clock visible','expected_change':'discovery','uncertainty':''}
-        else:reply=discovery_reply()
+        elif q['stage']=='discovery':reply=observed_reply()
+        else:reply=identity_reply()
         (folder/'request.json').write_text(json.dumps(q));(folder/'response.json').write_text(json.dumps(reply))
         return number,reply
     runner.call=call
     runner.execute=lambda folder,decision,episode,call:actions.append(decision['action']) or {'exit_code':0}
     monkeypatch.setattr(runner_module.time,'sleep',lambda n:None)
     runner.run_episode()
-    assert calls==['recovery_action','recovery_action','discovery'] and actions==['back']
+    assert calls==['recovery_action','recovery_action','discovery','discovery_identity'] and actions==['back']
     assert runner.account['status']=='discovery_complete'
     _,records,state=mod('discovery_step').load(run)
     assert state['working_region']=='r1' and list(records['r1']['actions'])==['a1']

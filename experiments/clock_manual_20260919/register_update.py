@@ -253,7 +253,7 @@ def materialize_regions(records, reply, call_ref, observation):
         if p['parent_index'] is not None and not (0<=p['parent_index']<len(reply['regions']) and p['parent_index']!=i):
             raise ValueError('invalid parent Region index')
         if p['previous_name']:
-            r=unique(records.values(),p['previous_name'],lambda r:r['name'])
+            r=records[p['_matched_id']] if p.get('_matched_id') else unique(records.values(),p['previous_name'],lambda r:r['name'])
             ref=r['id']
         else:
             ref=f'r{next_r:04d}';next_r+=1
@@ -271,7 +271,7 @@ def materialize_regions(records, reply, call_ref, observation):
         if not 0<=p['region_index']<len(region_refs):raise ValueError('invalid control owner index')
         r=records[region_refs[p['region_index']]]
         if p['previous_name']:
-            ref=unique(r['controls'],p['previous_name'],lambda k:label(r['controls'][k]))
+            ref=p['_matched_id'] if p.get('_matched_id') else unique(r['controls'],p['previous_name'],lambda k:label(r['controls'][k]))
         else:
             ref=f'c{next_c:04d}';next_c+=1
         c=r['controls'].setdefault(ref,{'name':flow.control_name(p),'observations':[],'action_refs':[]})

@@ -1,12 +1,6 @@
 {
   "type": "object",
   "properties": {
-    "control_ref": {
-      "type": "string"
-    },
-    "region_ref": {
-      "type": "string"
-    },
     "target": {
       "type": "string"
     },
@@ -43,8 +37,6 @@
     }
   },
   "required": [
-    "control_ref",
-    "region_ref",
     "target",
     "reason",
     "expected_change",

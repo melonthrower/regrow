@@ -12,6 +12,7 @@ class StepwiseFlow:
         self.phase = 'observe'
         self.proposal = None
         self.receipt = None
+        self.binding = None
 
     def _require(self, phase):
         if self.phase != phase:
@@ -36,7 +37,13 @@ class StepwiseFlow:
         self._require('choose')
         request = assemble_region_choice(root, graph, observation_ref, region_ref)
         self.record('choose_request', deepcopy(request))
-        return self.choose(request)
+        public = {k:request[k] for k in ('stage','system_prompt','user_prompt','response_schema','image_refs')}
+        result = self.choose(public)
+        self.binding = bind_action_target(request, result)
+        self.record('action_binding', deepcopy(self.binding))
+        if self.binding['status'] != 'matched':
+            self.phase = 'paused'
+        return result
 
     def execute(self, check):
         self._require('execute')
@@ -173,9 +180,9 @@ def assemble_region_choice(root, graph, observation_ref, region_ref):
     lines = [f"当前探索区块：{region['proposal']['name']}（模型候选）",
              '历史范围：所提供图中截至本次观察的记录；截图为保存帧，不证明设备当前状态。',
              '', '本区块入口进度：']
-    bindings = {}
+    backend_candidates = deepcopy(local)
     status_by_control = {}
-    for i, control in enumerate(local, 1):
+    for control in local:
         attempts = [e for e in edges if e['source_control'] == control['id']]
         delivered = [e for e in attempts if e.get('delivery') == 'executed_receipt_zero']
         observed = [e for e in delivered if e.get('model_result', {}).get('status') == 'observed_effect']
@@ -197,7 +204,6 @@ def assemble_region_choice(root, graph, observation_ref, region_ref):
             if unresolved:
                 status += '；存在未确认的尝试'
         lines.append(f'- {label(control)}：{status}')
-        bindings[f'入口{i}'] = {'name':label(control), 'control_ref':control['id'], 'region_ref':region_ref}
         status_by_control[control['id']] = {'attempts':[e['attempt'] for e in attempts], 'summary':status}
 
     incoming = [e for e in edges if region_ref in e.get('after_interactive_region_proposals', [])
@@ -231,14 +237,43 @@ def assemble_region_choice(root, graph, observation_ref, region_ref):
     lines.extend(['', '区块完成情况：未评估。入口出现可见变化不等于功能完成，也不等于目标区块探索完成。'])
     dynamic = '\n'.join(lines)
     prompt_root = Path(root) / '遍历prompt'
-    parts = ['通用/证据边界.prompt', '历史上下文/区块探索披露.prompt',
-             '动作/单步动作建议.prompt', '任务/选择探索入口.prompt']
-    fixed = [{'path':p, 'text':(prompt_root / p).read_text()} for p in parts]
-    schema_path = '输出格式/选择探索入口.schema'
+    stage = json.loads((prompt_root / '流程/02_动作选择.json').read_text())
+    fixed = [{'path':p, 'text':(prompt_root / p).read_text()} for p in stage['parts']]
+    schema_path = stage['schema']
     schema = json.loads((prompt_root / schema_path).read_text())
-    return {'system_prompt':'\n\n'.join(p['text'].strip() for p in fixed),
-            'user_prompt':dynamic + '\n\n本轮回复引用表（回复使用对应的 control_ref 和 region_ref）：\n' + json.dumps(bindings, ensure_ascii=False, indent=2),
+    return {'stage':stage['stage'], 'system_prompt':'\n\n'.join(p['text'].strip() for p in fixed),
+            'user_prompt':dynamic,
             'dynamic_prompt':dynamic, 'fixed_parts':fixed,
             'response_schema':schema, 'response_schema_path':schema_path,
             'image_refs':[obs['frame']], 'progress':progress, 'control_progress':status_by_control,
-            'bindings':bindings, 'source':{'observation':observation_ref,'region':region_ref}}
+            'backend_candidates':backend_candidates, 'source':{'observation':observation_ref,'region':region_ref}}
+
+
+def bind_action_target(request, proposal):
+    """Conservative linkage to recorded candidates, not a live identity verifier.
+
+    Never guess nearest controls or enlarge text boxes into unknown row bounds.
+    Coordinates outside available evidence remain unresolved for later inspection.
+    """
+    base = {'region_ref':request['source']['region'],
+            'observation_ref':request['source']['observation'], 'control_ref':None}
+    if proposal.get('action') == 'none':
+        return {**base, 'status':'no_action'}
+    if proposal.get('action') != 'tap':
+        return {**base, 'status':'unresolved', 'reason':'unsupported operation'}
+    x, y = proposal.get('x'), proposal.get('y')
+    if any(isinstance(v, bool) or not isinstance(v, (int,float)) for v in (x,y)):
+        return {**base, 'status':'unresolved', 'reason':'missing position'}
+    target = str(proposal.get('target','')).strip().casefold()
+    hits = []
+    for c in request['backend_candidates']:
+        p = c['proposal']; box = p.get('bbox')
+        if box and box['left'] <= x < box['right'] and box['top'] <= y < box['bottom']:
+            hits.append(c)
+    if len(hits) == 1:
+        c = hits[0]; p = c['proposal']
+        names = [str(p.get(k,'')).strip().casefold() for k in ('text','icon_appearance')]
+        if target and target in names:
+            return {**base, 'status':'matched', 'control_ref':c['id'],
+                    'basis':'exact description and unique recorded box; live check still required'}
+    return {**base, 'status':'unresolved', 'reason':'description and position do not uniquely agree with recorded candidates'}

@@ -4,14 +4,7 @@ import json
 from pathlib import Path
 from PIL import Image
 
-PARTS = (
-    '通用/证据边界.prompt',
-    '区块识别/当前表面识别.prompt',
-    '区块识别/功能区块划分.prompt',
-    '区块识别/区块控件识别.prompt',
-    '视觉记录/坐标与裁剪.prompt',
-    '任务/首屏观察.prompt',
-)
+
 
 
 def assemble(root, screenshot, source, history, execution):
@@ -30,8 +23,9 @@ def assemble(root, screenshot, source, history, execution):
     with Image.open(screenshot) as img:
         width, height = img.size
         img.verify()
-    texts = {name: (root/'遍历prompt'/name).read_text() for name in PARTS}
-    schema_name = '输出格式/首屏观察.schema'
+    stage = json.loads((root/'遍历prompt/流程/01_发现.json').read_text())
+    texts = {name: (root/'遍历prompt'/name).read_text() for name in stage['parts']}
+    schema_name = stage['schema']
     schema_text = (root/'遍历prompt'/schema_name).read_text()
     schema = json.loads(schema_text)
     def records(items):
@@ -43,6 +37,7 @@ def assemble(root, screenshot, source, history, execution):
         'execution':records(execution),
     }
     return {
+        'stage':stage['stage'],
         'system_prompt':'\n\n'.join(texts.values()),
         'user_prompt':json.dumps(dynamic, ensure_ascii=False, indent=2),
         'response_schema':schema,

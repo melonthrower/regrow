@@ -23,8 +23,18 @@ stepwise_flow.region_records 从真实graph_snapshots/0002物化region_records/0
 
 已实现 `stepwise_flow.assemble_region_choice`，`StepwiseFlow.choose_from_graph` 在选择阶段调用它并保存 choose_request，再进入原 choose。独立入口 `render_region_context.py <graph> <observation> <region> <new-output>` 调用同一个组装函数，离线导出固定片段、动态历史、完整请求、原回复schema、进度、来源图和截图；无API/GUI。本次真实图输出在 records/008_region_context_20260920_01。
 
-固定提示复用证据边界、单步动作建议、选择探索入口，新增独立的历史上下文/区块探索披露.prompt。动态内容来自指定观察的直属控件、截止该观察的动作、进入边、动作结果及不确定性原文。正文用名称，回复引用表仍用现有control_ref/region_ref，不增加别名回复协议。它读取本试验图合同，不支持旧modular账本；未统一实机适配器。
+固定提示复用证据边界、单步动作建议、选择探索入口，新增独立的历史上下文/区块探索披露.prompt。动态内容来自指定观察的直属控件、截止该观察的动作、进入边、动作结果及不确定性原文。初版使用回复引用表；现已按下节修改为后台关联，旧请求快照保留。它读取本试验图合同，不支持旧modular账本；未统一实机适配器。
 
 进度只统计本观察已登记入口：有执行回执、有模型可见变化、有未确认尝试、所提供图无记录。不同状态计数可能重叠；重复动作不重复计算入口。动作记录未提供时无记录数为null，无法确定进度。区块完成始终未评估；功能/目标区块完成未实现，不能据计数宣称全覆盖。清单外、其他观察未可见控件不在当前分母。不会替用户虚构三个菜单项已探索的历史。
 
 验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_stepwise_context.py tests/test_region_stepwise_flow.py -q --basetemp artifacts/tmp_tests/region_context_20260920_01/green2`，12 passed。首次测试暴露夹具只增加区块而未声明控件在本次观察可见，修正夹具后通过；保留各轮日志。保存图实际组装得菜单5入口/0有执行回执/5无动作记录。仅离线执行，不是模型效果或实机遍历验收。
+
+## 2026-09-20 发现与动作阶段分离
+
+用户确认动作选择不需要模型返回编号。固定片段按遍历prompt/流程三份清单组织：发现、动作选择、结果核对。首屏和动作选择组装器实际读取对应清单；程序执行不调用模型；结果清单供下一结果步使用，未宣称完整实时适配器已接线。
+
+动作选择删去编号说明/动态引用表及schema中的control_ref、region_ref；名称、位置、理由与后果仍保留。choose_from_graph只向model传stage/system/user/schema/image_refs，内部候选不发送；模型原答不改写，action_binding单独保存来源编号。当前只实现描述精确匹配且位置唯一落入已知框的后台关联；同名重叠、文本和坐标矛盾、文字框外点击均暂停，不猜最近控件。它只是记录关联，不替代动作前最新图核查。图标自由改述与行空白点击仍待实际案例完善，不能宣称通用语义匹配已解决。
+
+验证：tests/test_region_stepwise_context.py、test_region_stepwise_flow.py、test_manual_prompt_assembly.py 聚焦离线测试（结果见本轮verification日志）；同一真实图导出records/010_action_prompt_stages_20260920_01。本轮无新Luna或GUI；旧call0004的Help建议与schema原样保留，未重写为新合同回复。
+
+本轮验证命令：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_stepwise_context.py tests/test_region_stepwise_flow.py tests/test_manual_prompt_assembly.py -q --basetemp artifacts/tmp_tests/action_prompt_stages_20260920_01/final`，23 passed；真实图离线组装成功，task-owned diff检查通过。

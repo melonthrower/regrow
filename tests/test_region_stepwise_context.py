@@ -36,7 +36,10 @@ def test_local_context_no_fake_history_and_input_unchanged():
     assert 'Menu appeared' in q['dynamic_prompt']
     assert 'Input ownership uncertain' in q['dynamic_prompt']
     assert q['image_refs']==['after.png']
-    assert q['system_prompt'] and q['response_schema']['properties']['control_ref']
+    assert q['stage']=='action_selection'
+    assert 'control_ref' not in q['response_schema']['properties']
+    assert all(x not in q['system_prompt']+q['user_prompt'] for x in ['control_ref','region_ref','入口1','c2'])
+    assert q['backend_candidates'][0]['id']=='c2'
 
 @pytest.mark.parametrize('delivery,result,delivered,observed',[
     ('executed_receipt_zero','observed_effect',1,1),
@@ -68,5 +71,44 @@ def test_driver_uses_generated_request_without_gui():
     f=m.StepwiseFlow(lambda role,q:seen.append(q) or {'action':'none'},
                     lambda q:pytest.fail('no GUI expected'),lambda *args:events.append(args))
     f.observe({});f.choose_from_graph(ROOT,graph(),'o2','r2')
-    assert seen[-1]['progress']['registered_controls']==1
-    assert events[-2][0]=='choose_request'
+    assert 'backend_candidates' not in seen[-1]
+    assert 'source' not in seen[-1]
+    assert any(e[0]=='choose_request' for e in events)
+    assert f.phase=='paused'
+
+
+def test_backend_binding_does_not_guess_or_modify_model_reply():
+    m=module();g=graph();c=g['controls'][1]
+    c['proposal']['bbox']={'left':10,'top':10,'right':30,'bottom':30}
+    q=m.assemble_region_choice(ROOT,g,'o2','r2')
+    p={'target':'Settings','action':'tap','x':20,'y':20}
+    original=deepcopy(p)
+    assert m.bind_action_target(q,p)['control_ref']=='c2'
+    assert p==original
+    assert m.bind_action_target(q,{**p,'target':'Help'})['status']=='unresolved'
+    assert m.bind_action_target(q,{**p,'x':80})['status']=='unresolved'
+    q['backend_candidates'].append({**deepcopy(c),'id':'c3'})
+    assert m.bind_action_target(q,p)['status']=='unresolved'
+
+
+def test_unresolved_binding_pauses_before_delivery():
+    m=module();g=graph()
+    f=m.StepwiseFlow(lambda role,q:{'target':'Unknown','action':'tap','x':1,'y':1},
+                    lambda q:pytest.fail('must not deliver'),lambda *args:None)
+    f.observe({});f.choose_from_graph(ROOT,g,'o2','r2')
+    assert f.phase=='paused' and f.binding['status']=='unresolved'
+    with pytest.raises(ValueError):f.execute(lambda p:True)
+
+
+def test_stage_catalog_keeps_discovery_out_of_action_selection():
+    import json
+    pr=ROOT/'遍历prompt'
+    stages={p.stem:json.loads(p.read_text()) for p in (pr/'流程').glob('*.json')}
+    assert len(stages)==3
+    for stage in stages.values():
+        assert all((pr/p).is_file() for p in stage['parts'])
+        assert (pr/stage['schema']).is_file()
+    action=stages['02_动作选择']
+    assert not any(p.startswith('区块识别/') for p in action['parts'])
+    assert '任务/首屏观察.prompt' not in action['parts']
+    assert '任务/选择探索入口.prompt' not in stages['01_发现']['parts']

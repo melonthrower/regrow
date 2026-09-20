@@ -40,10 +40,10 @@ def main():
     report = '\n'.join([
         '# 框架生成的区块选择请求',
         '', '这是保存图的离线请求组装，没有发送模型请求，也没有执行GUI动作。',
-        '固定内容按 fixed/ 中各文件顺序拼接为 system.prompt；图字段经 assemble_region_choice 生成 dynamic.prompt，追加回复引用表得到 user.prompt。输出合同保持现有选择探索入口.schema。',
+        '固定内容按 fixed/ 中各文件顺序拼接为 system.prompt；图字段经 assemble_region_choice 生成 dynamic.prompt，直接作为 user.prompt，不附编号表。输出schema仅包含目标描述、动作及结果预期等字段，不要求编号。',
         '[固定指令](system.prompt) · [动态历史](dynamic.prompt) · [完整用户输入](user.prompt) · [进度](progress.json) · [实际附图](attached-frame.png)',
         '', '进度分母为本次观察里属于当前区块的已登记控件；不等于所有操作或完整功能清单。未提供动作列表时无记录数为null。completion始终not_assessed，本次未实现区块完成判定。',
-        '模型结果原文保留来源；本次图中的背景输入阻断仍未验证。稳定ID只在回复引用表及机器来源中出现，不替换现有回复schema。',
+        '模型结果原文保留来源；本次图中的背景输入阻断仍未验证。稳定ID只在后台候选和机器来源中保存，不发送给模型。',
         '', '生成命令：', '```sh',
         f'python3 experiments/clock_manual_20260919/render_region_context.py {args.graph} {args.observation} {args.region} {args.output}',
         '```', '重新运行时必须使用新的输出目录，原输出不覆盖。',

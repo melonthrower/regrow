@@ -12,6 +12,7 @@ from register_update import read, write_json
 
 import discovery_step
 import jsonschema
+import progress
 
 
 ADB='/data/shenghonghui/android-sdk/platform-tools/adb'
@@ -30,6 +31,8 @@ class RecoveryRun:
     def save(self):write_json(self.ledger,self.account)
 
     def adb(self, argv):
+        if argv[:2]==['shell','input']:progress.detail('执行设备动作：'+argv[2])
+        elif argv[:3]==['shell','am','force-stop']:progress.detail('重启目标应用，保留数据')
         return subprocess.run([ADB,'-s',self.device,*argv],capture_output=True,timeout=30)
 
     def screenshot(self,path):
@@ -47,6 +50,7 @@ class RecoveryRun:
         return episode,records
 
     def call(self,request):
+        progress.request(request)
         if self.account['http_started']>=self.account['max_http']:raise ValueError('HTTP budget exhausted')
         number=max([int(p.name) for p in (self.run/'calls').iterdir() if p.name.isdigit()]+[0])+1
         call=f'{number:04d}';folder=self.run/'calls'/call;folder.mkdir()
@@ -60,11 +64,13 @@ class RecoveryRun:
         result=subprocess.run([sys.executable,str(self.run/'call_once.py'),call],capture_output=True,timeout=210)
         (folder/'transport.log').write_bytes(result.stdout+result.stderr)
         result.check_returncode()
+        progress.detail('回复已收到，框架校验与登记中')
         return call,read(folder/'response.json')
 
     def run_episode(self):
         import recover_loop
-        result=recover_loop.run(self.root,self,self.ledger.parent,self.call)
+        with progress.round_status(self.run,self.ledger.parent):
+            result=recover_loop.run(self.root,self,self.ledger.parent,self.call)
         self.account['status']=result['status'];self.save();return result
 
 

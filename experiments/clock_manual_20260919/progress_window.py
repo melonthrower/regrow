@@ -1,0 +1,91 @@
+"""Serve a read-only traversal monitor beside the existing Android mirror."""
+import argparse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import secrets
+import subprocess
+import sys
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import urlopen
+import progress
+
+
+class RoundRunner:
+    def __init__(self,run,launch=subprocess.Popen):
+        self.run=Path(run).resolve();self.launch=launch;self.child=None;self.output=None;self.lock=threading.Lock()
+
+    def status(self):
+        session={}
+        if self.output and (self.output/'session.json').exists():session=progress.read(self.output/'session.json')
+        return {'running':self.child is not None and self.child.poll() is None,
+                'exit_code':None if self.child is None else self.child.poll(),
+                'pause_requested':bool(self.output and self.output.with_suffix('.pause').exists()),
+                'session_status':session.get('status'),'mode':session.get('mode')}
+
+    def pause(self):
+        with self.lock:
+            if not self.status()['running']:raise RuntimeError('No running session')
+            self.output.with_suffix('.pause').write_text('Pause after current round\n')
+            return self.status()
+
+    def start(self,mode='step'):
+        if mode not in ('step','auto'):raise ValueError('invalid run mode')
+        with self.lock:
+            if self.status()['running'] or progress.snapshot(self.run)['status']=='running':
+                raise RuntimeError('已有遍历回合正在运行')
+            parent=self.run/'step_rounds';parent.mkdir(exist_ok=True)
+            name=datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S')+'-'+uuid.uuid4().hex[:8]
+            self.output=parent/name
+            argv=[sys.executable,str(Path(__file__).with_name('run_progress_session.py')),str(self.run),str(self.output),mode]
+            (parent/(name+'.launch.json')).write_text(json.dumps({'argv':argv,'cwd':str(Path(__file__).parent)},ensure_ascii=False,indent=2))
+            with (parent/(name+'.log')).open('xb') as log:
+                self.child=self.launch(argv,stdout=log,stderr=subprocess.STDOUT,cwd=Path(__file__).parent,start_new_session=True)
+            return self.status()
+
+
+def server(run,mirror,port=0,runner=None):
+    parsed=urlsplit(mirror)
+    if parsed.scheme!='http' or parsed.hostname not in ('localhost','127.0.0.1') or parsed.username or parsed.password:
+        raise ValueError('mirror must be a local HTTP origin')
+    mirror=f'http://127.0.0.1:{parsed.port or 80}'
+    runner=runner or RoundRunner(run);token=secrets.token_urlsafe(32)
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            path=urlsplit(self.path).path
+            try:
+                if path=='/':body=Path(__file__).with_name('progress_window.html').read_text().replace('__RUN_TOKEN__',token).encode();mime='text/html; charset=utf-8'
+                elif path=='/progress.json':
+                    value=progress.snapshot(run);value['runner']=runner.status()
+                    if value['runner']['running'] and value['status']!='running':
+                        value.update(status='running',phase=None,phase_label=None,current_task=None,detail='本轮正在启动或收尾')
+                    body=json.dumps(value,ensure_ascii=False).encode();mime='application/json; charset=utf-8'
+                elif path=='/frame.png':
+                    with urlopen(mirror+'/frame.png',timeout=20) as response:body=response.read()
+                    mime='image/png'
+                else:self.send_error(404);return
+                self.send_response(200);self.send_header('Content-Type',mime);self.send_header('Cache-Control','no-store')
+                self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+            except (OSError,ValueError,KeyError):self.send_error(503,'Data temporarily unavailable')
+        def do_POST(self):
+            path=urlsplit(self.path).path
+            if path not in ('/next','/start','/pause'):self.send_error(404);return
+            if self.headers.get('X-Run-Token')!=token:self.send_error(403);return
+            try:
+                result=runner.pause() if path=='/pause' else runner.start('auto' if path=='/start' else 'step')
+            except RuntimeError:self.send_error(409,'A traversal round is already running');return
+            except (OSError,ValueError,KeyError):self.send_error(503,'Could not start traversal');return
+            body=json.dumps(result).encode();self.send_response(202);self.send_header('Content-Type','application/json')
+            self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
+        def log_message(self,*args):pass
+    return ThreadingHTTPServer(('127.0.0.1',port),Handler)
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('run',type=Path);parser.add_argument('mirror')
+    args=parser.parse_args();app=server(args.run.resolve(),args.mirror)
+    print(json.dumps({'url':f'http://127.0.0.1:{app.server_port}/','run':str(args.run.resolve())}),flush=True)
+    app.serve_forever()

@@ -14,8 +14,10 @@ import jsonschema
 from action_commands import commands,execute as execute_action,validate as validate_action
 import region_functions
 import recover_loop
+import progress
 
 
+@progress.tracked
 def run_step(root,run,out):
     root,run,out=Path(root).resolve(),Path(run).resolve(),Path(out).resolve()
     out.mkdir(parents=True,exist_ok=False)

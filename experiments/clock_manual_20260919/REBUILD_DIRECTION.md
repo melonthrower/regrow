@@ -46,3 +46,11 @@ stepwise_flow.region_records 从真实graph_snapshots/0002物化region_records/0
 动作选择任务prompt仅增加有文字入口的target保留原语言和拼写、不翻译改写；无文字时仍描述图标。沿用现有后台关联，没有为通过样例放宽规则。call0005使用新鲜frame_00006，1次Luna medium调用（HTTP200，5.50秒），原样输出Privacy policy，tap(700,650)，bind_action_target唯一关联r0003/c0010。编号没有发送或由模型返回；本轮0GUI，没有验证实际跳转或返回，同名/纯图标泛化未验证。图、旧原答及进度未更改。
 
 验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python experiments/clock_manual_20260919/luna_runs/clock_region_20260919_01/calls/0005/verify.py`，schema、原样名称、模型输入输出无ID、后台匹配与源图不变断言全部通过，详情同目录verification.json。只改prompt，复用上轮已通过的匹配实现；未机械重跑未改代码的离线测试。
+
+## 2026-09-20 更新prompt验证（不推进下一动作）
+
+新增独立固定片段 更新/动作后观察与状态更新.prompt 和 输出格式/动作后更新.schema。复用证据边界、前景、区块、控件、裁剪指令；替代候选不拼接动作选择/返回指令，不追加额外流水线阶段。既有03结果清单暂未切换：先验证更新内容，再讨论统一接线，不能将旧结果物化器宣称为已支持新字段。
+
+call0007重放a0002真实前后图、实际回执和动作前graph0002历史；未提供call0006结论或验收答案，未执行新动作。Luna输出external_app、goal_status=unverified、保留溢出菜单、Privacy policy已执行，其余4入口待探、region_completion=incomplete；regions/controls为空，交接摘要无下一步建议。界面范围与工作区块分开；不可见不删除历史，不把外部前景空清单当完成。更新候选使用名称而非持久ID，旧节点匹配仍需后台接线；同名歧义不在本次验收范围。
+
+验证命令：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python experiments/clock_manual_20260919/luna_runs/clock_region_20260919_01/calls/0007/verify.py`。schema、实际动作、4个剩余入口、名称、原始证据不变与外部区块隔离断言通过；人工核对截图/原答支持所述结论且无下一动作建议。新增1模型HTTP（200，10.15秒）、0GUI，累计7调用/2动作。没有重复生成观察或动作边，旧graph0003及call0006原样保留，新答仅保存为更新候选。单个应用外样例通过，不代表同应用更新、返回、同名或完整pipeline验证。当前继续停在更新步。

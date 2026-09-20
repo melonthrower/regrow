@@ -1,0 +1,391 @@
+{
+  "type": "object",
+  "properties": {
+    "foreground": {
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "uncertainty": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "description",
+        "evidence",
+        "uncertainty"
+      ],
+      "additionalProperties": false
+    },
+    "regions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "parent_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "本轮regions数组0起始父行号；无父级为null。不是跨图身份ID。"
+          },
+          "description": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "bbox": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "left": {
+                    "type": "integer"
+                  },
+                  "top": {
+                    "type": "integer"
+                  },
+                  "right": {
+                    "type": "integer"
+                  },
+                  "bottom": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previous_name": {
+            "type": "string",
+            "description": "已有对象的名称/文字；新对象为空；同名不证明身份。"
+          }
+        },
+        "required": [
+          "name",
+          "parent_index",
+          "description",
+          "reason",
+          "bbox",
+          "previous_name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "controls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "region_index": {
+            "type": "integer",
+            "description": "唯一直接所属Region的0起始行号"
+          },
+          "text": {
+            "type": "string"
+          },
+          "icon_appearance": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "possible_operation": {
+            "type": "string"
+          },
+          "uncertainty": {
+            "type": "string"
+          },
+          "bbox": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "left": {
+                    "type": "integer"
+                  },
+                  "top": {
+                    "type": "integer"
+                  },
+                  "right": {
+                    "type": "integer"
+                  },
+                  "bottom": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "icon_bbox": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "left": {
+                    "type": "integer"
+                  },
+                  "top": {
+                    "type": "integer"
+                  },
+                  "right": {
+                    "type": "integer"
+                  },
+                  "bottom": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previous_name": {
+            "type": "string",
+            "description": "已有对象的名称/文字；新对象为空；同名不证明身份。"
+          }
+        },
+        "required": [
+          "region_index",
+          "text",
+          "icon_appearance",
+          "state",
+          "possible_operation",
+          "uncertainty",
+          "bbox",
+          "icon_bbox",
+          "previous_name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "excluded": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "description",
+          "reason"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "uncertainties": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "action_result": {
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "observed_effect",
+            "no_effect",
+            "uncertain"
+          ]
+        },
+        "evidence": {
+          "type": "string"
+        },
+        "goal_status": {
+          "type": "string",
+          "enum": [
+            "achieved",
+            "not_achieved",
+            "unverified"
+          ]
+        }
+      },
+      "required": [
+        "status",
+        "evidence",
+        "goal_status"
+      ],
+      "additionalProperties": false
+    },
+    "previous_regions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "retained_interactive",
+              "changed_interactive",
+              "visible_background_blocked",
+              "not_visible",
+              "uncertain"
+            ]
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "evidence",
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "current_context": {
+      "type": "object",
+      "properties": {
+        "scope": {
+          "type": "string",
+          "enum": [
+            "target_app",
+            "external_app",
+            "system",
+            "uncertain"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "scope",
+        "description",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "working_context": {
+      "type": "object",
+      "properties": {
+        "region_name": {
+          "type": "string"
+        },
+        "preserve_record": {
+          "type": "boolean"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "region_name",
+        "preserve_record",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "exploration_update": {
+      "type": "object",
+      "properties": {
+        "entry_name": {
+          "type": "string"
+        },
+        "attempt_status": {
+          "type": "string",
+          "enum": [
+            "executed",
+            "not_executed",
+            "uncertain"
+          ]
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "remaining_entries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "region_completion": {
+          "type": "string",
+          "enum": [
+            "incomplete",
+            "complete",
+            "unverified"
+          ]
+        },
+        "evidence": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "entry_name",
+        "attempt_status",
+        "outcome",
+        "remaining_entries",
+        "region_completion",
+        "evidence"
+      ],
+      "additionalProperties": false
+    },
+    "handoff_summary": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "foreground",
+    "regions",
+    "controls",
+    "excluded",
+    "uncertainties",
+    "action_result",
+    "previous_regions",
+    "current_context",
+    "working_context",
+    "exploration_update",
+    "handoff_summary"
+  ],
+  "additionalProperties": false
+}

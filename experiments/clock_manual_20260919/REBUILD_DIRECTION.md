@@ -18,3 +18,13 @@
 stepwise_flow.region_records 从真实graph_snapshots/0002物化region_records/0002/r0001.json等三份文件。r0001.transitions包含c0001/a0001→r0003；r0002只有背景状态提案，无transition；r0003.reached_by引用r0001，transitions为空。图与动作语义未经人工暗改，原模型不确定性保留。
 
 这只是新内核中的工作记录视图和已有阶段顺序，并非已完成新运行内核；模型输入构造、跨轮历史、GUI执行和物化尚未统一到一个实机入口。下一次流程接线以实际3份模型请求/原答及1次动作的基线为准，不能无声明改变模型任务或插入调用。返回、Region复用、滚动等行为等待逐步实走后设计，不先重写庞大调度器。
+
+## 2026-09-20 区块历史请求组装
+
+已实现 `stepwise_flow.assemble_region_choice`，`StepwiseFlow.choose_from_graph` 在选择阶段调用它并保存 choose_request，再进入原 choose。独立入口 `render_region_context.py <graph> <observation> <region> <new-output>` 调用同一个组装函数，离线导出固定片段、动态历史、完整请求、原回复schema、进度、来源图和截图；无API/GUI。本次真实图输出在 records/008_region_context_20260920_01。
+
+固定提示复用证据边界、单步动作建议、选择探索入口，新增独立的历史上下文/区块探索披露.prompt。动态内容来自指定观察的直属控件、截止该观察的动作、进入边、动作结果及不确定性原文。正文用名称，回复引用表仍用现有control_ref/region_ref，不增加别名回复协议。它读取本试验图合同，不支持旧modular账本；未统一实机适配器。
+
+进度只统计本观察已登记入口：有执行回执、有模型可见变化、有未确认尝试、所提供图无记录。不同状态计数可能重叠；重复动作不重复计算入口。动作记录未提供时无记录数为null，无法确定进度。区块完成始终未评估；功能/目标区块完成未实现，不能据计数宣称全覆盖。清单外、其他观察未可见控件不在当前分母。不会替用户虚构三个菜单项已探索的历史。
+
+验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_stepwise_context.py tests/test_region_stepwise_flow.py -q --basetemp artifacts/tmp_tests/region_context_20260920_01/green2`，12 passed。首次测试暴露夹具只增加区块而未声明控件在本次观察可见，修正夹具后通过；保留各轮日志。保存图实际组装得菜单5入口/0有执行回执/5无动作记录。仅离线执行，不是模型效果或实机遍历验收。

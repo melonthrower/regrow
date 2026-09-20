@@ -60,6 +60,9 @@ def request(root,job,context):
              '执行状态':'动作已执行，只能修复登记，禁止重做动作' if job.get('attempt') else '本步骤未执行动作',
              '本次修复历史':job['history'],'补充观察':job.get('supplements',[]),
              '图片说明':'前面的图片仍为原请求证据；追加图片仅用于稍后的补充观察，不能代替原动作后图。'}
+    if original.get('needs_task_inspection'):
+        dynamic['当前前置缺口']='原任务控件缺少已登记的当前定位，点击坐标或改写名称不能补齐登记。请选择observe定向观察原任务控件，或defer保留缺口；补定位成功后回正常动作选择。'
+        dynamic['原任务']=original.get('source',{}).get('task_name')
     text=json.dumps(dynamic,ensure_ascii=False,indent=2)
     frames=list(original.get('screenshots',[]))+[s['image'] for s in job.get('supplements',[])]
     return {**original,'role':'step_correction','stage':'step_correction','original_request':deepcopy(original),
@@ -83,14 +86,14 @@ class Runner:
             raise Paused('task_deferred' if decision['next'] else 'task_blocked',reason)
         job.update(status='blocked',error=reason);self.save(job);raise Paused('correction_blocked',reason)
 
-    def defer_unlocated(self,q,reason):
+    def repair_unlocated(self,q,reason):
         if pending(self.run):raise Paused('correction_blocked','先处理已有待修复步骤')
         key=uuid.uuid4().hex
         job={'path':f'repair_episodes/{key}/episode.json','stage':'action','request':deepcopy(q),'attempt':None,
-             'status':'repair','repairs':0,'observations':1,'history':[{'framework':reason}],
+             'status':'repair','repairs':0,'observations':0,'history':[{'framework':reason}],
              'seen':[],'supplements':[],'error':reason}
         self.save(job);atomic(self.run/'pending_step.json',{'episode':job['path']})
-        self.stop(job,reason)
+        return self.perform('action')
 
     def reject_action(self,q,candidate,ref,reason):
         if pending(self.run):raise Paused('correction_blocked','已有步骤待修复')
@@ -119,7 +122,11 @@ class Runner:
                 return job
             if job['status']=='observe':
                 if self.available()<1:raise Paused('repair_pending','等待下一轮额度补观察')
-                try:self.adapters.observe(self,job)
+                localization=job['request'].get('needs_task_inspection',False)
+                try:
+                    self.adapters.observe(self,job)
+                    if localization and job['request'].get('action_ready'):
+                        job['status']='initial';self.save(job);continue
                 except (ValueError,jsonschema.ValidationError) as error:
                     job['error']=diagnostic(error);job['history'].append({'observation_error':diagnostic(error)})
                 job['status']='repair';self.save(job);continue

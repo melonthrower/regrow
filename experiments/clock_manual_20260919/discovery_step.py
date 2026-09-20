@@ -222,6 +222,21 @@ def run_stage(root,run,call,repair=None):
     raise ValueError('discovery remains unresolved; inspect saved evidence')
 
 
+def focus_task(records,state,q):
+    """Carry the bound task into observation, independently of batch scan progress."""
+    source=q.get('source',{});rid=source.get('region')
+    if rid not in records:return
+    region=records[rid]
+    task=region.get('tasks',{}).get(source.get('task_name'),{})
+    cid=task.get('control')
+    state['inspection_region']=rid
+    state.pop('discovery_mode',None)
+    if cid in region.get('controls',{}):
+        state['required_control']=cid
+        state['correction_context']='请定位原任务「'+source['task_name']+'」的控件「'+region['controls'][cid]['name']+'」，核对是否可见并登记当前定位。'
+    else:state.pop('required_control',None)
+
+
 def rediscover(run, q, reason):
     """One inspection per unchanged frame/Region/action; guard survives resume."""
     _,_,state=load(run)
@@ -233,6 +248,6 @@ def rediscover(run, q, reason):
         state.update(next_action_mode='discover',phase='awaiting_discovery',pending_frame=frame,
                      inspection_region=rid,reason='task_registration_needs_observation',
                      correction_context=reason)
-        state.pop('required_control',None);state.pop('discovery_mode',None)
+        focus_task(records,state,q)
     publish(run,'task-inspection-'+key[:12],mutate)
     return True

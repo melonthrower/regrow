@@ -23,6 +23,8 @@ def accept(root,run,job):
     if stage=='function_registration':return helper('region_functions').commit(root,run,ref)
     if stage=='update':return helper('register_update').commit_update(root,run,None,ref,job['attempt'])
     if stage=='action':
+        if job['request'].get('needs_task_inspection'):
+            raise ValueError('原任务控件缺少已登记的当前定位；请选择observe补定位，提交坐标或改写名称不能代替发现登记')
         q,proposal=helper('step_repair').submission(run,ref)
         jsonschema.validate(proposal,q['response_schema']);helper('action_commands').validate(proposal)
         binding=helper('stepwise_flow').bind_action_target(q,proposal)
@@ -67,7 +69,9 @@ def refresh(root,run,job):
         for key in ('region','task_name','task_region','return_to'):
             if q.get('source',{}).get(key)!=old.get('source',{}).get(key):raise ValueError('补观察改变了原动作任务；保留原任务等待定位')
         if not q.get('action_ready'):raise ValueError('原动作任务仍未定位')
-        q['role']='action_selection';return q
+        frame=state['observation']['image']
+        q.update(role='action_selection',screenshots=[frame],image_refs=[frame])
+        return q
     # Preserve original before/after frames, source binding, task and receipt.
     q=deepcopy(old)
     text=old['user_prompt']+'\n核对后的相关记录：\n'+json.dumps(context(run,job),ensure_ascii=False)
@@ -104,12 +108,13 @@ def observe(runner,job):
     if not frame.exists():runner.screenshot(frame)
     _,records,state=discovery.load(runner.run)
     local=deepcopy(state);local['inspection_region']=job['request'].get('source',{}).get('region') or state.get('working_region')
+    discovery.focus_task(records,local,job['request'])
     snapshot,_,_=discovery.load(runner.run)
     for rid,r in records.items():
         for v in r['observations']+[v for c in r['controls'].values() for v in c['observations']]:
             if v.get('image'):v['image']=str((snapshot/'regions'/rid/v['image']).resolve())
     q=discovery.prepare(runner.root,records,local,str(frame.resolve()))
-    dynamic=json.loads(q['user_prompt']);dynamic['待核对问题']=job['observation_question']
+    dynamic=json.loads(q['user_prompt']);dynamic['待核对问题']=job['observation_question']+'\n'+local.get('correction_context','')
     dynamic['用途']='补充观察，不推断原动作效果；输出后回到原失败步骤'
     manifest=reg.read(runner.run/'run_manifest.json') if (runner.run/'run_manifest.json').exists() else {}
     dynamic['目标应用']=manifest.get('app','')

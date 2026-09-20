@@ -100,11 +100,13 @@ def test_registration_gap_prevents_false_completion_and_reproposal(tmp_path):
     assert not tasks().coverage(region)['complete']
 
 
-def test_unlocated_fallback_does_not_need_another_model_call(tmp_path):
+def test_unlocated_failure_calls_correction_before_deferring(tmp_path):
     run,q,d=setup(tmp_path);m=repair()
-    runner=m.Runner(ROOT,run,lambda q:pytest.fail('no model call'),None,lambda:6)
-    with pytest.raises(m.Paused) as e:runner.defer_unlocated(q,'补定位仍失败')
+    calls=Calls(run,[answer('defer')])
+    runner=m.Runner(ROOT,run,calls,None,lambda:6)
+    with pytest.raises(m.Paused) as e:runner.repair_unlocated(q,'定位失败')
     assert e.value.status=='task_deferred'
+    assert len(calls.requests)==1 and calls.requests[0]['role']=='step_correction'
     assert d.load(run)[1]['r1']['tasks']['Settings']['status']=='pending'
 
 
@@ -147,3 +149,48 @@ def test_auto_session_continues_after_deferral(tmp_path,monkeypatch):
         (out/'result.json').write_text(json.dumps({'status':'task_deferred' if len(calls)==1 else 'task_blocked'}))
     result=run_progress_session.run_session(ROOT,tmp_path,tmp_path/'session','auto',step=step)
     assert len(calls)==2 and result['last_result']=='task_blocked'
+
+
+def test_targeted_inspection_ignores_exhausted_scan_cursor(tmp_path):
+    run,q,d=setup(tmp_path)
+    _,records,state=d.load(run)
+    state['control_scan']={'r1':99}
+    d.focus_task(records,state,q)
+    assert state['required_control']=='c1'
+    assert state['inspection_region']=='r1'
+    assert 'Policy' in state['correction_context']
+    assert state['control_scan']['r1']==99  # targeted lookup overrides cursor, not global reset
+
+
+def test_unlocated_request_explains_observation_prerequisite(tmp_path):
+    run,q,d=setup(tmp_path);q['needs_task_inspection']=True
+    m=repair();calls=Calls(run,[answer('defer')])
+    with pytest.raises(m.Paused):m.Runner(ROOT,run,calls,None,lambda:6).repair_unlocated(q,'未定位')
+    dynamic=json.loads(calls.requests[0]['user_prompt'])
+    assert 'observe' in dynamic['当前前置缺口']
+    assert dynamic['原任务']=='Policy'
+
+
+def test_localization_observation_returns_to_normal_action_selection(tmp_path,monkeypatch):
+    run,q,d=setup(tmp_path);q['needs_task_inspection']=True
+    m=repair();calls=Calls(run,[answer('observe'),{}]);runner=m.Runner(ROOT,run,calls,None,lambda:6)
+    def observed(runner,job):
+        job['request'].pop('needs_task_inspection')
+        job['request']['action_ready']=True
+        job['observations']+=1
+    monkeypatch.setattr(runner.adapters,'observe',observed)
+    monkeypatch.setattr(runner.adapters,'accept',lambda *args:{'accepted':True})
+    result=runner.repair_unlocated(q,'未定位')
+    assert result['repairs']==1 and result['observations']==1
+    assert len(calls.requests)==2 and calls.requests[1].get('role')!='step_correction'
+
+
+def test_action_refresh_preserves_current_observation_image(tmp_path,monkeypatch):
+    run,q,d=setup(tmp_path);m=tasks().helper('repair_stages')
+    import types
+    state={'observation':{'image':'fresh-observation.png'}}
+    refreshed={'source':q['source'],'action_ready':True}
+    helper=m.helper
+    monkeypatch.setattr(m,'helper',lambda name:types.SimpleNamespace(load=lambda run:(None,{},state)) if name=='discovery_step' else types.SimpleNamespace(assemble_current_context=lambda *a:refreshed) if name=='stepwise_flow' else helper(name))
+    actual=m.refresh(ROOT,run,{'stage':'action','request':q})
+    assert actual['screenshots']==actual['image_refs']==['fresh-observation.png']

@@ -103,6 +103,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
               'before_image':images[0],'after_image':images[1],'selection_call':dispatch['source_call'],
               'result_call':call_ref,'delivery':'executed_receipt_zero'}
     source, control = edge['source_region'], edge['source_control']
+    working_ref=binding.get('working_region',source) if not recovery_info and not edges else source
     before=next((o for o in graph['observations'] if o['id']==edge['before_observation']),None)
     current=run/'knowledge_current.json'
     if before is None and current.exists():
@@ -153,7 +154,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
         raise ValueError('action source control is missing from its Region')
     owner = records[source]
     working = unique(records.values(),reply['working_context']['region_name'],lambda r:r['name'])
-    if working['id']!=source or not reply['working_context']['preserve_record']:
+    if working['id']!=working_ref or not reply['working_context']['preserve_record']:
         raise ValueError('working Region changed or was discarded without an accepted mapping')
     episode=None
     if recovery_info:
@@ -178,40 +179,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
         region_changes.append({'region':r['id'],'state':item['state'],'evidence':item['evidence']})
 
 
-    # Materialize new/changed model candidates; exact previous names only.
-    # Unknown or ambiguous identities stop publication instead of guessing.
-    next_r=max([int(k[1:]) for k in records]+[0])+1
-    next_c=max([int(k[1:]) for r in records.values() for k in r['controls']]+[0])+1
-    region_refs=[]
-    for i,p in enumerate(reply['regions']):
-        if p['parent_index'] is not None and not (0<=p['parent_index']<len(reply['regions']) and p['parent_index']!=i):
-            raise ValueError('invalid parent Region index')
-        if p['previous_name']:
-            r=unique(records.values(),p['previous_name'],lambda r:r['name'])
-            ref=r['id']
-        else:
-            ref=f'r{next_r:04d}';next_r+=1
-            r=flow.new_region(ref,p['name'],p['description'])
-            records[ref]=r
-        r['name']=p['name'];r['description']=p['description']
-        r['observations'].append(flow.region_observation(p,{'source_call':call_ref,
-            'source_field':f'/regions/{i}','observation':edge['after_observation']}))
-        region_refs.append(ref)
-    if len(set(region_refs))!=len(region_refs):
-        raise ValueError('same Region reported twice')
-    for i,p in enumerate(reply['regions']):
-        records[region_refs[i]]['parent_region'] = region_refs[p['parent_index']] if p['parent_index'] is not None else None
-    for i,p in enumerate(reply['controls']):
-        if not 0<=p['region_index']<len(region_refs):raise ValueError('invalid control owner index')
-        r=records[region_refs[p['region_index']]]
-        if p['previous_name']:
-            ref=unique(r['controls'],p['previous_name'],lambda k:label(r['controls'][k]))
-        else:
-            ref=f'c{next_c:04d}';next_c+=1
-        c=r['controls'].setdefault(ref,{'name':flow.control_name(p),'observations':[],'action_refs':[]})
-        c['name']=flow.control_name(p)
-        c['observations'].append(flow.control_observation(p,{'source_call':call_ref,
-            'source_field':f'/controls/{i}','observation':edge['after_observation']}))
+    region_refs=materialize_regions(records,reply,call_ref,edge['after_observation'])
 
     a=rebase(flow.action_record(edge),run,snapshot/f'regions/{source}')
     a['result']=deepcopy(reply['action_result'])
@@ -241,7 +209,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     flow.index_actions(records)
     attach_execution(records,run)
     state={'update_status':'committed','update_digest':digest,'source_call':call_ref,'attempt':attempt_ref,
-           'working_region':source,'interactive_regions':region_refs,'last_action_result':{'region':source,'action':attempt_ref},
+           'working_region':working_ref,'interactive_regions':region_refs,'last_action_result':{'region':source,'action':attempt_ref},
            'next_action_mode':branch['next_action_mode'],'reason':branch['reason'],
            'handoff_summary':reply['handoff_summary'],'phase':'ready_for_next_action',
            'execution_status':'not_started',
@@ -253,37 +221,13 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     if episode is not None:
         state['recovery']='recovery.json'
         state['last_action_result']={'recovery':'recovery.json','action':attempt_ref}
-        if episode['status'] in ('paused','review_result','review_execution'):
+        if episode['status'] in ('paused','review_result','review_execution','discover'):
             state['next_action_mode']=episode['status']
 
     snapshot.parent.mkdir(parents=True,exist_ok=True)
     temp=Path(tempfile.mkdtemp(prefix='.pending-',dir=snapshot.parent))
     try:
-        # Existing images remain referenced. New reliable boxes are saved below
-        # their Region, with source metadata in that same Region JSON.
-        def crop(r, name, box):
-            if box is None:return None
-            from PIL import Image
-            source_image=run/edge['after_image']
-            with Image.open(source_image) as image:
-                xy=[box[k] for k in ('left','top','right','bottom')]
-                if not (0<=xy[0]<xy[2]<=image.width and 0<=xy[1]<xy[3]<=image.height):
-                    raise ValueError('crop box outside source frame')
-                relative=f'images/{call_ref}/{name}.png';dest=temp/f"regions/{r['id']}"/relative
-                dest.parent.mkdir(parents=True,exist_ok=True);image.crop(xy).save(dest)
-            return {'image':relative,'source_image':os.path.relpath(source_image,snapshot/f"regions/{r['id']}"),'source_call':call_ref}
-        for ref in region_refs:
-            r=records[ref];v=r['observations'][-1]
-            proposal=reply['regions'][int(v['evidence']['source_field'].split('/')[-1])]
-            visual=crop(r,'region',proposal['bbox'])
-            if visual:v.update(image=visual['image'],source_image=visual['source_image'])
-            for cid,c in r['controls'].items():
-                v=c['observations'][-1]
-                if v['evidence'].get('source_call')==call_ref:
-                    proposal=reply['controls'][int(v['evidence']['source_field'].split('/')[-1])]
-                    visual=crop(r,cid,proposal['bbox']);icon=crop(r,cid+'_icon',proposal['icon_bbox'])
-                    if visual:v.update(image=visual['image'],source_image=visual['source_image'])
-                    if icon:v.update(icon_image=icon['image'],source_image=icon['source_image'])
+        save_region_images(records,region_refs,reply,call_ref,run,edge.get('after_image'),snapshot,temp)
         for ref,r in records.items():write_json(temp/f'regions/{ref}/region.json',r)
         write_json(temp/'runtime_state.json',state)
         if episode is not None:write_json(temp/'recovery.json',episode)
@@ -296,6 +240,74 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
         if temp.exists():shutil.rmtree(temp)  # Only this invocation's unpublished staging directory.
         raise
     return pointer
+
+
+def materialize_regions(records, reply, call_ref, observation):
+    flow=sibling('stepwise_flow')
+    # Materialize new/changed model candidates; exact previous names only.
+    # Unknown or ambiguous identities stop publication instead of guessing.
+    next_r=max([int(k[1:]) for k in records]+[0])+1
+    next_c=max([int(k[1:]) for r in records.values() for k in r['controls']]+[0])+1
+    region_refs=[]
+    for i,p in enumerate(reply['regions']):
+        if p['parent_index'] is not None and not (0<=p['parent_index']<len(reply['regions']) and p['parent_index']!=i):
+            raise ValueError('invalid parent Region index')
+        if p['previous_name']:
+            r=unique(records.values(),p['previous_name'],lambda r:r['name'])
+            ref=r['id']
+        else:
+            ref=f'r{next_r:04d}';next_r+=1
+            r=flow.new_region(ref,p['name'],p['description'])
+            records[ref]=r
+        r['name']=p['name'];r['description']=p['description']
+        r['observations'].append(flow.region_observation(p,{'source_call':call_ref,
+            'source_field':f'/regions/{i}','observation':observation}))
+        region_refs.append(ref)
+    if len(set(region_refs))!=len(region_refs):
+        raise ValueError('same Region reported twice')
+    for i,p in enumerate(reply['regions']):
+        records[region_refs[i]]['parent_region'] = region_refs[p['parent_index']] if p['parent_index'] is not None else None
+    for i,p in enumerate(reply['controls']):
+        if not 0<=p['region_index']<len(region_refs):raise ValueError('invalid control owner index')
+        r=records[region_refs[p['region_index']]]
+        if p['previous_name']:
+            ref=unique(r['controls'],p['previous_name'],lambda k:label(r['controls'][k]))
+        else:
+            ref=f'c{next_c:04d}';next_c+=1
+        c=r['controls'].setdefault(ref,{'name':flow.control_name(p),'observations':[],'action_refs':[]})
+        c['name']=flow.control_name(p)
+        c['observations'].append(flow.control_observation(p,{'source_call':call_ref,
+            'source_field':f'/controls/{i}','observation':observation}))
+
+    return region_refs
+
+
+def save_region_images(records, region_refs, reply, call_ref, run, image_ref, snapshot, temp):
+    # Existing images remain referenced. New reliable boxes are saved below
+    # their Region, with source metadata in that same Region JSON.
+    def crop(r, name, box):
+        if box is None:return None
+        from PIL import Image
+        source_image=run/image_ref
+        with Image.open(source_image) as image:
+            xy=[box[k] for k in ('left','top','right','bottom')]
+            if not (0<=xy[0]<xy[2]<=image.width and 0<=xy[1]<xy[3]<=image.height):
+                raise ValueError('crop box outside source frame')
+            relative=f'images/{call_ref}/{name}.png';dest=temp/f"regions/{r['id']}"/relative
+            dest.parent.mkdir(parents=True,exist_ok=True);image.crop(xy).save(dest)
+        return {'image':relative,'source_image':os.path.relpath(source_image,snapshot/f"regions/{r['id']}"),'source_call':call_ref}
+    for ref in region_refs:
+        r=records[ref];v=r['observations'][-1]
+        proposal=reply['regions'][int(v['evidence']['source_field'].split('/')[-1])]
+        visual=crop(r,'region',proposal['bbox'])
+        if visual:v.update(image=visual['image'],source_image=visual['source_image'])
+        for cid,c in r['controls'].items():
+            v=c['observations'][-1]
+            if v['evidence'].get('source_call')==call_ref:
+                proposal=reply['controls'][int(v['evidence']['source_field'].split('/')[-1])]
+                visual=crop(r,cid,proposal['bbox']);icon=crop(r,cid+'_icon',proposal['icon_bbox'])
+                if visual:v.update(image=visual['image'],source_image=visual['source_image'])
+                if icon:v.update(icon_image=icon['image'],source_image=icon['source_image'])
 
 
 def commit_discovery(root, run, graph_ref):

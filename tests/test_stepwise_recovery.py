@@ -15,13 +15,13 @@ def outcome(op,exception='external_app',delivery='executed_receipt_zero'):
 def test_agent_can_restart_before_return_limit_and_fallback_needs_updates():
     m=module();e=episode()
     assert m.next_mode(e)=='agent'
-    assert m.select(e,{'action':'restart_app','reason':'back unsuitable','expected_change':'Clock','uncertainty':''})['action']=='restart_app'
+    assert m.select(e,{'foreground':'external_app','action':'restart_app','reason':'back unsuitable','expected_change':'Clock','uncertainty':''})['action']=='restart_app'
     e['actions']=[outcome('back')];assert m.next_mode(e)=='agent'
     e['actions'].append(outcome('back'));assert m.next_mode(e)=='automatic_restart'
     assert m.select(e,None)['action']=='restart_app'
     e['actions'].append(outcome('restart_app'));assert m.next_mode(e)=='paused'
 
-@pytest.mark.parametrize('exception,expected',[('none','recovered'),('uncertain','review_result')])
+@pytest.mark.parametrize('exception,expected',[('none','discover'),('uncertain','review_result')])
 def test_update_decides_recovery_outcome(exception,expected):
     m=module();e=episode();e['actions']=[outcome('back',exception)]
     assert m.next_mode(e)==expected

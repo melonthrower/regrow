@@ -276,7 +276,7 @@ def test_recovery_update_uses_common_registration_without_control_or_graph_edge(
     region=read_region(run,p)
     assert list(region['actions'])==['a1'] and region['transitions']==[]
     ep=json.loads((run/p['snapshot']/'recovery.json').read_text())
-    assert ep['status']=='recovered' and ep['actions'][0]['operation']=='back'
+    assert ep['status']=='discover' and ep['actions'][0]['operation']=='back'
     assert ep['trigger_attempt']=='a1'
     assert m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')==p
 

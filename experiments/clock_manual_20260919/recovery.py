@@ -5,8 +5,9 @@ import jsonschema
 
 SCHEMA={'type':'object','properties':{
     'action':{'type':'string','enum':['back','restart_app','none']},
+    'foreground':{'type':'string','enum':['target_app','external_app','uncertain']},
     'reason':{'type':'string'},'expected_change':{'type':'string'},'uncertainty':{'type':'string'}},
-    'required':['action','reason','expected_change','uncertainty'],'additionalProperties':False}
+    'required':['foreground','action','reason','expected_change','uncertainty'],'additionalProperties':False}
 
 
 def next_mode(episode):
@@ -15,7 +16,7 @@ def next_mode(episode):
     last=actions[-1]
     if last.get('delivery')!='executed_receipt_zero':return 'review_execution'
     exception=last['result']['exception']
-    if exception=='none' and last['interactive_regions']:return 'recovered'
+    if exception=='none':return 'discover'
     if exception!='external_app':return 'review_result'
     if any(a['operation']=='restart_app' for a in actions):return 'paused'
     if sum(a['operation']=='back' for a in actions)>=2:return 'automatic_restart'

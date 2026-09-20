@@ -4,12 +4,15 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
+import shutil
 import sys
 import time
 
-from register_update import read, write_json, commit_update
+from register_update import read, write_json
 from recovery import build_request, commands, next_mode, select
-from update_step import build_update_request
+import discovery_step
+import jsonschema
+from recovery import SCHEMA
 
 ADB='/data/shenghonghui/android-sdk/platform-tools/adb'
 
@@ -39,7 +42,7 @@ class RecoveryRun:
         if (snapshot/'recovery.json').exists():episode=read(snapshot/'recovery.json')
         else:
             if state['next_action_mode']!='recover_scope':raise ValueError('no committed external-app recovery')
-            ref=state['last_action_result'];episode={'trigger_attempt':ref['action'],'working_region':ref['region'],'actions':[]}
+            ref=state['last_action_result'];episode={'trigger_attempt':ref['action'],'trigger_region':ref['region'],'working_region':state['working_region'],'actions':[]}
         records={p.parent.name:read(p) for p in (snapshot/'regions').glob('*/region.json')}
         return episode,records
 
@@ -90,25 +93,52 @@ class RecoveryRun:
         return receipt
 
     def run_episode(self):
+        episode,records=self.state()
+        region=records[episode['working_region']]
+        trigger_region=records[episode.get('trigger_region',episode['working_region'])]
+        trigger=trigger_region['actions'][episode['trigger_attempt']]['result']['description']
         while True:
-            episode,records=self.state();mode=next_mode(episode)
+            frames=self.run/'recovery_frames';frames.mkdir(exist_ok=True)
+            number=max([int(p.name) for p in frames.iterdir() if p.name.isdigit()]+[0])+1
+            folder=frames/f'{number:04d}';folder.mkdir()
+            self.screenshot(folder/'before.png')
+            request=build_request(self.root,episode,self.package,region['name'],trigger,str((folder/'before.png').relative_to(self.run)))
+            choice_call,proposal=self.call(request)
+            jsonschema.validate(proposal,SCHEMA)
+            exception={'target_app':'none','external_app':'external_app','uncertain':'uncertain'}[proposal['foreground']]
+            if episode['actions']:
+                episode['actions'][-1]['result']={'exception':exception,'description':proposal['reason']}
+            self.account['episode']=deepcopy(episode);self.save()
+            if proposal['foreground']=='target_app':
+                if proposal['action']!='none':raise ValueError('returned target must hand off without another recovery action')
+                frame=str((folder/'before.png').relative_to(self.run))
+                discovery_step.await_discovery(self.run,frame,choice_call)
+                self.account['status']='awaiting_discovery';self.save()
+                # Same first-stage discovery and registration, not an action update.
+                request=discovery_step.request_from_run(self.root,self.run)
+                call,reply=self.call(request)
+                pointer=discovery_step.commit(self.root,self.run,call)
+                state=read(self.run/pointer['snapshot']/'runtime_state.json')
+                self.account['status']='discovery_complete' if state['next_action_mode']=='explore' else 'review_discovery'
+                self.save()
+                manifest=read(self.run/'run_manifest.json')
+                manifest.update(status='paused_after_discovery',next_action_mode=state['next_action_mode'],last_observation=state['observation']['id'])
+                write_json(self.run/'run_manifest.json',manifest)
+                return
+            if proposal['foreground']=='uncertain':
+                self.account.update(status='review_result',reason=proposal['reason']);self.save();return
+            mode=next_mode(episode)
             if mode not in ('agent','automatic_restart'):
                 self.account['status']=mode;self.save();return
-            number=max([int(p.name[1:]) for p in (self.run/'action_attempts').iterdir() if p.name.startswith('a') and p.name[1:].isdigit()]+[0])+1
-            attempt=f'a{number:04d}';folder=self.run/'action_attempts'/attempt;folder.mkdir()
-            self.screenshot(folder/'before.png')
-            region=records[episode['working_region']]
-            trigger=region['actions'][episode['trigger_attempt']]['result']['description']
-            choice_call=None
-            if mode=='agent':
-                request=build_request(self.root,episode,self.package,region['name'],trigger,str((folder/'before.png').relative_to(self.run)))
-                choice_call,proposal=self.call(request)
-                decision=select(episode,proposal)
-            else:decision=select(episode,None)
+            decision=select(episode,proposal)
             write_json(folder/'proposal.json',decision)
             if decision['action']=='none':
                 self.account.update(status='paused',reason=decision['reason']);self.save();return
-            # Before is the frame Luna just saw; do not execute after a changed screen.
+            observed=folder/'before.png'
+            number=max([int(p.name[1:]) for p in (self.run/'action_attempts').iterdir() if p.name.startswith('a') and p.name[1:].isdigit()]+[0])+1
+            attempt=f'a{number:04d}';folder=self.run/'action_attempts'/attempt;folder.mkdir()
+            shutil.copy2(observed,folder/'before.png')
+            write_json(folder/'proposal.json',decision)
             self.screenshot(folder/'pre_dispatch.png')
             from PIL import Image, ImageChops
             with Image.open(folder/'before.png') as before, Image.open(folder/'pre_dispatch.png') as fresh:
@@ -117,23 +147,14 @@ class RecoveryRun:
             if changed:
                 self.account.update(status='paused',reason='screen changed after decision');self.save();return
             receipt=self.execute(folder,decision,episode,choice_call)
-            self.account['attempts'].append(attempt);self.save()
+            self.account['attempts'].append(attempt)
+            episode['actions'].append({'attempt':attempt,'operation':decision['action'],'issuer':decision['issuer'],
+                'delivery':'executed_receipt_zero' if receipt['exit_code']==0 else 'delivery_exception',
+                'result':{'exception':'uncertain','description':'已投递，等待下一次前景观察'}})
+            self.account['episode']=deepcopy(episode);self.save()
             if receipt['exit_code']!=0:
                 self.account['status']='review_execution';self.save();return
-            time.sleep(2);self.screenshot(folder/'after.png')
-            dynamic={'目标应用':self.package,'任务':'核对刚完成的异常恢复动作；仍使用正常更新规则，不建议下一动作。',
-                '工作区块':region['name'],'已有区块':[{'name':r['name'],'description':r['description'],
-                    'controls':[{'name':c['name']} for c in r['controls'].values()]} for r in records.values()],
-                '本次恢复历史':[{'动作':a['operation'],'结果':a['result']} for a in episode['actions']],
-                '实际动作':{'action':decision['action'],'target':self.package,'reason':decision['reason']},'回执':receipt,
-                '登记说明':'这是系统级恢复动作，没有来源控件。exploration_update.entry_name填写本次恢复动作名称；working_context保留原工作区块。根据截图列出当前可交互区块，已知名称用previous_name关联。'}
-            request=build_update_request(self.root,dynamic,[str((folder/name).relative_to(self.run)) for name in ('before.png','after.png')])
-            update_call,reply=self.call(request)
-            pointer=commit_update(self.root,self.run,'graph_snapshots/0003.json',update_call,attempt)
-            write_json(folder/'commit.json',pointer)
-            manifest=read(self.run/'run_manifest.json');state=read(self.run/pointer['snapshot']/'runtime_state.json')
-            manifest.update(status='paused_after_recovery_update',next_action_mode=state['next_action_mode'],last_observation=state['observation']['id'])
-            write_json(self.run/'run_manifest.json',manifest)
+            time.sleep(2)
 
 
 def main():

@@ -8,7 +8,7 @@
 
 ## 1. Pipeline 与职责
 
-设计主循环：首次发现与登记 → 动作 → 观察与更新 → 动作。首次发现和动作后观察复用前景/区块/控件识别；动作后多出结果核对和历史更新，不重新清点全部已知内容。
+设计主循环：发现与登记 → 动作 → 观察与更新 → 动作；应用外异常 → 恢复确认 → 发现与登记 → 动作。恢复确认只判断目标应用前景，清空旧可交互落点并保留工作区块，禁止直接跳过发现进入动作。
 
 - Luna：视觉识别、动作建议、结果及知识增量提议；不承担持久ID分配或预算计数。
 - 程序：组织输入、分配/关联记录、投递、持久化及根据已接受状态选择下一动作模式。
@@ -82,7 +82,7 @@ call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseF
 
 ### 6.1 当前prompt与输出
 
-**已实现组装与登记；恢复复用此更新步**：[update_step.py](update_step.py)的build_update_request读取[03结果/更新清单](遍历prompt/流程/03_结果核对.json)，复用识别规则和[更新固定片段](遍历prompt/更新/动作后观察与状态更新.prompt)。本轮输出使用[动作后更新.schema](遍历prompt/输出格式/动作后更新.schema)，旧call快照不改写。
+**已实现普通动作的组装与登记；恢复后改接发现步**：[update_step.py](update_step.py)的build_update_request读取[03结果/更新清单](遍历prompt/流程/03_结果核对.json)，复用识别规则和[更新固定片段](遍历prompt/更新/动作后观察与状态更新.prompt)。本轮输出使用[动作后更新.schema](遍历prompt/输出格式/动作后更新.schema)，旧call快照不改写。
 
 输入：目标应用、此前工作区块与局部历史、实际动作、回执、前后图。输出：观察结果、区块/控件变化、工作上下文、探索更新与交接摘要。更新步不建议下一动作。
 
@@ -172,17 +172,19 @@ call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseF
 }
 ```
 
-### 7.2 单一恢复prompt与程序保底（已实现，返回样例实测）
+### 7.2 异常处理出口统一接发现与登记（已实现）
 
-[异常处理/返回目标应用.prompt](遍历prompt/异常处理/返回目标应用.prompt)是本阶段唯一固定指令。recovery.build_request每次只提供目标应用、原工作区块、触发结果、最新截图及本次异常的动作/更新历史；不披露后台ID、预算余额或其他运行历史。
+异常处理沿用一个固定prompt，每次输入当前截图和本次处理历史。Luna输出foreground=target_app/external_app/uncertain以及back/restart_app/none；target_app必须配none，停止恢复并交接发现。未返回时继续处理，两次已观察无效的back后程序覆盖下一动作使用restart_app；重启仅停止/启动目标包，不清数据，最多一次。执行未知或前景不明时暂停。无须额外调用普通更新模型枚举区块。
 
-恢复动作back/restart_app/none与普通tap输出分开。Luna可以主动重启；两次back的正常更新都确认external_app后，程序不再调用选择模型，自动走相同重启执行入口。重启仅force-stop目标包后显式启动其launcher，保留数据，不重置模拟器。同一异常最多重启一次；重启后仍external_app则暂停；uncertain/未确认投递不触发盲目重启，分别进入结果/执行核对。
+恢复动作和判断保存在执行账本及原始调用证据；不新增区块、控件观察或图边，不改写触发控件的external_app结果。新发布的运行检查点保留working_region，清空interactive_regions，next_action_mode=discover，pending_frame指向返回后的目标应用截图。历史快照和旧recovery.json仅为旧证据保留。
 
-顺序始终是恢复选择→保存pending及投递→正常更新模型→commit_update登记→下一次恢复或停止。无有效更新不执行下一动作；不把ADB退出码当已回到应用。恢复回执与前后图仍在action_attempts，recovery.json位于已提交知识快照中，关联trigger_attempt和原工作Region，按动作保存一次结果。恢复动作不挂控件，不制造应用内transitions；原a0002的external_app结果保持原样。
+发现步discovery_step.build_request复用01发现流程的固定片段与首屏schema，并追加独立区块/控件复认规则。图1为当前帧，其余为已知区块代表图；无区块图时提供控件图。文字仅提供区块描述和所属控件，不给内部编号。same需previous_name和视觉依据；new明确新发现；uncertain不发布、不进入动作。发现与普通更新共用materialize_regions及save_region_images，不产生伪造动作或跳转边。
 
-recover_external.py复用本run的call_once.py模型通信及ADB环境。程序本轮上限6HTTP/4GUI底层命令，两次返回+一次停止/启动刚好最多4GUI命令；调用/命令在投递前计费并保存。恢复成功后停止，不自动继续普通探索。已有执行账本阻止直接重跑未知投递；中断须先检查证据，当前不是通用自动resume引擎。
+发现提交后才写入当前可交互集合，工作区块保持不变。动作上下文默认从working_region读取目标；导航绑定保留目标区块，效果仍归属实际点击控件的来源区块。旧图/旧落点不是当前可交互证据。
 
-实机：call0009的Luna选择back；a0003执行一次KEYCODE_BACK；call0010使用正常更新prompt确认none，当前可交互r0001/r0002，原工作菜单r0003保留。episode=recovered，未重启、未新增控件动作或图边。重启及次数保底只做离线策略/命令验证，本次未实机触发。后续普通动作上下文会披露这次恢复落点，不声称菜单已展开。
+恢复runner调用确认后自动接发现并登记，随后暂停供逐步检查。预算仍为6HTTP/4GUI命令，在发起前登记，不披露给Luna。当前不是任意中断自动续跑器。入口、确认、发现、登记及动作组装各有独立函数；模拟器/模型通信沿用原适配器。
+
+验证：68项离线测试通过，假设备完整顺序为恢复选择→恢复确认→发现；登记后工作目标保留且没有新动作边。真实Luna call0011使用上次已返回截图和3张历史区块图，识别2个已有区块及7个已有控件，保留3区块/12控件/2探索动作。新增1模型调用、0GUI；不是新恢复实机验收。call0009/0010的旧返回实机证据不改写。见records/019_recovery_discovery_20260920_01。
 
 ## 8. 验证与当前停点
 
@@ -206,7 +208,7 @@ recover_external.py复用本run的call_once.py模型通信及ADB环境。程序�
 
 本run只包含本次逐步Clock实验。0006是a0002点击后的结果观察；0007/0008复用a0002同一前后图做更新prompt复核，source_evidence明确same_attempt=a0002/new_observation=false。它们不是额外遍历动作。当前知识按a0001/a0002两次真实动作组织；a0002采用0008评估，旧复核留在calls/及旧快照，不追加为区块历史。调用编号属于证据定位，不表示探索步数；详见records/016_region_slim_20260920_01/call_provenance.json。
 
-当前更新schema不再要求remaining_entries/region_completion，prompt不要求枚举其他待探索入口或判定整区完成。导入已有调用时按该调用保存的response.schema.json验证原答，不篡改0008回复以假装新schema已实测。当前新prompt/schema仅离线检查，尚未重新调用Luna。
+当前更新schema不再要求remaining_entries/region_completion，prompt不要求枚举其他待探索入口或判定整区完成。导入已有调用时按该调用保存的response.schema.json验证原答，不篡改0008回复以假装新schema已实测。普通更新新schema已由call0010实际验证；恢复出口的发现/复认prompt由call0011保存帧验证。
 
 ### 2026-09-20 动作步：从当前落点继续未完成区块
 

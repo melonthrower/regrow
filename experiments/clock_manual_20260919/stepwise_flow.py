@@ -403,7 +403,7 @@ def assemble_region_choice(root, graph, observation_ref, region_ref):
     return assemble_context(root,region_records(graph,observation_ref),state,region_ref)
 
 
-def assemble_current_context(root, run, region_ref):
+def assemble_current_context(root, run, region_ref=None):
     import json
     from pathlib import Path
     run=Path(run);pointer=json.loads((run/'knowledge_current.json').read_text())
@@ -413,6 +413,8 @@ def assemble_current_context(root, run, region_ref):
         raise ValueError('historical record layout; rebuild saved evidence before reading current knowledge')
     records={p.parent.name:json.loads(p.read_text()) for p in (snapshot/'regions').glob('*/region.json')}
     state=json.loads((snapshot/'runtime_state.json').read_text())
+    if state.get('next_action_mode')=='discover':raise ValueError('discovery required before action context')
+    if region_ref is None:region_ref=state['working_region']
     if (snapshot/'recovery.json').exists():
         recovery=json.loads((snapshot/'recovery.json').read_text())
         if recovery['actions']:state['recovery_arrival']=recovery['actions'][-1]
@@ -444,7 +446,8 @@ def bind_action_target(request, proposal):
     Positions must agree with a unique appearance match in the supplied screenshot.
     """
     base = {'region_ref':request['source']['region'],
-            'observation_ref':request['source']['observation'], 'control_ref':None}
+            'observation_ref':request['source']['observation'], 'control_ref':None,
+            'working_region':request['source'].get('working_region',request['source']['region'])}
     if proposal.get('action') == 'none':
         return {**base, 'status':'no_action'}
     if proposal.get('action') != 'tap':

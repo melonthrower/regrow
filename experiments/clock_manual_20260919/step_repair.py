@@ -51,7 +51,7 @@ def request(root,job,context):
     original=job['request'];prompt=Path(root)/'遍历prompt/纠错/步骤纠正.prompt'
     edit={'type':'object','properties':{n:{'type':'string'} for n in ('region','control','field','before','after','evidence')},
           'required':['region','control','field','before','after','evidence'],'additionalProperties':False}
-    fields={'reason':{'type':'string'},'resolution':{'type':'string','enum':['revise','observe','edit_record','blocked']},
+    fields={'reason':{'type':'string'},'resolution':{'type':'string','enum':['revise','observe','edit_record','defer','blocked']},
             'proposal':{'anyOf':[deepcopy(original['response_schema']),{'type':'null'}]},
             'record_edit':{'anyOf':[edit,{'type':'null'}]}}
     schema={'type':'object','properties':fields,'required':list(fields),'additionalProperties':False}
@@ -76,14 +76,28 @@ class Runner:
     def save(self,job):atomic(self.run/job['path'],job)
 
     def stop(self,job,reason):
+        decision=self.adapters.helper('task_deferral').defer(self.run,job,reason)
+        if decision is not None:
+            job.update(status='deferred',deferral=decision,error=reason);self.save(job)
+            (self.run/'pending_step.json').unlink(missing_ok=True)
+            raise Paused('task_deferred' if decision['next'] else 'task_blocked',reason)
         job.update(status='blocked',error=reason);self.save(job);raise Paused('correction_blocked',reason)
+
+    def defer_unlocated(self,q,reason):
+        if pending(self.run):raise Paused('correction_blocked','先处理已有待修复步骤')
+        key=uuid.uuid4().hex
+        job={'path':f'repair_episodes/{key}/episode.json','stage':'action','request':deepcopy(q),'attempt':None,
+             'status':'repair','repairs':0,'observations':1,'history':[{'framework':reason}],
+             'seen':[],'supplements':[],'error':reason}
+        self.save(job);atomic(self.run/'pending_step.json',{'episode':job['path']})
+        self.stop(job,reason)
 
     def reject_action(self,q,candidate,ref,reason):
         if pending(self.run):raise Paused('correction_blocked','已有步骤待修复')
         key=uuid.uuid4().hex
         job={'path':f'repair_episodes/{key}/episode.json','stage':'action','request':deepcopy(q),'attempt':None,
              'status':'repair','repairs':0,'observations':0,'history':[{'call':ref,'error':reason}],
-             'seen':[],'supplements':[],'candidate':candidate,'call':ref,'error':reason}
+             'seen':[],'supplements':[],'candidate':candidate,'call':ref,'error':reason,'requires_observation':True}
         self.save(job);atomic(self.run/'pending_step.json',{'episode':job['path']})
         raise Paused('repair_pending',reason)
 
@@ -95,7 +109,10 @@ class Runner:
                  'status':'initial','repairs':0,'observations':0,'history':[],'seen':[],'supplements':[]}
             self.save(job);atomic(self.run/'pending_step.json',{'episode':job['path']})
         elif stage!=job['stage']:raise Paused('correction_blocked','必须先处理尚未完成的步骤：'+job['stage'])
-        if job['status']=='blocked':raise Paused('correction_blocked',job['error'])
+        if job['status']=='blocked':self.stop(job,job['error'])
+        if job['status']=='deferred':
+            (self.run/'pending_step.json').unlink(missing_ok=True)
+            raise Paused('task_deferred' if job['deferral']['next'] else 'task_blocked',job['error'])
         while True:
             if job['status']=='complete':
                 (self.run/'pending_step.json').unlink(missing_ok=True)
@@ -134,7 +151,7 @@ class Runner:
                     if not reply['reason'].strip():raise ValueError('需要说明修复依据')
                     if (resolution=='revise')!=(reply['proposal'] is not None) or (resolution=='edit_record')!=(reply['record_edit'] is not None):
                         raise ValueError('修复方式与内容不一致')
-                    if resolution=='blocked':self.stop(job,reply['reason'])
+                    if resolution in ('blocked','defer'):self.stop(job,reply['reason'])
                     if resolution=='observe':
                         if job['observations']>=1:self.stop(job,'本次纠错已补观察，仍缺少依据')
                         job.update(status='observe',observation_question=reply['reason']);self.save(job);continue

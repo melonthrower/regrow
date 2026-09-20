@@ -123,6 +123,11 @@ def snapshot(run):
                 break
     if blocker is None and state.get('next_action_mode')=='review_result':
         blocker={'code':'observation_needs_review','tasks':[],'reason':'当前观察或返回路径尚未确认。','next':'先复核观察，不能直接执行任务。'}
+    if blocker is None and (cov['blocked'] or work.get('registration_gaps')):
+        reasons=[t['deferral']['reason'] for t in work.get('tasks',{}).values() if t.get('status')=='blocked' and t.get('deferral')]
+        reasons += [g['reason'] for g in work.get('registration_gaps',{}).values()]
+        if reasons:blocker={'code':'local_exploration_gap','tasks':cov['blocked'],'reason':'；'.join(dict.fromkeys(reasons)),
+                            'next':'保留这些缺口；优先探索其他可定位的独立任务，没有可靠候选时暂停。'}
     pending_file=run/'pending_step.json'
     if pending_file.exists():
         job=read(run/read(pending_file)['episode'])

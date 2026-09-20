@@ -74,6 +74,8 @@ def _run_step(root,run,out):
         if discovery_step.rediscover(run,q,'待执行任务的已登记控件缺少当前定位；核对控件是否可见。'):
             discovery_step.run_stage(root,run,call,repair=repair)
             q=current()
+    if q.get('needs_task_inspection'):
+        repair.defer_unlocated(q,'补充发现后仍无法定位该任务控件，暂挂并保留探索缺口')
     if q['stage']=='function_registration':
         repair.perform('function_registration',q);q=current()
     write_json(out/'action_request.json',q)

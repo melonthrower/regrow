@@ -35,6 +35,8 @@ def advance(records,previous,state,source,binding,attempt):
         if dest in path:path=path[:path.index(dest)+1]
         else:path.append(dest)
     state['region_path']=path
+    target=previous.get('deferred_routing_target')
+    if target and target not in refs:state['deferred_routing_target']=target
     active=previous.get('active_task')
     if binding.get('task_name'):
         active={'region':binding.get('task_region',source),'name':binding['task_name']}

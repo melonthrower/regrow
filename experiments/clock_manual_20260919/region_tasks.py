@@ -22,7 +22,7 @@ def coverage(region):
     plan=region.get('task_inventory')
     tasks=region.get('tasks',{})
     missing=set(region['controls'])-set((plan or {}).get('controls',[]))
-    complete=bool(plan and plan['inventory']=='complete' and not missing)
+    complete=bool(plan and plan['inventory']=='complete' and not missing and not region.get('registration_gaps',{}).get('task_proposal'))
     pending=[];blocked=[];done=[];recorded=[]
     for name,t in tasks.items():
         if t['handling']=='record':recorded.append(name);continue
@@ -110,6 +110,7 @@ def commit_plan(root,run,call):
         if state['observation']['id']!=q['source']['observation'] or rid not in state['interactive_regions']:
             raise ValueError('task inventory belongs to an old observation')
         apply_plan(records[rid],reply,call)
+        records[rid].get('registration_gaps',{}).pop('task_proposal',None)
         if reply['inventory']!='complete':
             state.update(next_action_mode='discover',phase='awaiting_discovery',interactive_regions=[],observation=None,
                 pending_frame=q['screenshots'][0],discovery_mode='relocate',reason='task_inventory_incomplete')
@@ -129,7 +130,9 @@ def attach(root,records,state,working,base):
     if active:
         task=records[active['region']].get('tasks',{}).get(active['name'])
         if task and task['status']=='pending':continuation=(active['region'],active['name'],task)
-    if not continuation and not progress['inventory_complete']:
+    if state.get('deferred_routing_target')==working and working not in refs:return base
+    gap=region.get('registration_gaps',{}).get('task_proposal',{})
+    if not continuation and not progress['inventory_complete'] and (not gap or gap.get('recheck_after')):
         q=plan_request(root,records,state,rid);q['progress']=base.get('progress',{});return q
     q=flow._assemble_local_context(root,records,state,rid)
     q['source']['working_region']=working
@@ -140,11 +143,16 @@ def attach(root,records,state,working,base):
         if continuation:
             task_region,name,task=continuation;cid=task['control']
         else:
-            names=[n for n in progress['pending'] if region['tasks'][n]['handling'] in ('explore','equivalent')
+            blocked_controls={t.get('control') for t in region.get('tasks',{}).values() if t.get('status')=='blocked' and t.get('control')}
+            names=[n for n in progress['pending'] if region['tasks'][n].get('control') not in blocked_controls and region['tasks'][n]['handling'] in ('explore','equivalent')
                    and (region['tasks'][n]['control'] in visible or region['tasks'][n]['control'] is None)]
             if not names:
-                q.update(action_ready=False,stage='task_blocked',needs_task_inspection=True)
+                unlocated=[n for n in progress['pending'] if region['tasks'][n].get('control') not in blocked_controls]
+                q.update(action_ready=False,stage='task_blocked',needs_task_inspection=bool(unlocated))
                 q['source']['region']=rid
+                if unlocated:q['source'].update(task_region=rid,task_name=unlocated[0])
+                choice=helper('task_deferral').choose(records,state)
+                if choice and choice['region']!=rid:return flow._assemble_action_context(root,records,state,choice['region'])
                 return q
             name=names[0];task=region['tasks'][name];cid=task['control'];task_region=rid
             if task['handling']=='equivalent':name=task['equivalent_to'];task=region['tasks'][name]
@@ -167,9 +175,9 @@ def attach(root,records,state,working,base):
         if rid==task_region and cid is not None:text+='\n入口：'+region['controls'][cid]['name']
         text+='\n每轮只执行一步；收集目标所需的参数选项、输入范围或滚动后内容，不穷举参数组合。'
         text+='\n\n'+render(records[task_region])
-    elif progress['complete']:
+    elif progress['complete'] and not region.get('registration_gaps'):
         functions=helper('region_functions')
-        if functions.supported_tasks(region) and not functions.review_current(region):
+        if functions.supported_tasks(region) and not functions.review_current(region) and not region.get('registration_gaps',{}).get('function_registration'):
             request=functions.request(root,region,state);request['progress']=progress;return request
         parent=routing.parent_region(records,state,rid)
         if not parent:q.update(action_ready=False,stage='region_complete');return q
@@ -178,7 +186,13 @@ def attach(root,records,state,working,base):
             q.update(action_ready=False,stage='return_blocked');return q
         q['source']['return_to']=parent;q['allow_back']=True
         text=f"本轮任务：退出「{region['name']}」，继续来源区块「{records[parent]['name']}」的探索。\n本区块的基础探索任务已完成。可选择明确退出入口或系统返回；实际落点由更新步确认。"
-    else:q.update(action_ready=False,stage='task_blocked');return q
+    else:
+        choice=helper('task_deferral').choose(records,state)
+        if choice and choice['region']!=rid:
+            other=choice['region']
+            if other in refs:return attach(root,records,{**state,'interactive_regions':[other]},other,base)
+            return flow._assemble_action_context(root,records,state,other)
+        q.update(action_ready=False,stage='task_blocked');return q
     q['user_prompt']=q['dynamic_prompt']=text;q['task_progress']=progress
     return q
 

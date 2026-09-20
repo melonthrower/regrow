@@ -1,0 +1,126 @@
+from copy import deepcopy
+import pytest
+from tests.test_stepwise_resume_route import fixture, ROOT
+
+
+def tasks():
+    import importlib.util
+    s=importlib.util.spec_from_file_location('region_tasks',ROOT/'region_tasks.py');m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
+
+
+def row(name='查看内容',control='打开菜单',handling='explore',equivalent_to=''):
+    return dict(name=name,control=control,action='tap',handling=handling,equivalent_to=equivalent_to,reason='观察实际内容')
+
+
+def proposal(operations,inventory='complete'):
+    return dict(operations=operations,inventory=inventory,evidence='已检查当前区域全部可见入口')
+
+
+def test_empty_controls_need_explicit_complete_inventory():
+    _,r,s=fixture();m=tasks();region=r['menu'];region['controls']={}
+    assert not m.coverage(region)['complete']
+    m.apply_plan(region,proposal([], 'partial'),'1');assert not m.coverage(region)['complete']
+    m.apply_plan(region,proposal([]),'2');assert m.coverage(region)['complete']
+
+
+def test_tasks_finish_from_evidence_not_delivery_or_recorded_controls():
+    _,r,s=fixture();m=tasks();region=r['menu']
+    m.apply_plan(region,proposal([row()]),'1')
+    assert not m.coverage(region)['complete']
+    reply={'action_result':{'exception':'none'},'task_result':{'name':'查看内容','status':'pending','evidence':'尚未到达内容'}}
+    m.settle_task(region,{'task_name':'查看内容'},reply,'a1');assert not m.coverage(region)['complete']
+    reply['task_result']['status']='done';reply['action_result']['exception']='uncertain'
+    with pytest.raises(ValueError):m.settle_task(region,{'task_name':'查看内容'},reply,'a2')
+    reply['action_result']['exception']='none';m.settle_task(region,{'task_name':'查看内容'},reply,'a2')
+    assert m.coverage(region)['complete']
+    region['controls']['new']={'name':'新入口'};assert not m.coverage(region)['complete']
+
+
+def test_equivalence_shares_obligation_not_execution_and_record_is_separate():
+    _,r,s=fixture();m=tasks();region=r['menu']
+    m.apply_plan(region,proposal([row(),row('同功能入口',handling='equivalent',equivalent_to='查看内容'),row('返回',handling='record')]),'1')
+    assert m.coverage(region)['record_only']==['返回']
+    assert not m.coverage(region)['complete']
+    region['tasks']['查看内容']['status']='done'
+    assert m.coverage(region)['complete']
+    assert region['tasks']['同功能入口']['attempts']==[]
+    with pytest.raises(ValueError):m.apply_plan(region,proposal([row('查看内容',handling='record')]),'2')
+
+
+def test_no_omissions_or_cyclic_equivalence():
+    _,r,s=fixture();m=tasks();region=r['menu']
+    with pytest.raises(ValueError):m.apply_plan(region,proposal([]),'1')
+    with pytest.raises(ValueError):m.apply_plan(region,proposal([row('a',handling='equivalent',equivalent_to='b'),row('b',handling='equivalent',equivalent_to='a')]),'1')
+
+
+def test_task_stage_then_return_with_no_control_and_no_fake_edge():
+    flow,r,s=fixture();m=tasks();s['interactive_regions']=['middle'];r['middle']['controls']={}
+    original=deepcopy(r)
+    base=flow.assemble_context(ROOT,r,s,'menu')
+    q=m.attach(ROOT,r,s,'menu',base);assert q['stage']=='task_proposal'
+    m.apply_plan(r['middle'],proposal([]),'1')
+    q=m.attach(ROOT,r,s,'menu',base);assert q['allow_back'] and q['action_ready']
+    binding=flow.bind_action_target(q,{'target':'系统返回','action':'back','x':None,'y':None})
+    assert binding['status']=='matched' and binding['control_ref'] is None
+    assert binding['region_ref']=='middle' and binding['working_region']=='menu'
+    assert r['middle']['transitions']==original['middle']['transitions']
+    r['middle']['actions']['back']={'operation':'back','interactive_regions':['middle']}
+    assert not m.attach(ROOT,r,s,'menu',base)['action_ready']
+
+
+def test_registered_back_is_reusable_forward_route_not_invented_reverse():
+    flow,r,s=fixture();s['interactive_regions']=['middle'];s['working_region']='main'
+    r['middle']['actions']['back']={'control':None,'operation':'back','delivery':'executed_receipt_zero','result':{'exception':'none'}}
+    r['middle']['transitions'].append({'source_control':None,'target_region':'main','attempt':'back'})
+    q=flow.assemble_context(ROOT,r,s,'main')
+    assert q['action_ready'] and q['allow_back']
+    assert '系统返回' in q['user_prompt']
+    assert q['navigation_path'][0]['operation']=='back'
+
+
+def test_unregistered_control_in_partial_plan_never_closes_region():
+    _,r,s=fixture();region=r['menu'];region['controls']={};m=tasks()
+    m.apply_plan(region,proposal([row(control='Got it')], 'partial'),'1')
+    assert not m.coverage(region)['complete']
+    assert region['tasks']=={}
+
+
+def test_deferred_task_is_not_completion():
+    _,r,s=fixture();m=tasks();region=r['menu']
+    m.apply_plan(region,proposal([row(handling='defer')]),'1')
+    assert not m.coverage(region)['complete']
+    assert m.coverage(region)['blocked']==['查看内容']
+
+
+def test_equivalent_visible_binding_can_finish_shared_task():
+    flow,r,s=fixture();m=tasks();region=r['menu'];s['interactive_regions']=['menu']
+    region['controls']['alias']={'name':'另一入口','observations':[], 'action_refs':[]}
+    m.apply_plan(region,proposal([row(),row('等价入口',control='另一入口',handling='equivalent',equivalent_to='查看内容')]),'1')
+    s['observation']['control_refs']=['alias']
+    q=m.attach(ROOT,r,s,'menu',flow.assemble_context(ROOT,r,s,'menu'))
+    assert q['source']['task_name']=='查看内容'
+    assert '入口：另一入口' in q['user_prompt']
+
+
+def test_partial_commit_routes_to_discovery_without_inventing_control(tmp_path):
+    from tests.test_region_registration import fixture as saved_fixture, module, invoke
+    import json
+    reg=module();run,g,reply=saved_fixture(tmp_path);p=invoke(reg,run)
+    statefile=run/p['snapshot']/'runtime_state.json';state=json.loads(statefile.read_text())
+    state.update(next_action_mode='explore',interactive_regions=['r1']);statefile.write_text(json.dumps(state))
+    folder=run/'calls/plan';folder.mkdir()
+    (folder/'request.json').write_text(json.dumps({'source':{'region':'r1','observation':'o2'},'screenshots':['frame.png']}))
+    (folder/'response.json').write_text(json.dumps(proposal([row(control='New overlay')],'partial')))
+    pointer=tasks().commit_plan(ROOT,run,'plan')
+    final=json.loads((run/pointer['snapshot']/'runtime_state.json').read_text())
+    assert final['next_action_mode']=='discover' and final['working_region']=='r1'
+    owner=json.loads((run/pointer['snapshot']/'regions/r1/region.json').read_text())
+    assert set(owner['controls'])=={'c1','c2'} and not tasks().coverage(owner)['complete']
+
+
+def test_pending_current_tasks_take_precedence_over_known_return_route():
+    flow,r,s=fixture();m=tasks();s['interactive_regions']=['middle']
+    m.apply_plan(r['middle'],proposal([row(control='打开中间区')]),'1')
+    base=flow.assemble_context(ROOT,r,s,'menu');assert base['action_ready']
+    q=m.attach(ROOT,r,s,'menu',base)
+    assert q['source']['region']=='middle' and q['source']['task_name']=='查看内容'

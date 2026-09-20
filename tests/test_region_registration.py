@@ -176,7 +176,7 @@ def test_current_context_reads_committed_effect_and_blocks_invisible_action(tmp_
     flow=m.sibling('stepwise_flow')
     assert hasattr(flow,'assemble_current_context')
     q=flow.assemble_current_context(ROOT,run,'r1')
-    assert 'Browser opened, policy unconfirmed' in q['dynamic_prompt']
+    assert 'Browser opened, policy unconfirmed' not in q['dynamic_prompt']  # hidden-region history stays in its record
     assert q['progress']['controls_with_delivery']==1
     assert 'completion' not in q['progress']
     assert q['backend_candidates']==[]  # old visible geometry is not current
@@ -195,7 +195,8 @@ def test_discovery_publishes_same_record_shape_before_action(tmp_path):
     assert region['actions']=={} and region['controls']['c1']['action_refs']==[]
     assert region['functions']=={} and 'exploration' not in region
     q=m.sibling('stepwise_flow').assemble_current_context(ROOT,run,'r1')
-    assert q['progress']['controls_without_record']==2 and q['action_ready']
+    assert q['progress']['controls_without_record']==2 and not q['action_ready']
+    assert q['stage']=='task_proposal'
 
 
 def test_next_action_can_start_from_newly_registered_region_without_old_graph_entry(tmp_path):
@@ -288,5 +289,29 @@ def test_context_discloses_recovery_arrival_without_inventing_control_action(tmp
     (base/'runtime_state.json').write_text(json.dumps(state))
     (base/'recovery.json').write_text(json.dumps({'actions':[{'operation':'back','result':{'description':'returned to Menu'},'evidence':{'after_observation':'o2'}}]}))
     q=m.sibling('stepwise_flow').assemble_current_context(ROOT,run,'r1')
-    assert 'returned to Menu' in q['user_prompt']
-    assert '恢复动作：back' in q['user_prompt']
+    assert 'returned to Menu' not in q['user_prompt']
+    assert q['stage']=='task_proposal'
+    assert '恢复动作：back' not in q['user_prompt']
+
+
+def test_ordinary_back_is_region_owned_and_records_only_actual_return(tmp_path):
+    m=module();run,g,r=fixture(tmp_path)
+    r['action_result']['exception']='none'
+    r['regions']=[{'name':'Menu','previous_name':'Menu','parent_index':None,'description':'menu','reason':'visible','bbox':None}]
+    (run/'calls/0001/response.json').write_text(json.dumps(r));invoke(m,run)
+    a=run/'action_attempts/a2';a.mkdir()
+    for n in ('before.png','after.png'):(a/n).write_bytes(b'no crop')
+    (a/'binding.json').write_text(json.dumps({'status':'matched','region_ref':'r1','control_ref':None,'working_region':'r1','return_to':'r1','observation_ref':'o2'}))
+    (a/'dispatch.json').write_text(json.dumps({'source_region':'r1','source_control':None,'source_call':'choice','action':{'action':'back','reason':'return'}}))
+    (a/'receipt.json').write_text('{"exit_code":0}')
+    call=run/'calls/0002';call.mkdir()
+    r['regions']=[{'name':'Main','previous_name':'','parent_index':None,'description':'main','reason':'returned','bbox':None}]
+    r['exploration_update']['entry_name']='系统返回'
+    (call/'response.json').write_text(json.dumps(r));(call/'request.json').write_text(json.dumps({'screenshots':['action_attempts/a2/before.png','action_attempts/a2/after.png']}))
+    pointer=m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')
+    owner=read_region(run,pointer)
+    assert owner['actions']['a2']['control'] is None
+    assert owner['actions']['a2']['operation']=='back'
+    assert all('a2' not in c['action_refs'] for c in owner['controls'].values())
+    assert any(e['attempt']=='a2' and e['source_control'] is None for e in owner['transitions'])
+    assert m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')==pointer

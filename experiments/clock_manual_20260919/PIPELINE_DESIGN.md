@@ -288,3 +288,21 @@ records/020保留之前文字召回适配的73项离线及保存结构回放证�
 按用户要求，普通StepwiseFlow.execute在成功回执保存后等待2秒才返回，调用方随后获取更新截图；今后实机适配脚本不额外添加原来的1秒等待。恢复执行原有2秒等待保持不变。失败/未知回执不通过等待冒充成功。历史执行脚本和截图不改；a0005的一秒后截图不能据此称为两秒后验证，也不能仅凭后来的画面断定当时未加载。
 
 验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_stepwise_flow.py tests/test_region_stepwise_context.py -q --basetemp artifacts/tmp_tests/action_wait_20260920_01/test`，22项通过；覆盖成功后等待再交给截图适配器，以及失败/未知不等待的顺序。0新增模型、0GUI，未做新的实机加载验证。既有副本已同步，原框架未改。
+
+## 9. 区块任务清点、完成判定与普通返回（2026-09-20）
+
+职责：发现/更新登记区块和控件；Luna在独立task_proposal调用中登记操作任务及清点依据；框架从任务状态派生完成，不接受模型直接设置Region完成。当前快照入口assemble_current_context统一接region_tasks.attach。维护执行入口run_task_step.py每轮最多6HTTP/1GUI，完成一动作更新或遇到缺口即暂停；预算不进入prompt。虚拟机和模型传输复用既有适配器，原gui_rewalk/ops/tools不改。
+
+存储仍是一Region一个JSON：tasks按任务名保存control、action、handling、reason、equivalent_to、status、source_call、attempts；control.task_refs反向关联。task_inventory保存清点范围、完整性及证据。coverage纯读取：清点complete、未出现未纳入的新控件、所有explore及其等价任务done才结束本区。record_only为有依据排除的探索义务，不算执行成功；defer/blocked/pending均阻止完成。实际动作历史不因清点被伪造或覆盖。
+
+沿用原core/explore/contracts.HANDLING_GUIDANCE、region_work.region_coverage及operation_tasks的原则，适配到当前Region记录，不导入原Page/State账本。已选中/已显示的重复导航、明确基础操作、退出等服务动作可record；未知设置/参数入口不可仅凭名称跳过。相同功能对象、操作与效果才允许同区equivalent，指向一个直接explore任务，无链式/循环等价；当前等价入口可服务共享任务，但其余入口不会新增假执行。危险对外发送仅记录限制，禁用/前置缺口defer。本轮动作类型仍限tap/back，不支持的手势不能借任务清点声称已覆盖。
+
+动作步保留五字段，action增加back；系统返回target为“系统返回”，坐标null，仅返回任务或已验证返回路线允许。任务执行时后台绑定精确task_name及真实控件；更新请求增加对应task_result（name/status/evidence），无任务的服务动作不增加此字段。Luna登记目标实际达到情况；框架验证匹配任务及异常一致性后写入。未确认结果不完成；已登记任务不可通过重提案改为record绕过。
+
+区块任务完成且原工作区块未恢复时，沿普通动作步提出退出/系统返回，无须预造返回边。返回归属当前区块、control=null；成功回执后等2秒截图，更新实际落点，再形成正向边，可用于已有路线。无变化/未知返回不盲重试。原工作区块保留；有待探索任务时优先本区，不因已有返回路径提前离开。
+
+任务清点发现未登记控件、覆盖不全或前景不确定时，保留partial/uncertain和raw提案，返回发现步。未登记入口不会凭名字直接物化成控件。重定位已确认单一区块但无返回路径时先局部识别该区块；局部零控件进入任务清点，不能直接判完成。系统前景导致目标区块为空时仍进入review_result，不自动返回。
+
+验证命令：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_stepwise_region_tasks.py tests/test_region_registration.py tests/test_region_stepwise_context.py tests/test_stepwise_resume_route.py tests/test_region_stepwise_flow.py tests/test_stepwise_update_exception.py tests/test_local_region_discovery.py tests/test_recovery_discovery.py -q --basetemp artifacts/tmp_tests/region_tasks_20260920_01/verified`。结果见records/031验证日志。离线涵盖清点不全、空任务、遗漏、新控件、等价共享、延期、任务结果、无控件返回登记、回放不重复、返回路线复用及本区优先。修正了新动作来源优先当前已提交观察的问题，避免旧导入graph同名观察覆盖新观察；旧graph用于历史动作重放。
+
+实机：call0019发现Viewing full screen/Got it，正确返回partial；首次登记因未知控件报错，随后修复为发现衔接，用原0019回复登记，没有重调模型或GUI。call0020识别系统提示覆盖目标应用，返回空目标区块，停在review_result。本次共2模型调用、0GUI，没有屏保完成或返回成功的实机声明。预算、失败日志、源码版本、修复和续行分别保存在records/031、032、033。新任务结算及back真实执行目前只有离线验证；系统提示层的进一步处理未执行。

@@ -1,0 +1,66 @@
+{
+  "type": "object",
+  "properties": {
+    "inventory": {
+      "type": "string",
+      "enum": [
+        "complete",
+        "partial",
+        "uncertain"
+      ]
+    },
+    "evidence": {
+      "type": "string"
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "control": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "tap"
+            ]
+          },
+          "handling": {
+            "type": "string",
+            "enum": [
+              "explore",
+              "record",
+              "equivalent",
+              "defer"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "equivalent_to": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "control",
+          "name",
+          "action",
+          "handling",
+          "reason",
+          "equivalent_to"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "inventory",
+    "evidence",
+    "operations"
+  ],
+  "additionalProperties": false
+}

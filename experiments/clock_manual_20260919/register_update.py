@@ -77,6 +77,8 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     dispatch_path=run/f'action_attempts/{attempt_ref}/dispatch.json'
     dispatch=read(dispatch_path) if dispatch_path.exists() else {}
     recovery_info=dispatch.get('recovery')
+    ordinary_back=not recovery_info and dispatch.get('action',{}).get('action')=='back'
+    binding={}
     edges = [e for e in graph['action_edges'] if e['attempt']==attempt_ref]
     if len(edges)>1:
         raise ValueError('duplicate action identities in source graph')
@@ -106,7 +108,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     working_ref=binding.get('working_region',source) if not recovery_info and not edges else source
     before=next((o for o in graph['observations'] if o['id']==edge['before_observation']),None)
     current=run/'knowledge_current.json'
-    if before is None and current.exists():
+    if (before is None or not edges) and current.exists():
         prior=run/read(current)['snapshot']
         state=read(prior/'runtime_state.json')
         if state.get('observation',{}).get('id')==edge['before_observation']:
@@ -150,7 +152,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     else:
         records={ref:rebase(r,run,snapshot/f'regions/{ref}') for ref,r in flow.region_records(graph).items()}
 
-    if source not in records or (not recovery_info and control not in records[source]['controls']):
+    if source not in records or (not recovery_info and not ordinary_back and control not in records[source]['controls']):
         raise ValueError('action source control is missing from its Region')
     owner = records[source]
     working = unique(records.values(),reply['working_context']['region_name'],lambda r:r['name'])
@@ -170,6 +172,9 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
             raise ValueError('recovery source changed')
         policy=sibling('recovery')
         if policy.next_mode(episode) not in ('agent','automatic_restart'):raise ValueError('recovery already stopped')
+    elif ordinary_back:
+        if control is not None or not binding.get('return_to') or reply['exploration_update']['entry_name']!='系统返回':
+            raise ValueError('invalid region-owned return')
     else:
         selected = unique(owner['controls'],reply['exploration_update']['entry_name'],lambda k:label(owner['controls'][k]))
         if selected!=control:raise ValueError('entry update does not match the actual action source')
@@ -206,6 +211,8 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
                           'relation':'observed_interactive_candidate'}
                 owner['transitions'].append(relation)
                 records[target]['reached_by'].append({'source_region':source,'source_control':control,'attempt':attempt_ref})
+    if episode is None:
+        sibling('region_tasks').settle_task(owner,binding,reply,attempt_ref)
     flow.index_actions(records)
     attach_execution(records,run)
     state={'update_status':'committed','update_digest':digest,'source_call':call_ref,'attempt':attempt_ref,

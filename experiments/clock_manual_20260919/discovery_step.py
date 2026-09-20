@@ -163,7 +163,7 @@ def commit(root, run, call_ref):
             state.setdefault('control_scan',{})[ctx['focus']]=ctx['visual_plan']['next_offset']
             state['control_inventory_status']='partial'  # Never interpret a bounded batch as complete.
             if not state['observation']['control_refs']:
-                state.update(next_action_mode='review_result',reason='no_confirmed_local_controls')
+                state.update(next_action_mode='explore',reason='local_inventory_requires_task_review')
             if state.get('required_control') and state['required_control'] not in state['observation']['control_refs']:
                 state.update(next_action_mode='review_result',reason='route_control_unconfirmed')
             state.pop('inspection_region',None);state.pop('required_control',None)
@@ -179,6 +179,8 @@ def schedule_local_inspection(records,state):
         state['inspection_region']=target;state.pop('required_control',None)
     elif route:
         state['inspection_region']=route[0]['source_region'];state['required_control']=route[0]['source_control']
+    elif len(refs)==1:
+        state['inspection_region']=refs[0];state.pop('required_control',None)
     else:
         state.update(next_action_mode='review_result',reason='no_known_route');return
     state.update(next_action_mode='discover',reason='locate_local_controls',phase='awaiting_discovery')

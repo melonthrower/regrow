@@ -9,11 +9,16 @@ def build_update_request(root, dynamic, screenshots):
     pr = Path(root) / '遍历prompt'
     stage = json.loads((pr / '流程/03_结果核对.json').read_text())
     parts = [{'path':p, 'text':(pr / p).read_text()} for p in stage['parts']]
+    schema=json.loads((pr / stage['schema']).read_text())
+    if dynamic.get('本轮探索任务'):
+        schema['properties']['task_result']={'type':'object','properties':{'name':{'type':'string'},'status':{'type':'string','enum':['done','pending','blocked']},'evidence':{'type':'string'}},'required':['name','status','evidence'],'additionalProperties':False}
+        schema['required'].append('task_result')
+        parts.append({'path':'任务/任务结果核对.prompt','text':(pr/'任务/任务结果核对.prompt').read_text()})
     return {'role':'observation_update', 'stage':stage['stage'],
             'system_prompt':'\n\n'.join(p['text'] for p in parts),
             'user_prompt':json.dumps(dynamic, ensure_ascii=False, indent=2),
             'screenshots':list(screenshots),
-            'response_schema':json.loads((pr / stage['schema']).read_text()),
+            'response_schema':schema,
             'fixed_parts':parts}
 
 

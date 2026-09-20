@@ -1,1 +1,2 @@
 一次选择一个动作，返回target、action、x、y、reason。target原样使用入口文字；无文字时描述图标外观。reason简述选择原因及影响操作的不确定性。无法确定目标或位置时，action填none，x、y填null。回复是建议，不表示已经执行。
+本轮任务允许返回时，可用action=back、target=系统返回、x/y=null；其余任务不能用系统返回代替探索。

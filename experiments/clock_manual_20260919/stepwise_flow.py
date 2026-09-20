@@ -299,18 +299,19 @@ def shortest_known_path(records, state, target, *, require_control=True):
             dest=edge['target_region'];cid=edge['source_control']
             action=region['actions'].get(edge['attempt'],{})
             result=action.get('result',{})
-            if (dest not in records or dest in seen or cid not in region['controls']
-                    or action.get('control')!=cid or action.get('operation')!='tap'
+            back=action.get('operation')=='back' and cid is None
+            if (dest not in records or dest in seen or (not back and cid not in region['controls'])
+                    or action.get('control')!=cid or action.get('operation') not in ('tap','back')
                     or action.get('delivery')!='executed_receipt_zero'
                     or result.get('exception', 'none')!='none'
                     or not (result.get('exception')=='none' or result.get('status')=='observed_effect')):
                 continue
-            if require_control and not path and (cid not in obs['control_refs'] or not any(
+            if require_control and not path and not back and (cid not in obs['control_refs'] or not any(
                     v['evidence'].get('observation')==obs['id'] and v.get('image')
                     for v in region['controls'][cid]['observations'])):
                 continue
             step={'source_region':source, 'source_control':cid,
-                  'target_region':dest, 'attempt':edge['attempt'], 'operation':'tap'}
+                  'target_region':dest, 'attempt':edge['attempt'], 'operation':action['operation']}
             seen.add(dest);queue.append((dest,path+[step]))
     return None
 
@@ -403,14 +404,17 @@ def _assemble_action_context(root, records, state, region_ref):
     if path:
         lines.append(f'最短已知路径（{len(path)} 步）：')
         for i,edge in enumerate(path,1):
-            owner=records[edge['source_region']];c=owner['controls'][edge['source_control']]
-            lines.append(f"{i}. {owner['name']} → 点击「{c['name']}」 → {records[edge['target_region']]['name']}")
+            owner=records[edge['source_region']]
+            operation='系统返回' if edge['operation']=='back' else '点击「'+owner['controls'][edge['source_control']]['name']+'」'
+            lines.append(f"{i}. {owner['name']} → {operation} → {records[edge['target_region']]['name']}")
         lines.extend(['依据：已有动作执行回执和动作后的区块观察；最短仅指已记录路径的动作步数。',
                       '历史路径不保证此刻仍可执行。此次仅选择路径第一步，核对当前截图中的入口；执行后先更新落点，再继续任务。'])
         first=path[0]
         current=_assemble_local_context(root,records,state,first['source_region'])
         request['backend_candidates']=[c for c in current['backend_candidates'] if c['id']==first['source_control']]
         request['source']['region']=first['source_region']
+        if first['operation']=='back':
+            request['allow_back']=True;request['source']['return_to']=region_ref
         pr=Path(root)/'遍历prompt';stage=json.loads((pr/'流程/02_动作选择.json').read_text())
         fixed=[{'path':v,'text':(pr/v).read_text()} for v in stage['parts']]
         request.update(stage=stage['stage'],action_ready=True,fixed_parts=fixed,
@@ -472,6 +476,10 @@ def assemble_current_context(root, run, region_ref=None):
     if state['observation'].get('image'):
         state['observation']['image']=str((run/state['observation']['image']).resolve())
     result=assemble_context(root,records,state,region_ref)
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('region_tasks',Path(__file__).with_name('region_tasks.py'))
+    tasks=importlib.util.module_from_spec(spec);spec.loader.exec_module(tasks)
+    result=tasks.attach(root,records,state,region_ref,result)
     result['source']['snapshot']=pointer['snapshot']
     return result
 
@@ -485,6 +493,12 @@ def bind_action_target(request, proposal):
     base = {'region_ref':request['source']['region'],
             'observation_ref':request['source']['observation'], 'control_ref':None,
             'working_region':request['source'].get('working_region',request['source']['region'])}
+    for key in ('task_name','return_to'):
+        if key in request['source']:base[key]=request['source'][key]
+    if proposal.get('action') == 'back':
+        if request.get('allow_back') and proposal.get('target')=='系统返回' and proposal.get('x') is None and proposal.get('y') is None:
+            return {**base,'status':'matched','basis':'region-owned return action; verify foreground before delivery'}
+        return {**base,'status':'unresolved','reason':'back not allowed for this task'}
     if proposal.get('action') == 'none':
         return {**base, 'status':'no_action'}
     if proposal.get('action') != 'tap':

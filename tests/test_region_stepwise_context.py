@@ -46,8 +46,10 @@ def test_local_context_no_fake_history_and_input_unchanged():
     assert q['progress']['controls_without_record']==1
     assert 'completion' not in q['progress']
     assert 'Settings：尚未点击' in q['dynamic_prompt']
-    assert 'Menu appeared' in q['dynamic_prompt']
-    assert 'Input ownership uncertain' in q['dynamic_prompt']
+    assert 'Menu appeared' not in q['dynamic_prompt']
+    assert 'Input ownership uncertain' not in q['dynamic_prompt']
+    assert '本轮任务：' in q['user_prompt']
+    assert '已记录的进入路径' not in q['user_prompt']
     assert q['image_refs']==['after.png']
     assert q['stage']=='action_selection'
     assert 'control_ref' not in q['response_schema']['properties']

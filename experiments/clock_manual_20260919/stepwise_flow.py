@@ -244,9 +244,7 @@ def _assemble_local_context(root, records, state, region_ref):
               'controls_with_observed_effect':0, 'controls_with_unresolved_attempts':0,
               'controls_without_record':0 if supplied else None,
               'scope':'registered_region_controls'}
-    lines=[f"当前探索区块：{region['name']}",region['description'],
-           '历史范围：该区块已登记的记录；截图为保存帧，不证明设备当前状态。',
-           '']
+    lines=[f"本轮任务：继续探索「{region['name']}」，选择一个入口。"]
     backend=[];statuses={}
     for cid,c in region['controls'].items():
         attempts=[region['actions'][aid] for aid in c['action_refs']]
@@ -267,30 +265,6 @@ def _assemble_local_context(root, records, state, region_ref):
                 v=matching[-1]
                 backend.append({'id':cid,'name':c['name'],'image':v['image'],
                                 'icon_description':v['icon_description']})
-    lines.extend(['','已记录的进入路径：'])
-    if region['reached_by']:
-        for edge in region['reached_by'][-1:]:
-            origin=records[edge['source_region']]
-            lines.append(f"{origin['name']} → {origin['controls'][edge['source_control']]['name']} → {region['name']}")
-        lines.append('来源：实际执行回执与模型动作后观察；不代表已经验证返回路径。')
-    else:lines.append('所提供记录中没有可用的进入路径。')
-    lines.extend(['','产生本次观察的动作：'])
-    latest=[(r,a) for r in records.values() for a in r['actions'].values() if a['evidence'].get('after_observation')==obs['id']]
-    arrival=state.get('recovery_arrival')
-    if arrival and arrival['evidence'].get('after_observation')==obs['id']:
-        lines.append('恢复动作：'+arrival['operation'])
-        lines.append('模型结果原文：'+arrival['result']['description'])
-    elif latest:
-        r,a=latest[-1];result=a['result']
-        lines.append('目标：'+r['controls'][a['control']]['name'])
-        lines.append('模型结果原文：'+(result.get('description') or result.get('evidence') or '未提供结果描述。'))
-    else:lines.append('未提供对应动作记录。')
-    uncertainties=list(obs.get('uncertainties',[]))
-    if obs.get('foreground',{}).get('uncertainty'):uncertainties.append(obs['foreground']['uncertainty'])
-    lines.extend(['','本次观察的不确定事项（模型原文）：'])
-    lines.extend('- '+v for v in dict.fromkeys(uncertainties))
-    if not uncertainties:lines.append('未提供；不表示没有不确定事项。')
-    lines.append('以上仅统计已有尝试，不据此判断区块或功能已探索完成。')
     ready=interactive and state.get('next_action_mode')=='explore'
     if not ready:lines.append('当前不生成本区块点击请求；等待处理已登记的运行分支。')
     dynamic='\n'.join(lines)
@@ -402,7 +376,7 @@ def assemble_context(root, records, state, region_ref):
     tree = render_exploration_tree(records, state, region_ref)
     request['exploration_tree'] = tree
     if tree:
-        request['user_prompt'] = request['dynamic_prompt'] = tree + '\n\n' + request['dynamic_prompt']
+        request['user_prompt'] = request['dynamic_prompt'] = request['dynamic_prompt'] + '\n\n' + tree
     return request
 
 

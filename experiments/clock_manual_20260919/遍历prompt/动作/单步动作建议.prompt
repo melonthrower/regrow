@@ -1,2 +1,1 @@
-一次只建议一个动作。用target指明目标，用action、x、y给出操作及位置，用reason简短说明选择原因。影响操作判断的不确定性也写入reason；无法确定时action填none，x、y填null。
-是否实际执行由框架记录，执行后的效果由更新步观察，不在本轮回复中预测或登记。
+一次选择一个动作，返回target、action、x、y、reason。target原样使用入口文字；无文字时描述图标外观。reason简述选择原因及影响操作的不确定性。无法确定目标或位置时，action填none，x、y填null。回复是建议，不表示已经执行。

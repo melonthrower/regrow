@@ -275,3 +275,10 @@ records/020保留之前文字召回适配的73项离线及保存结构回放证�
 动作步唯一回复格式为target、action、x、y、reason；删除必填expected_change/data_effect/uncertainty。固定单步建议与任务prompt同步删除预测要求。影响决策的不确定性写入reason；无法定位返回none及null坐标。executed属于程序执行记录，不进入模型回复。发现/更新中的观察不确定性字段不受此变更影响，历史calls使用各自保存的schema，不改旧回复。
 
 验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_stepwise_context.py tests/test_region_stepwise_flow.py tests/test_stepwise_resume_route.py tests/test_region_registration.py -q --basetemp artifacts/tmp_tests/minimal_action_20260920_01/green`，45项通过。新增tap/none五字段验证和多余字段拒绝；现有绑定/执行/登记通过。副本已同步，完整组装请求见records/026_minimal_action_20260920_01/generated/request.json，固定prompt、动态prompt、schema分别保存。0模型、0GUI；call0016仍是旧八字段的真实证据，Settings建议尚未执行。
+
+### 2026-09-20 动作prompt去重
+
+保留system/user职责和模块化来源。动作流程不再引用共享证据边界及旧区块披露模块，改用动作专属观察与历史规则，避免影响发现/更新。system由四个小模块拼接，保留截图证据、历史未确认、单步/原样目标/none规则及导航范围。已到达工作区块时user只包含任务与探索树；不再重复进入路径、到达动作全文和本帧泛化不确定事项。原观察仍完整保存在快照；执行候选匹配和未到达时的路径逻辑不变。dynamic_prompt别名与fixed_parts调试记录本次保留，不重复发送。
+
+实际Clock文本：system 1086→299字符，user 660→194字符（含换行，不是token）。副本生成文件见records/027_short_action_prompt_20260920_01/generated；截图/schema独立传入。0模型、0GUI，尚未验证精简后Luna行为。
+验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_stepwise_context.py tests/test_stepwise_exploration_tree.py tests/test_stepwise_resume_route.py tests/test_region_stepwise_flow.py -q --basetemp artifacts/tmp_tests/short_action_prompt_20260920_01/final`，27项通过；测试明确旧落点描述不再披露、动作历史与绑定仍有效、未到达保留路线。

@@ -40,3 +40,9 @@ stepwise_flow.region_records 从真实graph_snapshots/0002物化region_records/0
 本轮验证命令：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_stepwise_context.py tests/test_region_stepwise_flow.py tests/test_manual_prompt_assembly.py -q --basetemp artifacts/tmp_tests/action_prompt_stages_20260920_01/final`，23 passed；真实图离线组装成功，task-owned diff检查通过。
 
 保存注意：仓库通用忽略规则排除了新增JSON流程清单；首次提交未包含这三份依赖。已明确按源配置补入后续提交，后续提交前逐一核对新增配置是否被忽略，不能只检查已暂存列表。
+
+## 2026-09-20 控件名称原样输出验证
+
+动作选择任务prompt仅增加有文字入口的target保留原语言和拼写、不翻译改写；无文字时仍描述图标。沿用现有后台关联，没有为通过样例放宽规则。call0005使用新鲜frame_00006，1次Luna medium调用（HTTP200，5.50秒），原样输出Privacy policy，tap(700,650)，bind_action_target唯一关联r0003/c0010。编号没有发送或由模型返回；本轮0GUI，没有验证实际跳转或返回，同名/纯图标泛化未验证。图、旧原答及进度未更改。
+
+验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python experiments/clock_manual_20260919/luna_runs/clock_region_20260919_01/calls/0005/verify.py`，schema、原样名称、模型输入输出无ID、后台匹配与源图不变断言全部通过，详情同目录verification.json。只改prompt，复用上轮已通过的匹配实现；未机械重跑未改代码的离线测试。

@@ -30,7 +30,7 @@ def signature(region):
 
 
 def review_current(region):
-    return region.get('function_inventory',{}).get('evidence_digest')==signature(region)
+    return bool(region.get('region_role')) and region.get('function_inventory',{}).get('evidence_digest')==signature(region)
 
 
 def schema(root):
@@ -49,6 +49,9 @@ def register(region,reply,call):
     import jsonschema
     jsonschema.validate(reply,schema(Path(__file__).parent))
     if not task_module().coverage(region)['complete']:raise ValueError('Region exploration is not complete')
+    if not reply['role_evidence'].strip():raise ValueError('region role needs evidence')
+    if reply['region_role']=='navigation' and reply['functions']:raise ValueError('navigation cannot claim business functions')
+    if reply['region_role'] in ('functional','mixed') and not reply['functions']:raise ValueError('functional role needs a supported function')
     if not reply['evidence'].strip():raise ValueError('function inventory needs evidence')
     facts=catalog(region);tasks=supported_tasks(region);result={}
     for proposed in reply['functions']:
@@ -70,6 +73,7 @@ def register(region,reply,call):
             'locations':locations(entries+sources),'constraints':constraints,
             'unconfirmed':list(proposed['unconfirmed']),'source_call':call}
     # Old snapshots retain previous records. No GUI task, chosen value or graph edge is created.
+    region.update(region_role=reply['region_role'],role_evidence=reply['role_evidence'])
     region['functions']=result
     region['function_inventory']={'source_call':call,'evidence':reply['evidence'],'evidence_digest':signature(region)}
 

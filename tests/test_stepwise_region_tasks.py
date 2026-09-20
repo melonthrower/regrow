@@ -9,7 +9,7 @@ def tasks():
 
 
 def row(name='查看内容',control='打开菜单',handling='explore',equivalent_to=''):
-    return dict(name=name,control=control,action='tap',task_type='single_action',handling=handling,equivalent_to=equivalent_to,reason='观察实际内容')
+    return dict(name=name,control=control,action='click',task_type='single_action',handling=handling,equivalent_to=equivalent_to,reason='观察实际内容')
 
 
 def proposal(operations,inventory='complete'):
@@ -126,3 +126,15 @@ def test_pending_current_tasks_take_precedence_over_known_return_route():
     base=flow.assemble_context(ROOT,r,s,'menu');assert base['action_ready']
     q=m.attach(ROOT,r,s,'menu',base)
     assert q['source']['region']=='middle' and q['source']['task_name']=='查看内容'
+
+
+def test_task_action_names_share_executor_and_preserve_old_tap_progress():
+    m=tasks();_,records,_=fixture();region=records['menu']
+    enum=m.proposal_schema()['properties']['operations']['items']['properties']['action']['enum']
+    assert set(enum) <= set(m.helper('action_commands').ACTIONS)
+    request=row();request['action']='click'
+    m.apply_plan(region,proposal([request]),'new')
+    prior=region['tasks']['查看内容'];prior.update(action='tap',status='done',attempts=['old'])
+    m.apply_plan(region,proposal([request]),'reobserve')
+    assert region['tasks']['查看内容'] is prior
+    assert prior['status']=='done' and prior['attempts']==['old']

@@ -254,7 +254,7 @@ def _assemble_local_context(root, records, state, region_ref):
         attempts=[region['actions'][aid] for aid in c['action_refs']]
         delivered=any(a['delivery']=='executed_receipt_zero' for a in attempts)
         observed=any(a['delivery']=='executed_receipt_zero' and a['result'].get('status')=='observed_effect' for a in attempts)
-        unresolved=any(a['delivery']!='executed_receipt_zero' or a['result'].get('exception') in ('external_app','uncertain')
+        unresolved=any(a['delivery']!='executed_receipt_zero' or a['result'].get('exception') in ('external_app','blocking_popup','unexpected_exit','unclassified','uncertain')
                        or ('exception' not in a['result'] and a['result'].get('status')!='observed_effect') for a in attempts)
         progress['controls_with_delivery']+=delivered
         progress['controls_with_observed_effect']+=observed
@@ -301,7 +301,7 @@ def shortest_known_path(records, state, target, *, require_control=True):
             result=action.get('result',{})
             back=action.get('operation')=='back' and cid is None
             if (dest not in records or dest in seen or (not back and cid not in region['controls'])
-                    or action.get('control')!=cid or action.get('operation') not in ('tap','back')
+                    or action.get('control')!=cid or action.get('operation') not in ('tap','click','back')
                     or action.get('delivery')!='executed_receipt_zero'
                     or result.get('exception', 'none')!='none'
                     or not (result.get('exception')=='none' or result.get('status')=='observed_effect')):
@@ -339,7 +339,7 @@ def render_exploration_tree(records, state, region_ref, *, limit=8):
         else:
             last = attempts[-1][1]
             result = last['result']
-            operation = {'tap': '点击', 'long_press': '长按', 'swipe': '滑动'}.get(last.get('operation'), '执行动作')
+            operation = {'tap': '点击','click':'点击', 'long_press': '长按', 'swipe': '滑动'}.get(last.get('operation'), '执行动作')
             if last['delivery'] != 'executed_receipt_zero':
                 status = operation + '投递未确认。'
             else:
@@ -501,6 +501,8 @@ def bind_action_target(request, proposal):
         if request.get('allow_back') and proposal.get('target')=='系统返回' and proposal.get('x') is None and proposal.get('y') is None:
             return {**base,'status':'matched','basis':'region-owned return action; verify foreground before delivery'}
         return {**base,'status':'unresolved','reason':'back not allowed for this task'}
+    if proposal.get('action') == 'wait':
+        return {**base,'status':'matched','basis':'Region-owned observation wait'}
     if proposal.get('action') == 'none':
         return {**base, 'status':'no_action'}
     if proposal.get('action')=='scroll':
@@ -521,7 +523,7 @@ def bind_action_target(request, proposal):
         return {**base,'status':'matched','basis':'both swipe endpoints lie in matched Region'}
     if proposal.get('action')=='input_text' and (not request.get('allow_input') or not isinstance(proposal.get('text'),str)):
         return {**base,'status':'unresolved','reason':'input is outside the routed task'}
-    if proposal.get('action') not in ('tap','input_text'):
+    if proposal.get('action') not in ('tap','click','double_click','long_press','input_text'):
         return {**base, 'status':'unresolved', 'reason':'unsupported operation'}
     x, y = proposal.get('x'), proposal.get('y')
     if any(isinstance(v, bool) or not isinstance(v, (int,float)) for v in (x,y)):

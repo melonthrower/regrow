@@ -7,8 +7,13 @@
     "action": {
       "type": "string",
       "enum": [
-        "tap",
+        "click",
+        "double_click",
+        "long_press",
+        "input_text",
+        "scroll",
         "back",
+        "wait",
         "none"
       ]
     },
@@ -26,6 +31,24 @@
     },
     "reason": {
       "type": "string"
+    },
+    "text": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "end_x": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "end_y": {
+      "type": [
+        "integer",
+        "null"
+      ]
     }
   },
   "required": [
@@ -33,7 +56,10 @@
     "action",
     "x",
     "y",
-    "reason"
+    "reason",
+    "text",
+    "end_x",
+    "end_y"
   ],
   "additionalProperties": false
 }

@@ -23,11 +23,11 @@ def test_schema_and_model_request_use_only_exception():
     m=module();q=m.build_update_request(ROOT,{'actual_action':{'target':'Policy'}},['before.png','after.png'])
     assert q['stage']=='observation_update'
     assert 'current_context' not in q['response_schema']['properties']
-    assert set(q['response_schema']['properties']['action_result']['properties'])=={'exception','description','evidence'}
+    assert set(q['response_schema']['properties']['action_result']['properties'])=={'exception','description','evidence','recovery_handoff'}
     assert 'external_app' in q['system_prompt']
     assert '选择探索入口' not in [p['path'] for p in q['fixed_parts']]
 
-@pytest.mark.parametrize('exception,mode',[('external_app','recover_scope'),('uncertain','review_result'),('none','review_result')])
+@pytest.mark.parametrize('exception,mode',[('external_app','recover'),('uncertain','review_result'),('none','review_result')])
 def test_branch_does_not_execute_or_claim_completion(exception,mode):
     m=module();r=reply(exception);original=deepcopy(r)
     decision=m.route_update(ROOT,r,{'exit_code':0})

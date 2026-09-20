@@ -1,0 +1,102 @@
+"""Bounded recovery without business Region identification between actions."""
+import hashlib
+import json
+from pathlib import Path
+import time
+from PIL import Image,ImageChops
+import importlib.util
+
+
+def helper(name):
+    spec=importlib.util.spec_from_file_location(name,Path(__file__).with_name(name+'.py'))
+    m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+
+
+def run(root,transport,out,call):
+    reg=helper('register_update');discovery=helper('discovery_step');policy=helper('recovery');actions=helper('action_commands')
+    _,records,state=discovery.load(transport.run)
+    if state['next_action_mode'] not in ('recover','recover_scope','review_result'):raise ValueError('not in recovery')
+    key=hashlib.sha256(str(state.get('source_call',state.get('update_digest'))).encode()).hexdigest()[:12]
+    folder=transport.run/'recovery_episodes'/key;folder.mkdir(parents=True,exist_ok=True)
+    path=folder/'episode.json'
+    episode=reg.read(path) if path.exists() else {'actions':[],'status':'running','handoff':state.get('recovery_handoff',''),'source_call':state.get('source_call')}
+    def save():reg.write_json(path,episode)
+    if episode['status'] in ('stopped','review_execution'):return {'status':episode['status'],'gui_actions':0,'episode':str(path)}
+    if episode['actions'] and episode['actions'][-1]['delivery'] in ('dispatching','unconfirmed'):
+        episode['status']='review_execution';save()
+        return {'status':'review_execution','gui_actions':0,'episode':str(path)}
+    save();work=records.get(state.get('working_region'),{}).get('name','待重新定位')
+    trigger=state.get('handoff_summary',state.get('reason',''))
+    initial=transport.account['gui_started']
+    while True:
+        index=len(episode['actions']);observations=folder/f'observation-{episode.get("observations",0)+1:04d}';observations.mkdir()
+        episode['observations']=episode.get('observations',0)+1;save()
+        transport.screenshot(observations/'current.png')
+        q=policy.build_request(root,episode,transport.package,work,trigger,str((observations/'current.png').resolve()))
+        ref,raw_reply=call(q);reply=policy.resolve(raw_reply)
+        reg.write_json(observations/'framework_decision.json',{'source_call':ref,'decision':reply,'overrode_model':reply!=raw_reply})
+        if episode['actions']:
+            episode['actions'][-1]['observed_result']={'exception':reply['exception'],'description':reply['reason'],'source_call':ref}
+        episode['handoff']=reply['handoff'];save()
+        if reply['exception']=='unexpected_exit' and state.get('active_task'):
+            active=state['active_task']
+            def suspend(records,current,snapshot,temp):
+                task=records[active['region']]['tasks'][active['name']]
+                if task['status']=='pending':task.update(status='blocked',result_evidence=reply['reason'])
+                current.pop('active_task',None)
+            discovery.publish(transport.run,'exit-suspend-'+ref,suspend)
+            state.pop('active_task',None)
+        if reply['decision']=='resume_exploration':
+            discovery.await_discovery(transport.run,str((observations/'current.png').resolve()),'recovery-'+ref)
+            episode['status']='awaiting_discovery';save()
+            discovery.run_stage(root,transport.run,call)
+            episode['status']='discovery_complete';save()
+            return {'status':'paused_after_recovery_discovery','gui_actions':transport.account['gui_started']-initial,'episode':str(path)}
+        if reply['decision']=='stop' or index>=4:
+            episode.update(status='stopped',reason=reply['reason'] if reply['decision']=='stop' else 'recovery action limit reached');save();break
+        restarted=any(a.get('framework_tool')=='restart_app' for a in episode['actions'])
+        returns=sum(a.get('action',{}).get('action')=='back' for a in episode['actions'])
+        tool=reply['framework_tool'];proposal=reply['action'];issuer='agent'
+        if reply['exception']=='external_app' and returns>=2 and not restarted:
+            tool='restart_app';proposal=None;issuer='framework'
+        if tool and restarted:
+            episode.update(status='stopped',reason='restart already used in this episode');save();break
+        if proposal and episode['actions']:
+            last=episode['actions'][-1]
+            same={k:v for k,v in proposal.items() if k!='reason'}=={k:v for k,v in last.get('action',{}).items() if k!='reason'}
+            if same and reply['exception']==last.get('exception') and proposal['action'] not in ('back','wait'):
+                episode.update(status='stopped',reason='same action and unresolved exception; do not repeat blindly');save();break
+        target=observations/'pre_dispatch.png';transport.screenshot(target)
+        with Image.open(observations/'current.png') as before,Image.open(target) as after:
+            if before.size!=after.size:raise ValueError('recovery frame dimensions changed')
+            if proposal and proposal['action'] not in ('back','wait','none'):
+                actions.commands(proposal)
+                x,y=proposal['x'],proposal['y']
+                if not (0<=x<before.width and 0<=y<before.height):raise ValueError('target outside frame')
+                if proposal['action']=='scroll' and not(0<=proposal['end_x']<before.width and 0<=proposal['end_y']<before.height):raise ValueError('scroll outside frame')
+                box=(max(0,x-48),max(0,y-48),min(before.width,x+49),min(before.height,y+49))
+                if ImageChops.difference(before.convert('RGB').crop(box),after.convert('RGB').crop(box)).getbbox():
+                    episode.update(status='stopped',reason='target changed before delivery');save();break
+        row={'source_call':ref,'exception':reply['exception'],'action':proposal or {},'framework_tool':tool,'issuer':issuer,'delivery':'dispatching'}
+        episode['actions'].append(row);save()
+        try:
+            if tool:
+                result=transport.adb(['shell','cmd','package','resolve-activity','--brief',transport.package]);result.check_returncode()
+                argv=policy.restart_commands(transport.package,result.stdout.decode().strip().splitlines()[-1])
+                if transport.account['gui_started']+len(argv)>transport.account['max_gui_commands']:raise ValueError('GUI budget exhausted')
+                reg.write_json(observations/'restart_dispatch.json',{'commands':argv,'issuer':issuer})
+                receipts=[]
+                for command in argv:
+                    transport.account['gui_started']+=1;transport.save();result=transport.adb(command)
+                    receipt={'exit_code':result.returncode,'stdout':result.stdout.decode(),'stderr':result.stderr.decode()}
+                    if 'Error:' in receipt['stdout']+receipt['stderr']:receipt['exit_code']=1
+                    receipts.append(receipt);reg.write_json(observations/'restart_receipts.json',receipts)
+                    if receipt['exit_code']!=0:break
+            else:receipt=actions.execute(transport,proposal,observations/'execution')
+        except BaseException:
+            row['delivery']='unconfirmed';episode['status']='review_execution';save();raise
+        row['delivery']='executed_receipt_zero' if receipt['exit_code']==0 else 'delivery_exception';save()
+        manifest=reg.read(transport.run/'run_manifest.json');manifest['actual_recovery_actions']=manifest.get('actual_recovery_actions',0)+1;reg.write_json(transport.run/'run_manifest.json',manifest)
+        if receipt['exit_code']!=0:episode['status']='review_execution';save();break
+        time.sleep(2)
+    return {'status':episode['status'],'gui_actions':transport.account['gui_started']-initial,'episode':str(path)}

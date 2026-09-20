@@ -2,3 +2,5 @@
 触发时机：框架确认本区块基础探索任务完成后，依据已积累事实整理功能；后续新增事实时修订。参数事实在之前的观察和更新中已登记，不在此重新派发路由探索任务。
 
 输出映射：每项功能包含名称、描述、作用对象object、完成边界completion。用tasks引用支持它的操作任务完整名称，用constraints引用可设置参数的完整名称；框架附上类型、值域、条件、位置和证据，不要求重写ID或值域。未确认的局部限制写unconfirmed。只有操作或导航证据时返回空functions并说明缺口；不要为凑条目虚构用户目的。
+
+在同一次登记中判断region_role并写role_evidence：navigation表示操作仅切换/显露其他区块，functions应为空；functional表示存在已支持的区块业务任务能力；mixed表示两者都有；undetermined表示依据不足，不等于没有功能。functional/mixed须提供实际支持的功能。不要根据区块名称、布局或空functions就推断纯导航；例如底部切换栏可以是navigation，含业务操作的侧栏可能是mixed。用途可随新证据修订，不修改区块身份、路由待办或真实跳转。

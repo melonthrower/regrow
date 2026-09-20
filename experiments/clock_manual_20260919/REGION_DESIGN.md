@@ -96,7 +96,7 @@ object和completion是Luna基于已有证据登记的语义描述，框架检查
 
 ## 6. 动作边界和实现
 
-普通tap/back/none保持五字段；参数输入才增加text，滚动才增加end_x/end_y。动作后等2秒截图，ASCII输入限制不变。功能目录的文本能力记录不等于执行适配器已支持所有文字，也不需要为登记而实际输入。
+普通探索与恢复使用同一个Android动作合同：click、double_click、long_press、input_text、scroll、back、wait，none仅表示不投递；输入附text，滚动附end_x/end_y。旧tap证据可读，新请求只输出click。动作后等2秒截图，ASCII输入限制不变。功能目录的文本能力记录不等于执行适配器已支持所有文字，也不需要为登记而实际输入。
 
 - region_tasks.py：任务清点、续接、覆盖计算、参数事实；按进度触发功能登记。
 - region_functions.py：引用已有任务/参数整理functions，附上位置及来源；不生成指令。
@@ -113,3 +113,21 @@ object和completion是Luna基于已有证据登记的语义描述，框架检查
 功能任务能力：基础探索完成且依据未整理时，function_registration顺序加载任务/区块功能登记.prompt（职责/字段）、功能识别/单区块任务判定规则.prompt、功能识别/单区块任务正反例.prompt，组合为本次system_prompt；区块实际知识进入user_prompt，输出结构仍用区块功能登记.schema。fixed_parts保存实际加载路径和文本，便于检查。路由清点和动作请求均不加载功能规则与正反例。
 
 两个登记都是第一步的子环节，但位于探索前后不同时间。request和register均要求基础探索完整，pending、blocked、部分清点、未覆盖新控件均不能提前整理。无待办的明确record项可直接进入功能整理，不为了凑动作而执行。依据不变不重复调用。本次接线检查见records/037_registration_timing_20260920_01/REPORT.md。
+
+## 8. 区块用途与统一异常恢复（当前合同）
+
+功能登记在同一次回复中提供region_role与role_evidence，取navigation / functional / mixed / undetermined；navigation须为空functions，functional/mixed须有已支持的任务能力。用途不作为提前跳过路由探索的依据，也不修改Region身份或跳转。新事实可修订分类，尚未确认不能算纯导航。
+
+发现foreground、更新action_result使用exception=none / blocking_popup / unexpected_exit / external_app / unclassified，并提供recovery_handoff。旧uncertain仅用于读取历史，不在新请求枚举中。明确异常时regions/controls为空，保留原图，进入recover；更新仍登记原控件真实动作及异常，不造外部目的地边。unexpected_exit表示异常退出现象，不能归因于虚拟机或断言崩溃根因；其来源任务由框架暂挂，不由恢复成功解除。
+
+恢复调用只接收固定规则、当前截图、中断工作、交接和本次历史。decision区分act / resume_exploration / stop；action嵌入与普通探索完全相同的选择探索入口.schema，framework_tool单独允许restart_app。restart是保留数据的框架工具，不是benchmark原生GUI动作。普通探索及恢复的GUI命令都由action_commands.execute投递并计数。当前实现限Android，沿用原框架动作语义；不把桌面hover伪装成Android支持，也不宣称完整实现所有benchmark扩展动作。
+
+临时恢复回合统一由recover_loop.py执行；旧外部恢复CLI只保留入口与传输适配，转入同一个循环。恢复动作后等2秒取得新截图，直接交给下一次恢复调用，不识别业务区块、不调用业务更新。history记录模型判断与实际回执；新交接是上下文，不能覆盖固定规则。非阻塞提示可resume，但随后发现步仍需确认可交互范围。
+
+框架每次有界调用最多6HTTP/6GUI命令、每恢复episode最多4动作及1次重启；两次返回后仍确认外部应用可自动重启保底。同目标同动作仍报同类阻塞时停止盲重试；投递异常/中断保持review_execution，重新进入也不重放。恢复历史保存在run/recovery_episodes/<episode>/episode.json及配套截图/回执，与Region图分开。只有resume后进入原发现与登记，不假定返回旧位置；未知/受阻任务不被恢复成功改成完成。
+
+固定prompt分别为异常处理/异常识别.prompt（发现与更新共用）、异常处理/恢复当前探索.prompt（单一恢复调用）。未发布的清理系统提示专用分支已撤下，不与共享循环并存。验证证据见records/040_unified_recovery_20260920_01/REPORT.md。
+
+补充执行边界：普通/恢复动作均输出target、action、x、y、reason、text、end_x、end_y；后三项仅输入/滚动时使用，其余填null，保持结构化接口格式固定。任务提案统一click/scroll，旧tap任务重识别时保留进度。恢复回复exception=none时，框架强制resume_exploration，不执行回复中附带的动作；屏保等应用内显示不能仅因没有控件就作为异常退出。
+
+本轮验证：123项离线检查通过；实机6次HTTP（1次400、5次成功）、2次GUI。关闭Got it成功，但旧循环随后多执行了返回，未登记屏保；新增none门禁已用call0024真实回复离线回放验证，尚未重新进行实机恢复。当前已回Clock主界面并完成发现，菜单工作未完成。详情及限制见上述records/040报告。

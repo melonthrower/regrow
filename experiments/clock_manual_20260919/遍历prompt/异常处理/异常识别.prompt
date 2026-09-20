@@ -1,0 +1,2 @@
+报告具体异常exception：none表示可正常探索；blocking_popup为阻塞探索的临时教学/说明提示；unexpected_exit为操作后目标应用意外离开前景/关闭/重启，不能直接断言虚拟机或崩溃根因；external_app为明确打开其他应用；unclassified仅用于确有阻塞且无法归类，description/evidence说明具体缺失依据，不因按钮功能未知就报异常。正常功能参数/编辑弹窗不是异常，按普通区块登记。
+异常期间不登记异常页面的业务区块/控件，regions和controls为空；不把空清单当作区块完成。写recovery_handoff给恢复调用说明要恢复什么、可考虑的入口、尚未确认事项；这是建议，不是新系统指令。异常退出对应原任务暂挂，不能判为成功，也不自动重试触发入口。none时交接可为空。

@@ -11,8 +11,9 @@ from region_tasks import commit_plan
 from update_step import build_update_request
 import discovery_step
 import jsonschema
-from action_commands import commands
+from action_commands import commands,execute as execute_action,validate as validate_action
 import region_functions
+import recover_loop
 
 
 def run_step(root,run,out):
@@ -21,7 +22,7 @@ def run_step(root,run,out):
     transport=RecoveryRun.__new__(RecoveryRun)
     transport.root=root;transport.run=run;transport.ledger=out/'budget.json'
     manifest=read(run/'run_manifest.json');transport.device=manifest['device'];transport.package=manifest['app']
-    transport.account={'max_http':6,'max_gui_commands':2,'http_started':0,'gui_started':0,'status':'running'};transport.save()
+    transport.account={'max_http':6,'max_gui_commands':6,'http_started':0,'gui_started':0,'status':'running'};transport.save()
     write_json(out/'knowledge_before.json',read(run/'knowledge_current.json'))
     transport.screenshot(out/'current.png')
     calls=[]
@@ -31,6 +32,10 @@ def run_step(root,run,out):
         q=assemble_current_context(root,run)
         if q['stage']!='function_registration':q.update(screenshots=[str(out/'current.png')],image_refs=[str(out/'current.png')])
         return q
+    if discovery_step.load(run)[2].get('next_action_mode') in ('recover','recover_scope','review_result'):
+        result=recover_loop.run(root,transport,out,call)
+        write_json(out/'result.json',{**result,'calls':calls})
+        transport.account['status']=result['status'];transport.save();return
     if discovery_step.load(run)[2].get('next_action_mode')=='discover':
         discovery_step.run_stage(root,run,call)
     q=current()
@@ -49,7 +54,7 @@ def run_step(root,run,out):
         write_json(out/'result.json',{'status':q['stage'],'calls':calls,'gui_actions':0})
         transport.account['status']='paused_'+q['stage'];transport.save();return
     q['role']='action_selection'
-    ref,proposal=call(q);jsonschema.validate(proposal,q['response_schema'])
+    ref,proposal=call(q);validate_action(proposal)
     binding=bind_action_target(q,proposal);write_json(out/'binding.json',binding)
     if binding['status']!='matched':
         write_json(out/'result.json',{'status':binding['status'],'calls':calls,'gui_actions':0})
@@ -60,7 +65,7 @@ def run_step(root,run,out):
     shutil.copy2(out/'current.png',folder/'before.png')
     write_json(folder/'proposal.json',proposal);write_json(folder/'binding.json',binding)
     transport.screenshot(folder/'pre_dispatch.png')
-    if proposal['action'] in ('tap','scroll','input_text'):
+    if proposal['action'] in ('tap','click','double_click','long_press','scroll','input_text'):
         fresh={**q,'image_refs':[str(folder/'pre_dispatch.png')]}
         check=bind_action_target(fresh,proposal);write_json(folder/'pre_dispatch_binding.json',check)
         if check['status']!='matched' or check['control_ref']!=binding['control_ref']:raise ValueError('target moved before delivery')
@@ -78,18 +83,8 @@ def run_step(root,run,out):
         if transport.account['gui_started']:raise ValueError('single action already dispatched')
         write_json(folder/'dispatch.json',{'source_call':ref,'source_region':binding['region_ref'],'source_control':binding['control_ref'],
                     'working_region':binding['working_region'],'action':p,'status':'dispatching'})
-        receipts=[]
-        for argv in command_list:
-            if transport.account['gui_started']>=transport.account['max_gui_commands']:raise ValueError('GUI command budget exhausted')
-            transport.account['gui_started']+=1;transport.account['status']='dispatching';transport.save()
-            try:
-                receipt=transport.adb(argv)
-                result={'exit_code':receipt.returncode,'stdout':receipt.stdout.decode(),'stderr':receipt.stderr.decode(),'semantic_result':'unverified'}
-            except BaseException:
-                write_json(folder/'receipt.json',{'exit_code':None,'semantic_result':'unverified'});raise
-            receipts.append(result);write_json(folder/'command_receipts.json',receipts)
-            write_json(folder/'receipt.json',result)
-            if result['exit_code']!=0:break
+        result=execute_action(transport,p,folder/'execution')
+        write_json(folder/'receipt.json',result)
         manifest=read(run/'run_manifest.json');manifest['actual_gui_actions']=manifest.get('actual_gui_actions',0)+1;write_json(run/'run_manifest.json',manifest)
         return result
     flow=StepwiseFlow(lambda role,q:call(q)[1],deliver,lambda role,value:write_json(out/(role+'.json'),value))
@@ -99,7 +94,7 @@ def run_step(root,run,out):
     transport.screenshot(folder/'after.png')
     owner=records[binding['region_ref']];work=records[binding['working_region']]
     dynamic={'目标应用':transport.package,'工作区块':work['name'],'实际来源区块':owner['name'],
-        '实际入口':'系统返回' if proposal['action']=='back' else owner['name'] if proposal['action']=='scroll' else owner['controls'][binding['control_ref']]['name'],
+        '实际入口':'系统返回' if proposal['action']=='back' else owner['name'] if proposal['action'] in ('scroll','wait') else owner['controls'][binding['control_ref']]['name'],
         '实际动作':proposal,'回执':receipt,
         '已知区块':[{'name':r['name'],'description':r['description'],'controls':[{'name':c['name']} for c in r['controls'].values()]} for r in records.values()],
         '登记说明':'保留工作区块，按实际前后图登记落点；系统返回属于来源区块，无控件，不为它新建控件。'}

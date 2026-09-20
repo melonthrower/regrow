@@ -57,6 +57,7 @@ def apply_plan(region,reply,call):
     import jsonschema
     jsonschema.validate(reply,proposal_schema())
     if not reply['evidence'].strip():raise ValueError('inventory needs evidence')
+    normalize=helper('action_commands').normalize
     old=region.get('tasks',{});tasks=dict(old);seen=set();covered=set()
     for row in reply['operations']:
         names=[cid for cid,c in region['controls'].items() if c['name']==row['control']]
@@ -74,7 +75,7 @@ def apply_plan(region,reply,call):
         if row['handling']=='defer':t['status']='blocked'
         if name in old:
             prior=old[name]
-            if any(prior[k]!=t[k] for k in ('control','action','handling','equivalent_to','task_type')):
+            if normalize(prior)['action']!=t['action'] or any(prior[k]!=t[k] for k in ('control','handling','equivalent_to','task_type')):
                 raise ValueError('cannot erase or reclassify existing task')
             t=prior
         if row.get('findings'):
@@ -83,7 +84,7 @@ def apply_plan(region,reply,call):
     for name,t in tasks.items():
         if t['handling']=='equivalent':
             canonical=tasks.get(t['equivalent_to'])
-            if not canonical or canonical['handling']!='explore' or canonical['action']!=t['action'] or canonical['task_type']!=t['task_type'] or name==t['equivalent_to']:
+            if not canonical or canonical['handling']!='explore' or normalize(canonical)['action']!=normalize(t)['action'] or canonical['task_type']!=t['task_type'] or name==t['equivalent_to']:
                 raise ValueError('equivalence must name a direct same-action exploration task')
         elif t['equivalent_to']:raise ValueError('unexpected equivalence')
     if reply['inventory']=='complete' and covered!=set(region['controls']):
@@ -169,12 +170,6 @@ def attach(root,records,state,working,base):
         q['source']['return_to']=parent;q['allow_back']=True
         text=f"本轮任务：退出「{region['name']}」，继续来源区块「{records[parent]['name']}」的探索。\n本区块的基础探索任务已完成。可选择明确退出入口或系统返回；实际落点由更新步确认。"
     else:q.update(action_ready=False,stage='task_blocked');return q
-    if q.get('allow_scroll'):
-        q['response_schema']['properties']['action']['enum'].append('scroll')
-        q['response_schema']['properties'].update(end_x={'type':'integer'},end_y={'type':'integer'})
-    if q.get('allow_input'):
-        q['response_schema']['properties']['action']['enum'].append('input_text')
-        q['response_schema']['properties']['text']={'type':'string'}
     q['user_prompt']=q['dynamic_prompt']=text;q['task_progress']=progress
     return q
 
@@ -202,7 +197,8 @@ def settle_task(owner,binding,reply,attempt):
     source={'region':binding.get('region_ref',owner['id']),'task_region':owner['id'],'task':name,
             'attempt':attempt,'control':binding.get('control_ref',task['control'])}
     store_findings(task,findings,source)
-    task.update(status=assessment['status'],result_evidence=assessment['evidence'])
+    status='blocked' if reply['action_result']['exception']=='unexpected_exit' else assessment['status']
+    task.update(status=status,result_evidence=assessment['evidence'])
     if attempt not in task['attempts']:task['attempts'].append(attempt)
 
 

@@ -10,6 +10,10 @@ def build_update_request(root, dynamic, screenshots):
     stage = json.loads((pr / '流程/03_结果核对.json').read_text())
     parts = [{'path':p, 'text':(pr / p).read_text()} for p in stage['parts']]
     schema=json.loads((pr / stage['schema']).read_text())
+    field=schema['properties']['action_result']
+    field['properties']['exception']['enum']=['none','blocking_popup','unexpected_exit','external_app','unclassified']
+    field['required']=list(dict.fromkeys(field['required']+['recovery_handoff']))
+    parts.append({'path':'异常处理/异常识别.prompt','text':(pr/'异常处理/异常识别.prompt').read_text()})
     if dynamic.get('本轮探索任务'):
         schema['properties']['task_result']={'type':'object','properties':{'name':{'type':'string'},'status':{'type':'string','enum':['done','pending','blocked']},'evidence':{'type':'string'}},'required':['name','status','evidence'],'additionalProperties':False}
         schema['required'].append('task_result')
@@ -42,9 +46,9 @@ def route_update(root, reply, receipt, *, schema=None):
     if reply['exploration_update']['attempt_status'] != 'executed':
         raise ValueError('update contradicts the confirmed execution receipt')
     exception = reply['action_result']['exception']
-    if exception == 'external_app' and (reply['regions'] or reply['controls']):
+    if exception in ('external_app','blocking_popup','unexpected_exit','unclassified') and (reply['regions'] or reply['controls']):
         raise ValueError('external-only foreground contradicts target-app interactive inventory')
-    mode = {'external_app':'recover_scope', 'uncertain':'review_result', 'none':'explore'}[exception]
+    mode = 'explore' if exception=='none' else 'review_result' if exception=='uncertain' else 'recover'
     reason = exception
     if exception == 'none' and not reply['regions']:
         mode, reason = 'review_result', 'no usable target-app Region; empty inventory is not completion'

@@ -37,7 +37,7 @@ def test_external_registers_control_effect_and_preserves_pending(tmp_path):
     assert region['actions']['a1']['delivery']=='executed_receipt_zero'
     assert region['controls']['c2']['action_refs']==[]
     state=json.loads((run/p['snapshot']/'runtime_state.json').read_text())
-    assert state['update_status']=='committed' and state['next_action_mode']=='recover_scope'
+    assert state['update_status']=='committed' and state['next_action_mode']=='recover'
     assert state['working_region']=='r1' and state['interactive_regions']==[]
     assert (run/'graph_snapshots/0001.json').read_bytes()==old
 
@@ -273,13 +273,10 @@ def test_recovery_update_uses_common_registration_without_control_or_graph_edge(
     r['previous_regions'][0]['state']='changed_interactive'
     r['exploration_update']['entry_name']='系统返回'
     (run/'calls/0002').mkdir();(run/'calls/0002/response.json').write_text(json.dumps(r))
-    p=m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')
-    region=read_region(run,p)
-    assert list(region['actions'])==['a1'] and region['transitions']==[]
-    ep=json.loads((run/p['snapshot']/'recovery.json').read_text())
-    assert ep['status']=='discover' and ep['actions'][0]['operation']=='back'
-    assert ep['trigger_attempt']=='a1'
-    assert m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')==p
+    before=(run/'knowledge_current.json').read_bytes()
+    with pytest.raises(ValueError,match='recovery actions must not'):
+        m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')
+    assert (run/'knowledge_current.json').read_bytes()==before
 
 
 def test_context_discloses_recovery_arrival_without_inventing_control_action(tmp_path):
@@ -337,6 +334,7 @@ def test_parameter_update_keeps_task_owner_separate_from_action_owner(tmp_path):
     r['previous_regions']=[{'name':'Parameter editor','state':'changed_interactive','evidence':'value changed'}]
     r['exploration_update']['entry_name']='Value'
     r['task_result']={'name':'了解标签','status':'done','evidence':'文本字段接受输入','findings':[{'name':'标签','description':'自由文本输入','domain':{'type':'text','values':[],'min':None,'max':None},'conditions':[],'evidence':'before/after input'}]}
+    r['action_result']['recovery_handoff']=''
     request=m.sibling('update_step').build_update_request(ROOT,{'本轮探索任务':'了解标签'},['action_attempts/a2/before.png','action_attempts/a2/after.png'])
     (call/'request.json').write_text(json.dumps(request));(call/'response.schema.json').write_text(json.dumps(request['response_schema']));(call/'response.json').write_text(json.dumps(r))
     pointer=m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')

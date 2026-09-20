@@ -55,11 +55,25 @@
     },
     "evidence": {
       "type": "string"
+    },
+    "region_role": {
+      "type": "string",
+      "enum": [
+        "navigation",
+        "functional",
+        "mixed",
+        "undetermined"
+      ]
+    },
+    "role_evidence": {
+      "type": "string"
     }
   },
   "required": [
     "functions",
-    "evidence"
+    "evidence",
+    "region_role",
+    "role_evidence"
   ],
   "additionalProperties": false
 }

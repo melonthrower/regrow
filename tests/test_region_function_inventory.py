@@ -11,7 +11,7 @@ def module():
 
 
 def reply():
-    return {'functions':[{'name':'设置闹钟','description':'配置闹钟的时间、周期、振动和标签','object':'当前闹钟','completion':'当前闹钟配置显示目标参数，是否持久保存待核实',
+    return {'region_role':'functional','role_evidence':'可配置当前对象参数','functions':[{'name':'设置闹钟','description':'配置闹钟的时间、周期、振动和标签','object':'当前闹钟','completion':'当前闹钟配置显示目标参数，是否持久保存待核实',
         'tasks':['时间','周期','振动','标签'],
         'constraints':[n+' / '+n for n in ['时间','周期','振动','标签']],
         'unconfirmed':['保存后的生效情况尚未验证']}], 'evidence':'依据已登记功能及参数整理'}
@@ -43,7 +43,7 @@ def test_record_only_visible_parameter_can_feed_function_without_an_action():
     assert m.coverage(region)['complete']
     fact=module().catalog(region)['查看内容 / 标签']
     assert fact['source']['source_call']=='plan' and 'attempt' not in fact['source']
-    result={'functions':[{'name':'编辑标签','description':'修改当前闹钟的标签','object':'当前闹钟','completion':'标签显示所填内容，确认方式尚未验证','tasks':['查看内容'],'constraints':['查看内容 / 标签'],'unconfirmed':[]}],'evidence':'可见输入能力'}
+    result={'region_role':'functional','role_evidence':'可编辑标签','functions':[{'name':'编辑标签','description':'修改当前闹钟的标签','object':'当前闹钟','completion':'标签显示所填内容，确认方式尚未验证','tasks':['查看内容'],'constraints':['查看内容 / 标签'],'unconfirmed':[]}],'evidence':'可见输入能力'}
     module().register(region,result,'f')
     assert region['functions']['编辑标签']['constraints']['查看内容 / 标签']['locations']==[{'region':'menu','control':'open'}]
     assert region['tasks']['查看内容']['attempts']==[]
@@ -62,7 +62,7 @@ def test_three_step_triggers_and_completed_function_inventory_does_not_repeat():
     assert (q['pipeline_step'],q['stage'])==('discovery','function_registration')
     assert not q['action_ready'] and q['screenshots']==[]
     assert 'goal' not in json.dumps(q['response_schema'])
-    module().register(r['menu'],{'functions':[],'evidence':'只有导航，未确认独立业务功能'},'f')
+    module().register(r['menu'],{'region_role':'navigation','role_evidence':'仅切换目的地','functions':[],'evidence':'只有导航，未确认独立业务功能'},'f')
     q=m.attach(ROOT,r,state,'menu',base)
     assert q['stage']!='function_registration'
     r['menu']['tasks']['查看内容']['result_evidence']='补充新观察'
@@ -85,7 +85,7 @@ def test_function_commit_preserves_graph_and_rejects_stale_evidence(tmp_path):
     m.apply_plan(r,proposal(operations),'plan');p.write_text(json.dumps(r))
     state=json.loads((sf/'runtime_state.json').read_text());mod=module();q=mod.request(ROOT,r,state)
     out=run/'calls/functions';out.mkdir();(out/'request.json').write_text(json.dumps(q))
-    (out/'response.json').write_text(json.dumps({'functions':[],'evidence':'仅记录已知操作'}))
+    (out/'response.json').write_text(json.dumps({'region_role':'navigation','role_evidence':'仅切换目的地','functions':[],'evidence':'仅记录已知操作'}))
     pointer=mod.commit(ROOT,run,'functions');after=json.loads((run/pointer['snapshot']/'regions/r1/region.json').read_text())
     assert after['actions']==r['actions'] and after['transitions']==r['transitions'] and after['tasks']==r['tasks']
     assert after['function_inventory']['source_call']=='functions'
@@ -112,7 +112,7 @@ def test_runner_routes_registration_before_exit_without_gui_or_instruction_gener
                 response=proposal([row(name=n,control=n,handling='record') for n in ['Policy','Settings']])
             else:
                 assert q['stage']=='function_registration' and q['screenshots']==[]
-                response={'functions':[],'evidence':'仅导航，无业务功能依据'}
+                response={'region_role':'navigation','role_evidence':'仅切换目的地','functions':[],'evidence':'仅导航，无业务功能依据'}
             (folder/'request.json').write_text(json.dumps(q));(folder/'response.json').write_text(json.dumps(response))
             return ref,response
         def adb(self,args):raise AssertionError('function registration must not execute')
@@ -166,3 +166,25 @@ def test_new_control_reopens_route_registration_before_function_refresh():
     assert q['stage']=='task_proposal' and q['pipeline_step']=='discovery'
     assert not module().review_current(region)
     assert '设置闹钟' in region['functions']  # Preserve previous knowledge while filling the new gap.
+
+
+def test_region_role_records_navigation_without_removing_routes_or_tasks():
+    m,region,_=alarm_region();before=deepcopy(region)
+    module().register(region,{'region_role':'navigation','role_evidence':'操作只切换目的地','functions':[],'evidence':'已检查操作结果'},'f')
+    assert region['region_role']=='navigation' and region['functions']=={}
+    assert region['tasks']==before['tasks'] and region['transitions']==before['transitions']
+    data=reply();data['region_role']='mixed';data['role_evidence']='既可配置，也有导航'
+    module().register(region,data,'f2');assert region['region_role']=='mixed'
+
+
+@pytest.mark.parametrize('role',['navigation','functional','mixed'])
+def test_contradictory_role_and_function_inventory_rejected(role):
+    _,region,_=alarm_region();data=reply();data['region_role']=role
+    if role!='navigation':data['functions']=[]
+    with pytest.raises(ValueError):module().register(region,data,'bad')
+
+
+def test_unknown_role_is_not_silently_pure_navigation():
+    _,region,_=alarm_region()
+    module().register(region,{'region_role':'undetermined','role_evidence':'结果用途尚不清楚','functions':[],'evidence':'保留未知'},'f')
+    assert region['region_role']=='undetermined'

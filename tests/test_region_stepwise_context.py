@@ -14,13 +14,13 @@ def module():
     return m
 
 
-@pytest.mark.parametrize('action,x,y', [('tap', 100, 200), ('none', None, None)])
+@pytest.mark.parametrize('action,x,y', [('click', 100, 200), ('none', None, None)])
 def test_action_reply_requires_only_decision_fields(action, x, y):
     q = module().assemble_region_choice(ROOT, graph(), 'o2', 'r2')
     reply = {'target': 'Settings', 'action': action, 'x': x, 'y': y,
-             'reason': '继续探索' if action == 'tap' else '位置无法确认'}
+             'reason': '继续探索' if action == 'click' else '位置无法确认','text':None,'end_x':None,'end_y':None}
     jsonschema.validate(reply, q['response_schema'])
-    assert set(q['response_schema']['properties']) == set(reply)
+    assert set(q['response_schema']['required']) == set(reply)
     for field in ('data_effect', 'expected_change', 'uncertainty', 'executed'):
         with pytest.raises(jsonschema.ValidationError):
             jsonschema.validate({**reply, field: 'extra'}, q['response_schema'])

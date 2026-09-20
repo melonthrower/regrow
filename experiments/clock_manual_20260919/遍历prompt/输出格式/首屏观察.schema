@@ -12,6 +12,20 @@
         },
         "uncertainty": {
           "type": "string"
+        },
+        "exception": {
+          "type": "string",
+          "enum": [
+            "none",
+            "blocking_popup",
+            "unexpected_exit",
+            "external_app",
+            "unclassified",
+            "uncertain"
+          ]
+        },
+        "recovery_handoff": {
+          "type": "string"
         }
       },
       "required": [

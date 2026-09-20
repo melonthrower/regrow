@@ -8,8 +8,9 @@ def mod(name):
 
 def test_recovery_needs_no_region_identity():
  m=mod('recovery')
- e={'actions':[{'delivery':'executed_receipt_zero','operation':'back','result':{'exception':'none'}}]}
- assert m.next_mode(e)=='discover'
+ m.validate({'exception':'none','decision':'resume_exploration','action':None,'framework_tool':None,'reason':'Clock visible','handoff':'重新识别位置'})
+ assert 'regions' not in m.schema()['properties']
+
 
 def test_relocation_schema_does_not_allow_control_enumeration():
  m=mod('discovery_step')
@@ -88,24 +89,25 @@ def test_runner_hands_off_once_to_discovery_not_action_update(tmp_path,monkeypat
     (run/'run_manifest.json').write_text(json.dumps({'actual_model_calls':0}))
     runner=runner_module.RecoveryRun.__new__(runner_module.RecoveryRun)
     runner.root=ROOT;runner.run=run;runner.package='Clock';runner.device='fake'
-    runner.ledger=run/'test_ledger.json';runner.account={'attempts':[]}
+    runner.ledger=run/'test_ledger.json';runner.account={'gui_started':0,'max_gui_commands':6}
     from PIL import Image
     import shutil
     runner.screenshot=lambda p:shutil.copy2(run/'returned.png',p)
     calls=[];actions=[]
     def call(q):
         calls.append(q['stage']);number=f'{len(calls)+1:04d}';folder=run/'calls'/number;folder.mkdir()
-        if len(calls)==1:reply={'foreground':'external_app','action':'back','reason':'Chrome','expected_change':'Clock','uncertainty':''}
-        elif len(calls)==2:reply={'foreground':'target_app','action':'none','reason':'Clock visible','expected_change':'discovery','uncertainty':''}
+        if len(calls)==1:reply={'exception':'external_app','decision':'act','action':{'action':'back','target':'系统返回','x':None,'y':None,'reason':'返回','text':None,'end_x':None,'end_y':None},'framework_tool':None,'reason':'Chrome','handoff':'核验返回结果'}
+        elif len(calls)==2:reply={'exception':'none','decision':'resume_exploration','action':None,'framework_tool':None,'reason':'Clock visible','handoff':'重新定位'}
         else:reply=discovery_reply()
         (folder/'request.json').write_text(json.dumps(q));(folder/'response.json').write_text(json.dumps(reply))
         return number,reply
     runner.call=call
-    runner.execute=lambda folder,decision,episode,call:actions.append(decision['action']) or {'exit_code':0}
+    from types import SimpleNamespace
+    runner.adb=lambda argv:actions.append(argv) or SimpleNamespace(returncode=0,stdout=b'',stderr=b'')
     monkeypatch.setattr(runner_module.time,'sleep',lambda n:None)
     runner.run_episode()
-    assert calls==['recovery_action','recovery_action','discovery'] and actions==['back']
-    assert runner.account['status']=='discovery_complete'
+    assert calls==['recovery_action','recovery_action','discovery'] and actions==[['shell','input','keyevent','4']]
+    assert runner.account['status']=='paused_after_recovery_discovery'
     _,records,state=mod('discovery_step').load(run)
     assert state['working_region']=='r1' and list(records['r1']['actions'])==['a1']
     assert not any(p.name=='recovery.json' for p in (run/'knowledge_snapshots').rglob('*'))

@@ -1,3 +1,4 @@
-一次选择一个动作，返回target、action、x、y、reason。target原样使用入口文字；无文字时描述图标外观。reason简述选择原因及影响操作的不确定性。无法确定目标或位置时，action填none，x、y填null。回复是建议，不表示已经执行。
-本轮任务允许返回时，可用action=back、target=系统返回、x/y=null；其余任务不能用系统返回代替探索。
-参数任务允许input_text时额外提供text，x/y为要输入的控件位置；普通点击不提供text。允许scroll时target使用当前区块名，x/y为滑动起点，额外提供end_x/end_y作为终点，均须在区块内；普通动作不提供终点。Android当前输入适配器只支持可打印ASCII，不能把中文静默改写后输入。
+一次选择一个动作，返回target、action、x、y、reason。使用共享Android动作空间：click、double_click、long_press、input_text、scroll、back、wait；none表示本轮不投递。target原样使用控件文字或图标描述。动作是建议，不表示已执行。
+仍须遵守本轮路由任务范围：不为凑动作改变业务目标。back仅在允许返回时使用，target为系统返回，坐标null；wait的target为当前区块名，坐标null。输入需text和控件坐标；scroll的target为当前区块名，x/y为起点，end_x/end_y为终点。其他动作不附加输入或终点。不确定目标时none、坐标null。Android不支持hover；当前文字适配器支持可打印ASCII，不能静默改写中文。
+
+共享动作输出包含text、end_x、end_y；当前动作不使用的字段填null，不能填无关参数。

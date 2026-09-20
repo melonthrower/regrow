@@ -226,16 +226,21 @@
           "type": "string",
           "enum": [
             "none",
+            "blocking_popup",
+            "unexpected_exit",
             "external_app",
+            "unclassified",
             "uncertain"
-          ],
-          "description": "动作后是否出现需要特殊处理的情况：none未观察到已定义异常，不表示成功；external_app进入目标应用外；uncertain证据不足以判断。"
+          ]
         },
         "description": {
           "type": "string",
           "description": "实际观察到的结果和未确认事项，不把预期当事实。"
         },
         "evidence": {
+          "type": "string"
+        },
+        "recovery_handoff": {
           "type": "string"
         }
       },

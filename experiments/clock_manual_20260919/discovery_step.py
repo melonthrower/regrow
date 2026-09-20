@@ -58,15 +58,18 @@ def prepare(root,records,state,frame):
             cnames[label]=cid;controls.append({'名称':label,'视觉匹配':item['match']})
     pr=Path(root)/'遍历prompt'
     files=['通用/证据边界.prompt','区块识别/当前表面识别.prompt','区块识别/功能区块划分.prompt',
-           '视觉记录/坐标与裁剪.prompt','任务/工作区块定位.prompt' if plan['mode']=='local' else '任务/当前区块重定位.prompt']
+           '视觉记录/坐标与裁剪.prompt','异常处理/异常识别.prompt','任务/工作区块定位.prompt' if plan['mode']=='local' else '任务/当前区块重定位.prompt']
     parts=[{'path':f,'text':(pr/f).read_text()} for f in files]
     dynamic={'待继续任务':records.get(state.get('working_region'),{}).get('name'),
              '本轮定位区块':records.get(focus,{}).get('name'),'程序匹配候选':candidates,'本轮局部控件':controls,
              '未检查范围':'其他区块控件未枚举；本轮局部控件也不代表完整清单。',
              '省略的候选数量':plan.get('omitted_candidates',0)}
+    response_schema=schema(root,plan['mode'])
+    response_schema['properties']['foreground']['required']+=['exception','recovery_handoff']
+    response_schema['properties']['foreground']['properties']['exception']['enum']=['none','blocking_popup','unexpected_exit','external_app','unclassified']
     return {'pipeline_step':'discovery','role':'observation','stage':'discovery','system_prompt':'\n\n'.join(p['text'] for p in parts),
         'user_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),'screenshots':[frame],
-        'response_schema':schema(root,plan['mode']),'fixed_parts':parts,
+        'response_schema':response_schema,'fixed_parts':parts,
         'discovery_context':{'mode':plan['mode'],'focus':focus,'region_names':names,'control_names':cnames,'visual_plan':plan}}
 
 
@@ -128,6 +131,15 @@ def commit(root, run, call_ref):
     if current.get('next_action_mode')!='discover':raise ValueError('not awaiting discovery')
     frame=current['pending_frame']
     if (run/request['screenshots'][0]).resolve()!=(run/frame).resolve():raise ValueError('discovery frame changed')
+    exception=reply['foreground'].get('exception','none')
+    if exception!='none':
+        if reply['regions'] or reply['controls']:raise ValueError('exception observation must not register Regions')
+        def recover(records,state,snapshot,temp):
+            state.update(source_call=call_ref,next_action_mode='recover',exception=exception,
+                recovery_handoff=reply['foreground'].get('recovery_handoff',''),interactive_regions=[],
+                handoff_summary=reply['foreground']['description'],
+                observation={'id':'discovery:'+call_ref,'image':frame,'control_refs':[], 'foreground':reply['foreground'],'uncertainties':reply['uncertainties']})
+        return publish(run,'exception-'+call_ref,recover)
     if ctx['mode']=='local' and reply['focus_presence']!='interactive':
         def expand(records,state,snapshot,temp):
             state.update(discovery_mode='relocate',reason='local_position_unconfirmed',interactive_regions=[],observation=None)
@@ -156,6 +168,7 @@ def commit(root, run, call_ref):
             'foreground':reply['foreground'],'uncertainties':reply['uncertainties']})
         state['observation']['scope']=ctx['mode']
         state.pop('discovery_mode',None)
+        state.pop('exception',None);state.pop('recovery_handoff',None)
         if not state.get('working_region') and refs:state['working_region']=refs[0]
         if ctx['mode']=='relocate' and refs:
             schedule_local_inspection(records,state)

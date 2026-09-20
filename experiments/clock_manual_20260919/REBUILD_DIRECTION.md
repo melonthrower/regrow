@@ -90,3 +90,9 @@ call0007重放a0002真实前后图、实际回执和动作前graph0002历史；�
 复用原副本reidentify.py的_search/_agreement视觉算法为实验image_match.py，后台按名称和控件图匹配所附帧位置，重复图案/缺图不猜。与旧框关联完全切换，未改原gui_rewalk。当前更新prompt/schema取消剩余入口和整区完成字段；旧call按自身冻结schema读取，新prompt本轮未调用模型。
 
 验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_registration.py tests/test_region_stepwise_context.py tests/test_region_stepwise_flow.py tests/test_stepwise_update_exception.py -q --tb=short --basetemp artifacts/tmp_tests/region_slim_20260920_01/green1`，48 passed（先有2项红测复现旧字段和旧坐标依赖）。records/016_region_slim_20260920_01/verify.py实际从副本入口重建通过，3区块/12控件/2动作、37有效图片引用、旧证据及重复登记不变。5个菜单模板在保存菜单图接受，在Chrome图均拒绝；不是实机新截图或新动作。0模型/0GUI，恢复未执行。原stepwise源已归档到source_history/before_region_slim_20260920_01。
+
+## 2026-09-20 外部应用恢复分支
+
+新增单一恢复prompt和recovery.py策略；Luna可back或主动restart_app，连续两次返回后的更新仍external_app则程序自动重启，最多一次，保留数据。recover_external.py串行复用call_once/ADB，先记pending/预算后投递，再调用原更新步，成功或不确定即暂停；已有执行账本阻止盲重跑。恢复使用独立recovery.json，不绑控件、不制造内部边。common commit_update支持该分支，正常区域更新/裁剪仍复用原路径。原框架未改。
+
+验证命令：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_stepwise_recovery.py tests/test_region_registration.py tests/test_region_stepwise_context.py tests/test_region_stepwise_flow.py tests/test_stepwise_update_exception.py -q --tb=short --basetemp artifacts/tmp_tests/external_recovery_20260920_01/final`，56 passed。实机从副本recover_external.py启动：call0009选择back，a0003一次返回，call0010观察并登记回Clock主界面；2HTTP/1GUI，episode=recovered，无重启。实机后发现普通上下文未披露恢复落点，新增回归先红后修复，当前reader读取recovery.json最后动作；此最后读取改动仅离线/保存实机结果验证，没有重复执行。执行时源码单独冻存在records/017_external_recovery_20260920_01/executed_source。

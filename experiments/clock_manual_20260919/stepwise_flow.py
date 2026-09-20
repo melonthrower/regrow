@@ -282,7 +282,11 @@ def assemble_context(root, records, state, region_ref):
     else:lines.append('所提供记录中没有可用的进入路径。')
     lines.extend(['','产生本次观察的动作：'])
     latest=[(r,a) for r in records.values() for a in r['actions'].values() if a['evidence'].get('after_observation')==obs['id']]
-    if latest:
+    arrival=state.get('recovery_arrival')
+    if arrival and arrival['evidence'].get('after_observation')==obs['id']:
+        lines.append('恢复动作：'+arrival['operation'])
+        lines.append('模型结果原文：'+arrival['result']['description'])
+    elif latest:
         r,a=latest[-1];result=a['result']
         lines.append('目标：'+r['controls'][a['control']]['name'])
         lines.append('模型结果原文：'+(result.get('description') or result.get('evidence') or '未提供结果描述。'))
@@ -327,6 +331,9 @@ def assemble_current_context(root, run, region_ref):
         raise ValueError('historical record layout; rebuild saved evidence before reading current knowledge')
     records={p.parent.name:json.loads(p.read_text()) for p in (snapshot/'regions').glob('*/region.json')}
     state=json.loads((snapshot/'runtime_state.json').read_text())
+    if (snapshot/'recovery.json').exists():
+        recovery=json.loads((snapshot/'recovery.json').read_text())
+        if recovery['actions']:state['recovery_arrival']=recovery['actions'][-1]
     # Resolve references only in this in-memory request, never rewrite knowledge.
     for ref,r in records.items():
         for c in r['controls'].values():

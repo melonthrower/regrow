@@ -74,10 +74,18 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
                 schema=read(saved_schema) if saved_schema.exists() else None)
     if branch['status'] != 'validated_candidate':
         raise ValueError('execution is not confirmed; no exploration update committed')
+    dispatch_path=run/f'action_attempts/{attempt_ref}/dispatch.json'
+    dispatch=read(dispatch_path) if dispatch_path.exists() else {}
+    recovery_info=dispatch.get('recovery')
     edges = [e for e in graph['action_edges'] if e['attempt']==attempt_ref]
     if len(edges)>1:
         raise ValueError('duplicate action identities in source graph')
-    if edges:
+    if recovery_info:
+        edge={'attempt':attempt_ref,'source_region':recovery_info['working_region'],'source_control':None,
+              'before_observation':f'recovery:{attempt_ref}:before','after_observation':f'recovery:{attempt_ref}:after',
+              'before_image':f'action_attempts/{attempt_ref}/before.png','after_image':f'action_attempts/{attempt_ref}/after.png',
+              'selection_call':dispatch.get('source_call'),'result_call':call_ref,'delivery':'executed_receipt_zero'}
+    elif edges:
         edge = deepcopy(edges[0])
     else:
         # A new action needs no pre-created graph edge or prior model result.
@@ -107,7 +115,8 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
             known=read(owner_path)['actions'].get(attempt_ref) if owner_path.exists() else None
             if known and known['evidence']['before_observation']==edge['before_observation']:
                 before={'id':edge['before_observation'],'region_refs':known['evidence']['before_regions']}
-    if before is None or source not in before['region_refs']:
+    if recovery_info:before={'id':edge['before_observation'],'region_refs':[]}
+    if before is None or (not recovery_info and source not in before['region_refs']):
         raise ValueError('source observation is missing or source Region was not interactive')
     payload = {'record_format':'region_image_knowledge','graph':graph,'reply':reply,'receipt':receipt,'call':call_ref,'attempt':attempt_ref}
     if not edges:
@@ -140,15 +149,29 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     else:
         records={ref:rebase(r,run,snapshot/f'regions/{ref}') for ref,r in flow.region_records(graph).items()}
 
-    if source not in records or control not in records[source]['controls']:
+    if source not in records or (not recovery_info and control not in records[source]['controls']):
         raise ValueError('action source control is missing from its Region')
     owner = records[source]
     working = unique(records.values(),reply['working_context']['region_name'],lambda r:r['name'])
     if working['id']!=source or not reply['working_context']['preserve_record']:
         raise ValueError('working Region changed or was discarded without an accepted mapping')
-    selected = unique(owner['controls'],reply['exploration_update']['entry_name'],lambda k:label(owner['controls'][k]))
-    if selected!=control:
-        raise ValueError('entry update does not match the actual action source')
+    episode=None
+    if recovery_info:
+        previous_state=read(prior/'runtime_state.json')
+        if (prior/'recovery.json').exists():
+            episode=rebase(read(prior/'recovery.json'),prior,snapshot)
+        else:
+            trigger=previous_state['last_action_result']
+            original=records[trigger['region']]['actions'][trigger['action']]
+            if original['result'].get('exception')!='external_app':raise ValueError('recovery has no external trigger')
+            episode={'trigger_attempt':trigger['action'],'working_region':source,'actions':[]}
+        if (episode['trigger_attempt']!=recovery_info['trigger_attempt'] or episode['working_region']!=source):
+            raise ValueError('recovery source changed')
+        policy=sibling('recovery')
+        if policy.next_mode(episode) not in ('agent','automatic_restart'):raise ValueError('recovery already stopped')
+    else:
+        selected = unique(owner['controls'],reply['exploration_update']['entry_name'],lambda k:label(owner['controls'][k]))
+        if selected!=control:raise ValueError('entry update does not match the actual action source')
     region_changes=[]
     for item in reply['previous_regions']:
         r = unique(records.values(),item['name'],lambda r:r['name'])
@@ -197,13 +220,18 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     # Replace the entire assessment together, never retain old region_changes
     # under a newer result_call. Prior immutable snapshots retain old assessments.
     a['region_changes']=region_changes
-    owner['actions'][attempt_ref]=a
+    if episode is None:owner['actions'][attempt_ref]=a
+    else:
+        a.pop('control',None)
+        a.update(attempt=attempt_ref,operation=dispatch['action']['action'],issuer=dispatch['action']['issuer'])
+        episode['actions'].append(rebase(a,snapshot/f'regions/{source}',snapshot))
+        episode['status']=policy.next_mode(episode)
     # Re-evaluation replaces the derived edges for this attempt, not its evidence.
     for r in records.values():
         r['transitions']=[e for e in r['transitions'] if e['attempt']!=attempt_ref]
         r['reached_by']=[e for e in r['reached_by'] if e['attempt']!=attempt_ref]
     changed={p['region'] for p in region_changes if p['state']=='changed_interactive'}
-    if reply['action_result']['exception']=='none':
+    if episode is None and reply['action_result']['exception']=='none':
         for target in region_refs:
             if target not in before['region_refs'] or target in changed:
                 relation={'source_control':control,'target_region':target,'attempt':attempt_ref,
@@ -221,6 +249,12 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
                'control_refs':[cid for ref in region_refs for cid,c in records[ref]['controls'].items()
                                if c['observations'][-1]['evidence'].get('source_call')==call_ref],
                'foreground':reply['foreground'],'uncertainties':reply['uncertainties']}}
+
+    if episode is not None:
+        state['recovery']='recovery.json'
+        state['last_action_result']={'recovery':'recovery.json','action':attempt_ref}
+        if episode['status'] in ('paused','review_result','review_execution'):
+            state['next_action_mode']=episode['status']
 
     snapshot.parent.mkdir(parents=True,exist_ok=True)
     temp=Path(tempfile.mkdtemp(prefix='.pending-',dir=snapshot.parent))
@@ -252,6 +286,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
                     if icon:v.update(icon_image=icon['image'],source_image=icon['source_image'])
         for ref,r in records.items():write_json(temp/f'regions/{ref}/region.json',r)
         write_json(temp/'runtime_state.json',state)
+        if episode is not None:write_json(temp/'recovery.json',episode)
         write_json(temp/'source.json',{'record_format':'region_image_knowledge','graph':graph_ref,'call':call_ref,'attempt':attempt_ref,'digest':digest,'parent_snapshot':parent_snapshot})
         os.replace(temp,snapshot)
         tmp_pointer=run/'knowledge_current.pending.json'

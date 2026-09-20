@@ -258,3 +258,35 @@ def test_compact_region_has_no_boxes_history_or_exploration_and_derives_progress
     assert q['progress']['controls_without_record']==1
     assert q['progress']['controls_with_unresolved_attempts']==1
     assert 'completion' not in q['progress']
+
+
+def test_recovery_update_uses_common_registration_without_control_or_graph_edge(tmp_path):
+    m=module();run,g,r=fixture(tmp_path);invoke(m,run)
+    action=run/'action_attempts/a2';action.mkdir()
+    for name in ('before.png','after.png'):(action/name).write_bytes(b'no crop requested')
+    (action/'receipt.json').write_text('{"exit_code":0}')
+    (action/'dispatch.json').write_text(json.dumps({'recovery':{'working_region':'r1','trigger_attempt':'a1'},
+        'source_call':'choice','action':{'action':'back','issuer':'agent'}}))
+    r['action_result']['exception']='none'
+    r['regions']=[{'name':'Menu','previous_name':'Menu','parent_index':None,'description':'returned','reason':'back','bbox':None}]
+    r['previous_regions'][0]['state']='changed_interactive'
+    r['exploration_update']['entry_name']='系统返回'
+    (run/'calls/0002').mkdir();(run/'calls/0002/response.json').write_text(json.dumps(r))
+    p=m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')
+    region=read_region(run,p)
+    assert list(region['actions'])==['a1'] and region['transitions']==[]
+    ep=json.loads((run/p['snapshot']/'recovery.json').read_text())
+    assert ep['status']=='recovered' and ep['actions'][0]['operation']=='back'
+    assert ep['trigger_attempt']=='a1'
+    assert m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')==p
+
+
+def test_context_discloses_recovery_arrival_without_inventing_control_action(tmp_path):
+    m=module();run,g,r=fixture(tmp_path);p=invoke(m,run)
+    base=run/p['snapshot'];state=json.loads((base/'runtime_state.json').read_text())
+    state.update(interactive_regions=['r1'],next_action_mode='explore',recovery='recovery.json')
+    (base/'runtime_state.json').write_text(json.dumps(state))
+    (base/'recovery.json').write_text(json.dumps({'actions':[{'operation':'back','result':{'description':'returned to Menu'},'evidence':{'after_observation':'o2'}}]}))
+    q=m.sibling('stepwise_flow').assemble_current_context(ROOT,run,'r1')
+    assert 'returned to Menu' in q['user_prompt']
+    assert '恢复动作：back' in q['user_prompt']

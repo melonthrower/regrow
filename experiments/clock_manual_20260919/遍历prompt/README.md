@@ -24,3 +24,5 @@
 当前区块不在可交互清单或有待处理分支时，生成region_history且不组装动作prompt/schema。内部ID仅供后台关联；名称不是持久身份，改名保留引用，同名不猜。
 
 2026-09-20：更新schema取消remaining_entries/region_completion；不要求模型重列未探索控件或判断整区完成。动作历史由已登记尝试派生，复核不算新动作。原始bbox仍用于当轮裁剪，长期Region记录只留图像及来源；动作后台改用控件图与所附帧匹配。旧调用使用其冻结schema验原答，新schema本轮只离线验证，未新增模型调用。
+
+异常恢复：异常处理/返回目标应用.prompt为唯一固定恢复指令，recovery.build_request动态拼接本次异常动作历史；recovery.SCHEMA输出back/restart_app/none。后续仍调用03正常更新清单，不增加恢复专用观察prompt。call0009/call0010已实测一次返回成功；重启保底仅离线验证。

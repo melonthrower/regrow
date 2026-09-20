@@ -15,7 +15,7 @@
 - 动作选择与程序执行是一个动作步的内部环节；不额外调用模型批准其自己的建议。人工停在建议后只属本次调试停点。
 - 更新必须完成校验和登记后才能交接下一动作；模型回复落盘不等于更新已提交。
 
-**已实现部分**：stepwise_flow.py 有 observe/choose/execute/settle 顺序驱动、请求组装和后台关联。**已接通登记入口**：register_update.commit_update将已校验结果持久化并发布运行交接。统一实机循环和恢复执行仍未完成。不能因函数已有阶段名就称闭环已接通。
+**已实现部分**：stepwise_flow.py 有 observe/choose/execute/settle 顺序驱动、请求组装和后台关联。**已接通登记入口**：register_update.commit_update将已校验结果持久化并发布运行交接。普通探索的统一实机循环仍未完成；异常恢复已有独立可执行入口recover_external.py，恢复后暂停。不能因函数已有阶段名就称闭环已接通。
 
 ## 2. Region 知识与物理存储
 
@@ -56,7 +56,7 @@ region.json 内嵌 name、description、observations、controls、functions、ac
 
 **已实现/保存证据验证**：assemble_current_context从knowledge_current.json读取当前已提交Region及runtime_state，生成区块进度、进入路径、产生本次观察的动作及不确定事项。assemble_region_choice仅作为旧图离线重放适配器，也经过相同记录结构和同一渲染器；不再维护两套历史解释规则。默认只披露本区及必要来源，不展开目标子区内部全部历史。更多控件的摘要压缩/按需读取仍待设计。
 
-当前不可交互或存在待处理分支时，只输出region_history，不加载动作固定prompt/schema，不允许choose_from_run进入普通点击。恢复prompt尚未接线。
+当前不可交互或存在待处理分支时，只输出region_history，不加载动作固定prompt/schema，不允许choose_from_run进入普通点击。恢复动作改由独立的异常恢复prompt组装，不走普通点击schema。
 
 固定prompt解释任务和证据边界；动态部分由程序选取记录、保留来源标签及描述。缺记录不改写成“从未操作”，回执成功不改写成功能成功，模型判断不冒充程序事实；缺引用不猜对象。
 
@@ -76,13 +76,13 @@ region.json 内嵌 name、description、observations、controls、functions、ac
 
 当前bind_action_target按名称筛选控件，再把已保存的control图匹配到所附截图，以新匹配位置核对点击。复用副本evidence_explore/reidentify.py的边缘一致性与唯一性算法，独立保存在image_match.py；不读取持久旧框，不依赖原框架运行时。缺图、重复图案或描述/位置不一致均unresolved。匹配位置只属当轮证据，不写Region JSON。匹配不是实时身份保证，执行前仍需最新图核对。本次人工核对属于实验监督，不冒称无人监督。
 
-call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseFlow.execute实际点击一次。当前动作schema仅tap/none，back尚未实现。同名但外观不同的后台关联、控件移动、重复外观拒绝已离线验证；纯图标、同名控件的实模型泛化和整行空白点击未验证。
+call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseFlow.execute实际点击一次。普通动作schema仅tap/none；恢复动作schema独立支持back/restart_app/none。同名但外观不同的后台关联、控件移动、重复外观拒绝已离线验证；纯图标、同名控件的实模型泛化和整行空白点击未验证。
 
 ## 6. 更新步
 
 ### 6.1 当前prompt与输出
 
-**已实现组装与登记，恢复执行待接线**：[update_step.py](update_step.py)的build_update_request读取[03结果/更新清单](遍历prompt/流程/03_结果核对.json)，复用识别规则和[更新固定片段](遍历prompt/更新/动作后观察与状态更新.prompt)。本轮输出使用[动作后更新.schema](遍历prompt/输出格式/动作后更新.schema)，旧call快照不改写。
+**已实现组装与登记；恢复复用此更新步**：[update_step.py](update_step.py)的build_update_request读取[03结果/更新清单](遍历prompt/流程/03_结果核对.json)，复用识别规则和[更新固定片段](遍历prompt/更新/动作后观察与状态更新.prompt)。本轮输出使用[动作后更新.schema](遍历prompt/输出格式/动作后更新.schema)，旧call快照不改写。
 
 输入：目标应用、此前工作区块与局部历史、实际动作、回执、前后图。输出：观察结果、区块/控件变化、工作上下文、探索更新与交接摘要。更新步不建议下一动作。
 
@@ -172,11 +172,17 @@ call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseF
 }
 ```
 
-### 7.2 登记后交接已实现；恢复执行尚未实现
+### 7.2 单一恢复prompt与程序保底（已实现，返回样例实测）
 
-正式写入更新后，才把分支候选交给动作步；恢复沿同一“动作→更新”循环，改变目标而不绕过记录。不能读取旧菜单坐标点击Chrome。动作后重新确认落点，不预设返回成功或直接回原菜单。无可靠办法时暂停，不无限Back、不初始化外部应用、不重置数据。恢复仍计入框架预算，预算不写进Luna prompt。
+[异常处理/返回目标应用.prompt](遍历prompt/异常处理/返回目标应用.prompt)是本阶段唯一固定指令。recovery.build_request每次只提供目标应用、原工作区块、触发结果、最新截图及本次异常的动作/更新历史；不披露后台ID、预算余额或其他运行历史。
 
-当前动作schema仍只支持tap/none；恢复prompt和back执行尚未接线。提交后的runtime_state记录update_status=committed、next_action_mode=recover_scope及execution_status=not_started，表示可供下一动作读取，不表示恢复已发生。统一实机循环尚未自动调用本登记入口。
+恢复动作back/restart_app/none与普通tap输出分开。Luna可以主动重启；两次back的正常更新都确认external_app后，程序不再调用选择模型，自动走相同重启执行入口。重启仅force-stop目标包后显式启动其launcher，保留数据，不重置模拟器。同一异常最多重启一次；重启后仍external_app则暂停；uncertain/未确认投递不触发盲目重启，分别进入结果/执行核对。
+
+顺序始终是恢复选择→保存pending及投递→正常更新模型→commit_update登记→下一次恢复或停止。无有效更新不执行下一动作；不把ADB退出码当已回到应用。恢复回执与前后图仍在action_attempts，recovery.json位于已提交知识快照中，关联trigger_attempt和原工作Region，按动作保存一次结果。恢复动作不挂控件，不制造应用内transitions；原a0002的external_app结果保持原样。
+
+recover_external.py复用本run的call_once.py模型通信及ADB环境。程序本轮上限6HTTP/4GUI底层命令，两次返回+一次停止/启动刚好最多4GUI命令；调用/命令在投递前计费并保存。恢复成功后停止，不自动继续普通探索。已有执行账本阻止直接重跑未知投递；中断须先检查证据，当前不是通用自动resume引擎。
+
+实机：call0009的Luna选择back；a0003执行一次KEYCODE_BACK；call0010使用正常更新prompt确认none，当前可交互r0001/r0002，原工作菜单r0003保留。episode=recovered，未重启、未新增控件动作或图边。重启及次数保底只做离线策略/命令验证，本次未实机触发。后续普通动作上下文会披露这次恢复落点，不声称菜单已展开。
 
 ## 8. 验证与当前停点
 
@@ -187,7 +193,8 @@ call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseF
 - 上轮登记：38项聚焦离线测试通过；现有call0008/a0002实际登记并重读验证，3区块/12控件/2动作，原内部边保留、无新内部边；重复提交字节不变、图片引用可读。新增0模型/0GUI。外部结果进入提交状态，但恢复未执行。
 - 上轮统一结构：46项聚焦离线测试通过；框架副本入口重建3区块/12控件/2动作，37个图片引用可读，初次发现重放2区块/7控件；原始证据及旧快照未改，重复提交不变。当时历史读取call0008结果且不披露ID，不可交互区块不产生动作请求。0模型/0GUI。报告见records/015_region_knowledge_20260920_01/REPORT.md。
 - 当前精简：48项聚焦离线测试通过；副本入口重建3区块/12控件/2动作，37图片引用有效，5个菜单控件图均匹配保存菜单帧，在Chrome保存帧均拒绝匹配。0模型/0GUI，不属于实时执行验收。详见records/016_region_slim_20260920_01/REPORT.md。
-- 下一步：从已提交runtime_state接同一个动作步的恢复模式，不重调更新模型或重放Privacy policy。
+- 当前恢复实测：56项聚焦测试通过；2新模型调用、1实际返回，Clock主界面恢复成功。3区块/12控件/2探索动作/1恢复动作，原菜单工作保留。报告见records/017_external_recovery_20260920_01/REPORT.md。
+- 下一步：根据当前Clock主体及菜单原任务继续逐步探索，不能拿旧菜单框直接点击。
 - 复现登记：`python register_update.py <run> graph_snapshots/0003.json 0008 a0002`。新动作可从已有binding/dispatch/receipt及更新请求前后图登记，无需先造图边；如来源观察/控件无法核对则停止。已有图边走原来源，不改旧图。
 - [重组实施记录](REBUILD_DIRECTION.md)保留具体测试命令；[Luna证据说明](LUNA_RECORDING.md)说明原始证据布局。后续当前设计集中修改本文。
 

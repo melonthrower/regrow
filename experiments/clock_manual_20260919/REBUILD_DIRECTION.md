@@ -1,5 +1,7 @@
 # 新遍历流程的重组方向
 
+当前统一设计见 [PIPELINE_DESIGN.md](PIPELINE_DESIGN.md)。本文保留重组过程与验证记录，不再并行维护下一阶段设计。
+
 这次不是让旧ExplorationRuntime逐步兼容新协议。旧框架副本作为可查来源；新遍历流程只继承已证明需要的部分，不默认接上旧Page/State身份、任务池、路由与多层Reviewer。
 
 ## 责任边界

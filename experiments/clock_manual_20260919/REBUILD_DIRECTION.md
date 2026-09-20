@@ -38,3 +38,5 @@ stepwise_flow.region_records 从真实graph_snapshots/0002物化region_records/0
 验证：tests/test_region_stepwise_context.py、test_region_stepwise_flow.py、test_manual_prompt_assembly.py 聚焦离线测试（结果见本轮verification日志）；同一真实图导出records/010_action_prompt_stages_20260920_01。本轮无新Luna或GUI；旧call0004的Help建议与schema原样保留，未重写为新合同回复。
 
 本轮验证命令：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_stepwise_context.py tests/test_region_stepwise_flow.py tests/test_manual_prompt_assembly.py -q --basetemp artifacts/tmp_tests/action_prompt_stages_20260920_01/final`，23 passed；真实图离线组装成功，task-owned diff检查通过。
+
+保存注意：仓库通用忽略规则排除了新增JSON流程清单；首次提交未包含这三份依赖。已明确按源配置补入后续提交，后续提交前逐一核对新增配置是否被忽略，不能只检查已暂存列表。

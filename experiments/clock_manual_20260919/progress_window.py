@@ -21,7 +21,11 @@ class RoundRunner:
     def status(self):
         session={}
         if self.output and (self.output/'session.json').exists():session=progress.read(self.output/'session.json')
-        return {'running':self.child is not None and self.child.poll() is None,
+        result={}
+        if self.output and session.get('rounds'):
+            last=self.output/session['rounds'][-1]/'result.json'
+            if last.exists():result=progress.read(last)
+        return {'last_result':result.get('status'),'stop_reason':result.get('reason'),'running':self.child is not None and self.child.poll() is None,
                 'exit_code':None if self.child is None else self.child.poll(),
                 'pause_requested':bool(self.output and self.output.with_suffix('.pause').exists()),
                 'session_status':session.get('status'),'mode':session.get('mode')}

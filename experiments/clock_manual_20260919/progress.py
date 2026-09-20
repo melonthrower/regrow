@@ -123,17 +123,13 @@ def snapshot(run):
                 break
     if blocker is None and state.get('next_action_mode')=='review_result':
         blocker={'code':'observation_needs_review','tasks':[],'reason':'当前观察或返回路径尚未确认。','next':'先复核观察，不能直接执行任务。'}
-    if blocker is None and (cov['blocked'] or work.get('registration_gaps')):
-        reasons=[t['deferral']['reason'] for t in work.get('tasks',{}).values() if t.get('status')=='blocked' and t.get('deferral')]
-        reasons += [g['reason'] for g in work.get('registration_gaps',{}).values()]
-        if reasons:blocker={'code':'local_exploration_gap','tasks':cov['blocked'],'reason':'；'.join(dict.fromkeys(reasons)),
-                            'next':'保留这些缺口；优先探索其他可定位的独立任务，没有可靠候选时暂停。'}
-    pending_file=run/'pending_step.json'
-    if pending_file.exists():
-        job=read(run/read(pending_file)['episode'])
-        blocker={'code':'pending_step_repair','tasks':[],'reason':job.get('error','原步骤尚未登记完成'),
-                 'next':'先继续修复 '+job['stage']+'；不执行新的探索动作。'}
-    return {'status':runtime['status'],'phase':runtime.get('phase'),'phase_label':PHASES.get(runtime.get('phase')),
+    spec=importlib.util.spec_from_file_location('progress_details',Path(__file__).with_name('progress_details.py'))
+    projection=importlib.util.module_from_spec(spec);spec.loader.exec_module(projection)
+    extras=projection.details(run,regions)
+    if extras['repair'] and runtime['status']!='running':
+        blocker={'code':'pending_step_repair','tasks':[],'reason':extras['repair']['reason'],
+                 'next':'先继续修复'+extras['repair']['stage']+'，不重做已执行动作。'}
+    return {**extras,'status':runtime['status'],'phase':runtime.get('phase'),'phase_label':PHASES.get(runtime.get('phase')),
         'blocker':blocker,'detail':runtime.get('detail'),'updated_at':runtime.get('updated_at'),'source_call':state.get('source_call'),
         'work_region':{'name':work.get('name','尚未定位'),'description':work.get('description','')},
         'visible_regions':[regions[r]['name'] for r in state.get('interactive_regions',[]) if r in regions],
@@ -145,5 +141,5 @@ def snapshot(run):
             'description':a.get('result',{}).get('description','具体结果尚未观察'),
             'exception':a.get('result',{}).get('exception','none'),'evidence':a.get('result',{}).get('evidence','')}
             for a in actions.values()],
-        'tasks':[{'name':name,'status':(work.get('tasks',{}).get(t.get('equivalent_to'),{}).get('status','pending') if t.get('handling')=='equivalent' else t.get('status')),'handling':t.get('handling')} for name,t in work.get('tasks',{}).items()],
+        'tasks':[{'name':name,'status':(work.get('tasks',{}).get(t.get('equivalent_to'),{}).get('status','pending') if t.get('handling')=='equivalent' else t.get('status')),'handling':t.get('handling'),'reason':(t.get('deferral',{}).get('reason') or t.get('result_evidence') or t.get('reason','')) if t.get('status')=='blocked' else ''} for name,t in work.get('tasks',{}).items()],
         'next_mode':state.get('next_action_mode'),'snapshot':pointer['snapshot']}

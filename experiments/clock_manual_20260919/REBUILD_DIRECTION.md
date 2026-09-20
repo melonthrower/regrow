@@ -64,3 +64,13 @@ call0007重放a0002真实前后图、实际回执和动作前graph0002历史；�
 新增update_step.route_update：schema及一致性检查通过后输出分支候选；external_app→recover_scope，uncertain→review_result，none且目标区块可用→explore，none空清单→review_result；回执未确认→review_execution，不以模型异常覆盖执行事实。无效格式/缺字段不默认none；剩余入口与complete矛盾、外部前景与目标清单矛盾拒绝。候选不会提交运行状态或执行GUI，统一落盘与激活恢复尚未接线。
 
 验证命令：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_stepwise_update_exception.py tests/test_region_stepwise_context.py -q --basetemp artifacts/tmp_tests/update_exception_20260920_01/green`，20 passed；修改行为前新测试因缺少实现失败，日志保留。实模型call0008复用a0002原图/回执和动作前历史，不提供旧回复；1请求HTTP200，13.35秒，0GUI。实际输出external_app、描述保留内容未确认、4入口待探索，route_update生成validated_candidate/recover_scope；verify.py所有断言通过。旧graph与截图不变，没有重复登记观察/动作。本run累计8调用/2动作，仍停在更新候选验证，不声明完整pipeline或恢复已验收。
+
+## 2026-09-20 无模型的更新登记
+
+新增register_update.py：从原图及动作来源/回执接受更新回复，校验名称唯一关联并写每Region一份JSON；actions保存实际效果，controls.action_refs索引尝试，transitions/reached_by记录候选正向关系；不可见保留历史，外部结果无内部目标。新控件/区块可靠框保存真实裁剪；函数/任务无证据不编造。原始图和回复不改。支持新动作直接从binding/dispatch/receipt/更新请求图登记，无需先造图边。
+
+写入knowledge_snapshots/<更新>/regions/*/region.json及runtime_state.json后原子替换knowledge_current.json。相同输入重复提交不增加动作或历史；新回复可重评同一动作，旧版本保留；旧提交重放不回滚当前指针。测试曾发现快照完成而指针写入中断后重试不发布的问题，已用来源父快照检查修复并测试。不加并发/数据库泛化。
+
+验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_registration.py tests/test_stepwise_update_exception.py tests/test_region_stepwise_context.py tests/test_region_stepwise_flow.py -q --basetemp artifacts/tmp_tests/region_registration_20260920_01/final3`，38 passed。真实保存数据登记命令为 `python register_update.py luna_runs/clock_region_20260919_01 graph_snapshots/0003.json 0008 a0002`（cwd为实验目录，使用同一guiwalk-android Python）。records/014_registration_20260920_01/verify.py重读并重复提交验证通过：3区块12控件2动作，原内部边保留，无新内部边，原图哈希与证据路径通过，重复提交字节不变。
+
+本轮0API/0GUI，不机械重跑模型。runtime_state已提交recover_scope且execution_status=not_started；统一实机循环及恢复动作尚未接线。内部联系、新裁剪、歧义/失败拒绝和重复更正仅离线夹具验证，不冒称实机新功能遍历。源码与结果一同交付到to_astra/region_registration_20260920_01。

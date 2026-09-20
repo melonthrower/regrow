@@ -15,21 +15,22 @@
 - 动作选择与程序执行是一个动作步的内部环节；不额外调用模型批准其自己的建议。人工停在建议后只属本次调试停点。
 - 更新必须完成校验和登记后才能交接下一动作；模型回复落盘不等于更新已提交。
 
-**已实现部分**：stepwise_flow.py 有 observe/choose/execute/settle 顺序驱动、请求组装和后台关联。**未完成**：统一实机适配器、更新候选到运行状态的写入及分支激活。分支候选函数已实现（见第7节）。不能因函数已有阶段名就称闭环已接通。
+**已实现部分**：stepwise_flow.py 有 observe/choose/execute/settle 顺序驱动、请求组装和后台关联。**已接通登记入口**：register_update.commit_update将已校验结果持久化并发布运行交接。统一实机循环和恢复执行仍未完成。不能因函数已有阶段名就称闭环已接通。
 
 ## 2. Region 知识与物理存储
 
-### 2.1 一区块一份 JSON（已讨论待接线）
+### 2.1 一区块一份 JSON（本次已实现登记）
 
 ```text
 run/
-├── regions/r0001/
-│   ├── region.json
-│   └── images/o0001/        # 区块图、控件图、图标图
-├── action_attempts/a0001/  # 提议、实际参数、回执、前后图
-├── calls/                  # 实际prompt/schema/回复及使用量
-├── observations/           # 观察对应截图及可见区块
-└── graph_snapshots/         # 保留历次登记版本
+├── knowledge_current.json       # 当前已完整提交的快照入口
+├── knowledge_snapshots/<更新>/
+│   ├── regions/r0001/region.json # 内嵌控件、动作、关系、探索、历史
+│   ├── regions/r0001/images/     # 本次新增/变化的视觉裁剪
+│   └── runtime_state.json       # 工作区块、当前区块、下一分支
+├── action_attempts/              # 实际动作回执和前后图
+├── calls/                        # 原始请求/回复
+└── graph_snapshots/              # 原探索证据，不覆盖
 ```
 
 region.json 内嵌 description、controls、functions、actions、transitions、exploration、history；不为每个紧密关联的小对象再建一份JSON。内部ID只用于关联，文件路径相对其所在JSON。图片与原始执行证据另存，引用不复制整份目标Region。
@@ -40,7 +41,7 @@ region.json 内嵌 description、controls、functions、actions、transitions、
 - 当前可见/可操作状态与持久区块知识分开；不可见不删除控件或功能。
 - 入口尝试、功能验证、目标区块探索、整区完成是不同含义。
 
-**当前实际布局**仍是分散原始证据＋region_records/<轮次>/<region>.json工作视图。一次动作可有多个观察结果提议，但不能重复计算投递或复制成新动作。尚未迁移为上面的统一region.json；旧数据不搬移、不覆盖。
+**当前读取入口**为knowledge_current.json指向的完整快照，首次从旧图导入已有区块/控件/动作；后续在当前记录上更新。图片路径相对所在region.json，旧图片直接引用，新可靠框生成裁剪。所有原始证据及旧region_records保留。动作按attempt编号唯一存储，控件action_refs可直接检索效果；同一次动作的新评估保留历史版本，不新增点击。functions当前为空，不编造尚未登记的功能。
 
 ## 3. 历史上下文披露
 
@@ -70,7 +71,7 @@ call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseF
 
 ### 6.1 当前prompt与输出
 
-**已实现组装，统一登记待接线**：[update_step.py](update_step.py)的build_update_request读取[03结果/更新清单](遍历prompt/流程/03_结果核对.json)，复用识别规则和[更新固定片段](遍历prompt/更新/动作后观察与状态更新.prompt)。本轮输出使用[动作后更新.schema](遍历prompt/输出格式/动作后更新.schema)，旧call快照不改写。
+**已实现组装与登记，恢复执行待接线**：[update_step.py](update_step.py)的build_update_request读取[03结果/更新清单](遍历prompt/流程/03_结果核对.json)，复用识别规则和[更新固定片段](遍历prompt/更新/动作后观察与状态更新.prompt)。本轮输出使用[动作后更新.schema](遍历prompt/输出格式/动作后更新.schema)，旧call快照不改写。
 
 输入：目标应用、此前工作区块与局部历史、实际动作、回执、前后图。输出：观察结果、区块/控件变化、工作上下文、探索更新与交接摘要。更新步不建议下一动作。
 
@@ -129,13 +130,15 @@ call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseF
 }
 ```
 
-这是统一region.json的拟写入结构，尚未迁移实际存储。运行状态保留工作Region和最后已接受更新的引用，从对应action_result读取异常，不再另存一份同义scope判断。当前可见目标区块可为空，历史工作区块及4个未探入口仍保留。首次发现没有动作，不制造action_result。
+这是简化示意；实际新快照已按一个Region一份JSON组织。运行状态保留工作Region和最后已接受更新的引用，从对应action_result读取异常，不再另存一份同义scope判断。当前可见目标区块可为空，历史工作区块及4个未探入口仍保留。首次发现没有动作，不制造action_result。
 
 ### 6.3 校验与提交边界
 
 **已实现** route_update：schema校验、确认执行回执、模型尝试状态与回执一致、剩余入口与完成状态不能矛盾、纯外部前景不能同时登记目标应用当前区块。格式无效抛出具体错误，不补默认none；回执未确认进入程序执行核对，不让模型的external_app掩盖投递问题。程序检查不保证所有视觉判断正确。
 
-**待接线**：名称唯一关联到原记录、统一更新区块/动作与运行状态、同一动作重复更新不重复计数。原答先保留，正式写入成功后才激活后续动作模式。已有route_update只返回validated_candidate，不假称已完成提交，也不会调用GUI。
+**已实现** register_update.commit_update：按真实动作来源关联控件，名称必须唯一对应；登记效果和区块变化，计算控件action_refs及探索索引，保留模型的整体完成提议。新/变化的应用内区块与控件登记为候选；产生目标的观察候选边，目标仅存到达索引，不推导反向可执行边。对未变的同屏背景不另建跳转。应用外结果保存在动作中，不建应用内目标节点。
+
+全部文件先写入本次临时目录，完成后发布不可变快照并替换当前指针。写入失败不把半成品交给动作步；发布指针中断可重试。重复相同提交不改内容，旧提交重放不回滚新入口。此为串行实验写入，不是并发数据库。原始证据不覆盖。
 
 ## 7. 更新后的异常检测与分派
 
@@ -162,11 +165,11 @@ call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseF
 }
 ```
 
-### 7.2 激活分支与恢复（尚未实现）
+### 7.2 登记后交接已实现；恢复执行尚未实现
 
 正式写入更新后，才把分支候选交给动作步；恢复沿同一“动作→更新”循环，改变目标而不绕过记录。不能读取旧菜单坐标点击Chrome。动作后重新确认落点，不预设返回成功或直接回原菜单。无可靠办法时暂停，不无限Back、不初始化外部应用、不重置数据。恢复仍计入框架预算，预算不写进Luna prompt。
 
-当前动作schema仍只支持tap/none；恢复prompt、back执行和统一更新提交尚未接线。函数返回恢复候选不等于恢复已发生。
+当前动作schema仍只支持tap/none；恢复prompt和back执行尚未接线。提交后的runtime_state记录update_status=committed、next_action_mode=recover_scope及execution_status=not_started，表示可供下一动作读取，不表示恢复已发生。统一实机循环尚未自动调用本登记入口。
 
 ## 8. 验证与当前停点
 
@@ -174,5 +177,7 @@ call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseF
 - call0007：旧更新字段的保存图样例，只作历史证据；当前合同以本文件及新schema为准。
 - 异常合同与分支函数：20项聚焦离线测试通过，覆盖三种异常、缺字段/非法值、旧合同拒绝、矛盾清单、未确认回执和none空清单。
 - 新版Luna验证的请求与结果保存于calls/0008，仍使用a0002已有截图；没有重放点击、返回或生成第二条动作边。实际返回external_app，程序生成validated_candidate/recover_scope；所有校验通过。新增1调用、0GUI，累计8调用/2动作；不把保存图验证当实时恢复。
-- 下一步：将已校验更新写入来源Region与运行状态，持久化分支决定；验证重新读取仍保留待办且同一动作不重复计数，再接同一个动作步的恢复模式。
+- 本轮登记：38项聚焦离线测试通过；现有call0008/a0002实际登记并重读验证，3区块/12控件/2动作，原内部边保留、无新内部边；重复提交字节不变、图片引用可读。新增0模型/0GUI。外部结果进入提交状态，但恢复未执行。
+- 下一步：从已提交runtime_state接同一个动作步的恢复模式，不重调更新模型或重放Privacy policy。
+- 复现登记：`python register_update.py <run> graph_snapshots/0003.json 0008 a0002`。新动作可从已有binding/dispatch/receipt及更新请求前后图登记，无需先造图边；如来源观察/控件无法核对则停止。已有图边走原来源，不改旧图。
 - [重组实施记录](REBUILD_DIRECTION.md)保留具体测试命令；[Luna证据说明](LUNA_RECORDING.md)说明原始证据布局。后续当前设计集中修改本文。

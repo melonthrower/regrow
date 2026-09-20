@@ -1,4 +1,4 @@
-"""Current update request and branch candidate; no GUI or ledger commit here."""
+"""Update requests and validation; register_update publishes accepted records."""
 import json
 from pathlib import Path
 import jsonschema

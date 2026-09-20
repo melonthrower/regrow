@@ -6,6 +6,6 @@
 - [LUNA_RECORDING.md](LUNA_RECORDING.md)：Luna原始输出与Region证据布局，早期停点属于历史。
 - [FLOW_BASELINE.md](FLOW_BASELINE.md)：原框架源码副本、阶段驱动器及早期重放。
 
-当前停点：luna_runs/clock_region_20260919_01累计8模型调用、2真实动作。Privacy policy点击进入Chrome欢迎页，call0008以同一动作的前后图验证异常字段及恢复分支候选；尚未返回、未进入下一动作。统一更新写入与恢复激活尚未接线。现场若继续操作必须重新截图，不能把保存状态当最新界面。
+当前停点：luna_runs/clock_region_20260919_01累计8模型调用、2真实动作。Privacy policy点击进入Chrome欢迎页，call0008以同一动作的前后图验证异常字段及恢复分支候选；尚未返回、未进入下一动作。统一更新已由register_update.py实际提交；恢复执行尚未接线。当前入口为run下knowledge_current.json，下一分支recover_scope尚未执行。现场若继续操作必须重新截图，不能把保存状态当最新界面。
 
 工作目录 /data/shenghonghui/projects/GUI-ReWalk；设备emulator-5690。records/保存人工比较与报告，luna_runs/保存真实请求/回复、截图、动作、图快照及运行元数据；两者不混为模型结果。旧记录不覆盖，运行证据不提交Git。这里是重组实验，不是旧正式框架已完成迁移的声明。

@@ -75,7 +75,11 @@ def register(region,reply,call):
 
 
 def request(root,region,state):
-    pr=Path(root)/'遍历prompt';path='任务/区块功能登记.prompt';text=(pr/path).read_text()
+    if not task_module().coverage(region)['complete']:raise ValueError('Region exploration is not complete')
+    pr=Path(root)/'遍历prompt'
+    paths=['任务/区块功能登记.prompt','功能识别/单区块任务判定规则.prompt','功能识别/单区块任务正反例.prompt']
+    parts=[{'path':path,'text':(pr/path).read_text()} for path in paths]
+    text='\n\n'.join(part['text'] for part in parts)
     tasks=supported_tasks(region)
     user={'区块':region['name'],'描述':region['description'],
         '已登记操作':[{'任务':n,'说明':t['reason'],'依据':t.get('result_evidence',t['reason']),
@@ -87,7 +91,7 @@ def request(root,region,state):
     dynamic=json.dumps(user,ensure_ascii=False,indent=2)
     return {'pipeline_step':'discovery','stage':'function_registration','role':'function_registration','action_ready':False,
         'system_prompt':text,'user_prompt':dynamic,'dynamic_prompt':dynamic,'screenshots':[],'image_refs':[],
-        'fixed_parts':[{'path':path,'text':text}],'response_schema':schema(root),
+        'fixed_parts':parts,'response_schema':schema(root),
         'source':{'region':region['id'],'observation':state['observation']['id'],'evidence_digest':signature(region)}}
 
 

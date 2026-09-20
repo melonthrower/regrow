@@ -132,3 +132,37 @@ def test_business_function_requires_object_and_completion_boundary():
     with pytest.raises(jsonschema.ValidationError):module().register(region,data,'missing_boundary')
     data=reply();data['functions'][0]['object']=' '
     with pytest.raises(ValueError):module().register(region,data,'missing_object')
+
+
+def test_registration_prompt_parts_are_loaded_only_after_exploration():
+    m,region,_=alarm_region();flow,r,state=fixture();state['interactive_regions']=['menu']
+    expected=['任务/区块功能登记.prompt','功能识别/单区块任务判定规则.prompt','功能识别/单区块任务正反例.prompt']
+    q=module().request(ROOT,region,state)
+    assert [p['path'] for p in q['fixed_parts']]==expected
+    assert q['system_prompt']=='\n\n'.join((ROOT/'遍历prompt'/p).read_text() for p in expected)
+    route=m.plan_request(ROOT,r,state,'menu')
+    assert not set(expected)&{p['path'] for p in route['fixed_parts']}
+    m.apply_plan(r['menu'],proposal([row()]),'p')
+    action=m.attach(ROOT,r,state,'menu',flow.assemble_context(ROOT,r,state,'menu'))
+    assert action['pipeline_step']=='action'
+    assert not set(expected)&{p['path'] for p in action['fixed_parts']}
+
+
+@pytest.mark.parametrize('gap',['pending','blocked','partial','new_control'])
+def test_function_request_cannot_bypass_exploration_completion(gap):
+    _,region,_=alarm_region();_,_,state=fixture()
+    if gap in ('pending','blocked'):region['tasks']['时间']['status']=gap
+    elif gap=='partial':region['task_inventory']['inventory']='partial'
+    else:region['controls']['new']={'name':'新增入口'}
+    with pytest.raises(ValueError,match='not complete'):module().request(ROOT,region,state)
+
+
+def test_new_control_reopens_route_registration_before_function_refresh():
+    m,region,_=alarm_region();flow,_,state=fixture();state['interactive_regions']=['menu']
+    module().register(region,reply(),'f')
+    region['controls']['new']={'name':'新增入口','action_refs':[],'observations':[]}
+    records={'menu':region}
+    q=m.attach(ROOT,records,state,'menu',flow.assemble_context(ROOT,records,state,'menu'))
+    assert q['stage']=='task_proposal' and q['pipeline_step']=='discovery'
+    assert not module().review_current(region)
+    assert '设置闹钟' in region['functions']  # Preserve previous knowledge while filling the new gap.

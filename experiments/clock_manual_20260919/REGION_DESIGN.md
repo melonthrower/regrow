@@ -77,7 +77,7 @@ Luna整理functions时，输出功能名称、描述、作用对象object、完�
 
 ## 5. 单区块任务粒度与之后的指令重组、采集的边界
 
-一般规则及成对正反例见[BENCHMARK_TASK_GRANULARITY.md](BENCHMARK_TASK_GRANULARITY.md#通用判定规则与正反例)，同文保留Benchmark来源。固定prompt采用相同六条规则：用户结果、单区块完整目的、完成边界、约束槽位、与步骤数无关、证据边界。当前functions的单位是一个功能区块中可实现的用户任务能力，有明确对象和结果；不是“输入文本”“点击按钮”等通用技能。一项设置修改可以是完整任务，不以动作数量决定粒度。参数弹层位置可关联，但不把多个独立业务区块协作称为单区块任务。
+一般规则及成对正反例见[BENCHMARK_TASK_GRANULARITY.md](BENCHMARK_TASK_GRANULARITY.md#通用判定规则与正反例)，同文保留Benchmark来源。功能登记专用的判定规则prompt采用相同六条规则：用户结果、单区块完整目的、完成边界、约束槽位、与步骤数无关、证据边界。当前functions的单位是一个功能区块中可实现的用户任务能力，有明确对象和结果；不是“输入文本”“点击按钮”等通用技能。一项设置修改可以是完整任务，不以动作数量决定粒度。参数弹层位置可关联，但不把多个独立业务区块协作称为单区块任务。
 
 object和completion是Luna基于已有证据登记的语义描述，框架检查非空及任务/参数引用，不用关键词黑名单声称已经证明任务语义正确。缺少结果依据保留unconfirmed或不登记该功能；当前尚无新版prompt的Luna实测。
 
@@ -105,3 +105,11 @@ object和completion是Luna基于已有证据登记的语义描述，框架检查
 - 固定prompt：任务/区块探索任务.prompt、任务/任务结果核对.prompt、任务/区块功能登记.prompt；参数发现.schema作为独立格式片段复用。
 
 验证及合成记录见records/035_function_inventory_20260920_01/REPORT.md。本轮只进行离线合同与模拟运行入口验证，没有Luna/设备执行，不宣称已获得Clock闹钟功能目录。
+
+## 7. 两类登记的独立prompt与调用时机
+
+路由任务：识别区块/控件后，task_proposal仅加载任务/区块探索任务.prompt，在动作前登记；动作后的更新步结算任务并积累参数事实。新控件使清点不完整时先补路由任务，保留旧功能记录作为历史。
+
+功能任务能力：基础探索完成且依据未整理时，function_registration顺序加载任务/区块功能登记.prompt（职责/字段）、功能识别/单区块任务判定规则.prompt、功能识别/单区块任务正反例.prompt，组合为本次system_prompt；区块实际知识进入user_prompt，输出结构仍用区块功能登记.schema。fixed_parts保存实际加载路径和文本，便于检查。路由清点和动作请求均不加载功能规则与正反例。
+
+两个登记都是第一步的子环节，但位于探索前后不同时间。request和register均要求基础探索完整，pending、blocked、部分清点、未覆盖新控件均不能提前整理。无待办的明确record项可直接进入功能整理，不为了凑动作而执行。依据不变不重复调用。本次接线检查见records/037_registration_timing_20260920_01/REPORT.md。

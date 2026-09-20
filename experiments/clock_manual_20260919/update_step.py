@@ -17,13 +17,14 @@ def build_update_request(root, dynamic, screenshots):
             'fixed_parts':parts}
 
 
-def route_update(root, reply, receipt):
+def route_update(root, reply, receipt, *, schema=None):
     """Validate a candidate, then propose a branch. Caller must commit before use.
 
     This does not establish visual truth, resolve region identities, overwrite
     execution receipts or make a failed delivery into a semantic exception.
     """
-    schema = json.loads((Path(root) / '遍历prompt/输出格式/动作后更新.schema').read_text())
+    if schema is None:
+        schema = json.loads((Path(root) / '遍历prompt/输出格式/动作后更新.schema').read_text())
     try:
         jsonschema.validate(reply, schema)
     except jsonschema.ValidationError as exc:
@@ -33,8 +34,6 @@ def route_update(root, reply, receipt):
                 'reason':'delivery receipt does not confirm execution'}
     if reply['exploration_update']['attempt_status'] != 'executed':
         raise ValueError('update contradicts the confirmed execution receipt')
-    if reply['exploration_update']['remaining_entries'] and reply['exploration_update']['region_completion'] == 'complete':
-        raise ValueError('remaining entries contradict region completion')
     exception = reply['action_result']['exception']
     if exception == 'external_app' and (reply['regions'] or reply['controls']):
         raise ValueError('external-only foreground contradicts target-app interactive inventory')

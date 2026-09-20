@@ -11,3 +11,5 @@
 工作目录 /data/shenghonghui/projects/GUI-ReWalk；设备emulator-5690。records/保存人工比较与报告，luna_runs/保存真实请求/回复、截图、动作、图快照及运行元数据；两者不混为模型结果。旧记录不覆盖，运行证据不提交Git。这里是重组实验，不是旧正式框架已完成迁移的声明。
 
 2026-09-20：发现/更新登记与历史读取已统一为名称直达、观察追加的Region结构。控件ID仅作后台引用，给Luna的上下文不含ID。当前记录从knowledge_current.json进入；region_records为旧历史。实际查看[最新菜单记录](luna_runs/clock_region_20260919_01/knowledge_snapshots/a0002-0008-6720f5021216/regions/r0003/region.json)、[框架生成上下文](records/015_region_knowledge_20260920_01/context/dynamic.prompt)和[验证报告](records/015_region_knowledge_20260920_01/REPORT.md)。副本stepwise目录已同步维护源码并用于实际登记；原主框架未改。
+
+最新精简入口：[菜单JSON](luna_runs/clock_region_20260919_01/knowledge_snapshots/a0002-0008-d2131ccb19c3/regions/r0003/region.json)、[上下文](records/016_region_slim_20260920_01/context/dynamic.prompt)、[来源及验证](records/016_region_slim_20260920_01/REPORT.md)。不再保存bbox/icon_bbox或区块history/exploration，按控件图匹配当前所附帧；进度从实际动作推导。0007/0008属于同一次a0002的复核，不增加探索步。

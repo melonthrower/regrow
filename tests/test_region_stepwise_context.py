@@ -31,7 +31,7 @@ def test_local_context_no_fake_history_and_input_unchanged():
     assert g==before
     assert q['progress']['controls_with_delivery']==0
     assert q['progress']['controls_without_record']==1
-    assert q['progress']['completion']=='not_assessed'
+    assert 'completion' not in q['progress']
     assert 'Settings：所提供图中无动作记录' in q['dynamic_prompt']
     assert 'Menu appeared' in q['dynamic_prompt']
     assert 'Input ownership uncertain' in q['dynamic_prompt']
@@ -53,7 +53,7 @@ def test_progress_is_not_success_or_completion(delivery,result,delivered,observe
     q=m.assemble_region_choice(ROOT,g,'o2','r1')
     assert q['progress']['controls_with_delivery']==delivered
     assert q['progress']['controls_with_observed_effect']==observed
-    assert q['progress']['completion']=='not_assessed'
+    assert 'completion' not in q['progress']
     old=m.assemble_region_choice(ROOT,g,'o1','r1')
     assert old['progress']['controls_with_delivery']==0
     assert 'Menu appeared' not in old['dynamic_prompt']  # future observation must not leak
@@ -77,8 +77,8 @@ def test_driver_uses_generated_request_without_gui():
     assert f.phase=='paused'
 
 
-def test_backend_binding_does_not_guess_or_modify_model_reply():
-    m=module();g=graph();c=g['controls'][1]
+def test_backend_binding_does_not_guess_or_modify_model_reply(tmp_path):
+    m=module();g=visual_graph(tmp_path);c=g['controls'][1]
     c['proposal']['bbox']={'left':10,'top':10,'right':30,'bottom':30}
     q=m.assemble_region_choice(ROOT,g,'o2','r2')
     p={'target':'Settings','action':'tap','x':20,'y':20}
@@ -114,12 +114,47 @@ def test_stage_catalog_keeps_discovery_out_of_action_selection():
     assert '任务/选择探索入口.prompt' not in stages['01_发现']['parts']
 
 
-def test_same_name_controls_still_bind_by_their_own_observed_position():
-    m=module();g=graph()
+def test_same_name_controls_still_bind_by_their_own_observed_position(tmp_path):
+    m=module();g=visual_graph(tmp_path,second=True)
     g['controls'][1]['proposal']['bbox']={'left':10,'top':10,'right':30,'bottom':30}
-    other=deepcopy(g['controls'][1]);other['id']='c3'
+    other=deepcopy(g['controls'][1]);other['id']='c3';other['control_crop']=str(tmp_path/'second.png')
     other['proposal']['bbox']={'left':40,'top':10,'right':60,'bottom':30}
     g['controls'].append(other);g['observations'][1]['control_refs'].append('c3')
     q=m.assemble_region_choice(ROOT,g,'o2','r2')
     assert len(q['backend_candidates'])==2
     assert m.bind_action_target(q,{'target':'Settings','action':'tap','x':50,'y':20})['control_ref']=='c3'
+
+
+def test_image_binding_relocates_shifted_control_without_stored_box(tmp_path):
+    import numpy as np
+    from PIL import Image
+    m=module();g=graph()
+    rng=np.random.default_rng(42)
+    crop=rng.integers(0,256,(28,48,3),dtype=np.uint8)
+    frame=np.zeros((140,220,3),dtype=np.uint8);frame[70:98,120:168]=crop
+    Image.fromarray(crop).save(tmp_path/'control.png');Image.fromarray(frame).save(tmp_path/'screen.png')
+    g['controls'][1]['control_crop']=str(tmp_path/'control.png')
+    g['controls'][1]['proposal']['bbox']={'left':10,'top':10,'right':58,'bottom':38}
+    g['observations'][1]['frame']=str(tmp_path/'screen.png')
+    q=m.assemble_region_choice(ROOT,g,'o2','r2')
+    assert m.bind_action_target(q,{'target':'Settings','action':'tap','x':140,'y':80})['status']=='matched'
+    assert m.bind_action_target(q,{'target':'Settings','action':'tap','x':20,'y':20})['status']=='unresolved'
+    frame[15:43,15:63]=crop
+    Image.fromarray(frame).save(tmp_path/'screen.png')
+    assert m.bind_action_target(q,{'target':'Settings','action':'tap','x':140,'y':80})['status']=='unresolved'
+
+
+def visual_graph(tmp_path,second=False):
+    import numpy as np
+    from PIL import Image
+    g=graph();rng=np.random.default_rng(22)
+    crop=rng.integers(0,256,(20,20,3),dtype=np.uint8)
+    frame=np.zeros((120,100,3),dtype=np.uint8);frame[10:30,10:30]=crop
+    Image.fromarray(crop).save(tmp_path/'control.png')
+    if second:
+        other=rng.integers(0,256,(20,20,3),dtype=np.uint8)
+        frame[10:30,40:60]=other;Image.fromarray(other).save(tmp_path/'second.png')
+    Image.fromarray(frame).save(tmp_path/'screen.png')
+    g['controls'][1]['control_crop']=str(tmp_path/'control.png')
+    g['observations'][1]['frame']=str(tmp_path/'screen.png')
+    return g

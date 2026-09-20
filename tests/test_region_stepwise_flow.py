@@ -62,6 +62,6 @@ def test_region_owned_transitions_keep_background_and_input_immutable():
     assert graph==before
     assert records['r1']['transitions'][0]['target_region']=='r3'
     assert records['r2']['transitions']==[]
-    assert records['r2']['history'][0]['evidence']['observation']=='o2'
+    assert 'history' not in records['r2']
     assert records['r3']['reached_by']==[{'source_region':'r1','source_control':'c1','attempt':'a1'}]
     assert records['r3']['transitions']==[]

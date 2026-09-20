@@ -16,7 +16,7 @@ def reply(exception='external_app'):
         'action_result':{'exception':exception,'description':'Observed screen changed','evidence':'before and after'},
         'previous_regions':[], 'working_context':{'region_name':'Menu','preserve_record':True,'reason':'unfinished'},
         'exploration_update':{'entry_name':'Policy','attempt_status':'executed','outcome':'Content unconfirmed',
-                              'remaining_entries':['Settings'],'region_completion':'incomplete','evidence':'supplied history'},
+                              'evidence':'supplied history'},
         'handoff_summary':'Keep Menu and remaining work'}
 
 def test_schema_and_model_request_use_only_exception():

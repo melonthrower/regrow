@@ -313,20 +313,6 @@
         "outcome": {
           "type": "string"
         },
-        "remaining_entries": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "region_completion": {
-          "type": "string",
-          "enum": [
-            "incomplete",
-            "complete",
-            "unverified"
-          ]
-        },
         "evidence": {
           "type": "string"
         }
@@ -335,8 +321,6 @@
         "entry_name",
         "attempt_status",
         "outcome",
-        "remaining_entries",
-        "region_completion",
         "evidence"
       ],
       "additionalProperties": false

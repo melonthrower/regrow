@@ -82,3 +82,11 @@ call0007重放a0002真实前后图、实际回执和动作前graph0002历史；�
 修复过程：新测试先复现字段未整理、旧观察被覆盖、缺少当前读取入口；连续新动作测试还发现来源观察依赖旧图，已改为使用当前已提交观察，重评读取动作原来源。环境只有python3/显式guiwalk-android Python，首次裸python命令未运行，后续均用明确路径。旧源/数据不覆盖。
 
 验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_registration.py tests/test_region_stepwise_context.py tests/test_region_stepwise_flow.py tests/test_stepwise_update_exception.py -q --tb=short --basetemp artifacts/tmp_tests/region_knowledge_20260920_01/green4`，46 passed。日志保留所有轮次。副本实际执行records/015_region_knowledge_20260920_01/rebuild_verify.py通过，3区块12控件2动作，37图片引用有效，初次发现2区块7控件，旧证据不变、重复提交不变、最新上下文无ID。0新模型/0GUI；恢复及自动实机循环未接通。
+
+## 2026-09-20 精简持久知识，区分动作与复核
+
+删除Region JSON中的bbox/icon_bbox、顶层history/exploration；裁剪只读当轮原回复框，图片及原始证据保留。动作结果包含一次采用的区块变化，进度按action_refs/actions即时计算，不列持久未探索清单、不判整区完成。修正此前将复核事件展开为探索历史的混淆：0006是结果观察，0007/0008是同一a0002保存图上的prompt复核；当前仍2真实动作，没有外部run知识导入。
+
+复用原副本reidentify.py的_search/_agreement视觉算法为实验image_match.py，后台按名称和控件图匹配所附帧位置，重复图案/缺图不猜。与旧框关联完全切换，未改原gui_rewalk。当前更新prompt/schema取消剩余入口和整区完成字段；旧call按自身冻结schema读取，新prompt本轮未调用模型。
+
+验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_registration.py tests/test_region_stepwise_context.py tests/test_region_stepwise_flow.py tests/test_stepwise_update_exception.py -q --tb=short --basetemp artifacts/tmp_tests/region_slim_20260920_01/green1`，48 passed（先有2项红测复现旧字段和旧坐标依赖）。records/016_region_slim_20260920_01/verify.py实际从副本入口重建通过，3区块/12控件/2动作、37有效图片引用、旧证据及重复登记不变。5个菜单模板在保存菜单图接受，在Chrome图均拒绝；不是实机新截图或新动作。0模型/0GUI，恢复未执行。原stepwise源已归档到source_history/before_region_slim_20260920_01。

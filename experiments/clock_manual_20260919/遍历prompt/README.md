@@ -22,3 +22,5 @@
 更新步当前使用动作后更新.schema，action_result仅包含exception、description、evidence，不再输出独立范围字段或goal_status。exception为none/external_app/uncertain；none不是成功。03清单是当前唯一更新组装清单，旧实际请求保留原schema快照。update_step.route_update产生分支候选，由register_update.commit_update完成正式提交；恢复执行仍待接线。
 
 当前区块不在可交互清单或有待处理分支时，生成region_history且不组装动作prompt/schema。内部ID仅供后台关联；名称不是持久身份，改名保留引用，同名不猜。
+
+2026-09-20：更新schema取消remaining_entries/region_completion；不要求模型重列未探索控件或判断整区完成。动作历史由已登记尝试派生，复核不算新动作。原始bbox仍用于当轮裁剪，长期Region记录只留图像及来源；动作后台改用控件图与所附帧匹配。旧调用使用其冻结schema验原答，新schema本轮只离线验证，未新增模型调用。

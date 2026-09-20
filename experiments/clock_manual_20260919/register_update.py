@@ -69,7 +69,9 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     graph = read(run/graph_ref)
     reply = read(run/f'calls/{call_ref}/response.json')
     receipt = read(run/f'action_attempts/{attempt_ref}/receipt.json')
-    branch = sibling('update_step').route_update(root, reply, receipt)
+    saved_schema=run/f'calls/{call_ref}/response.schema.json'
+    branch = sibling('update_step').route_update(root, reply, receipt,
+                schema=read(saved_schema) if saved_schema.exists() else None)
     if branch['status'] != 'validated_candidate':
         raise ValueError('execution is not confirmed; no exploration update committed')
     edges = [e for e in graph['action_edges'] if e['attempt']==attempt_ref]
@@ -107,7 +109,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
                 before={'id':edge['before_observation'],'region_refs':known['evidence']['before_regions']}
     if before is None or source not in before['region_refs']:
         raise ValueError('source observation is missing or source Region was not interactive')
-    payload = {'record_format':'region_knowledge','graph':graph,'reply':reply,'receipt':receipt,'call':call_ref,'attempt':attempt_ref}
+    payload = {'record_format':'region_image_knowledge','graph':graph,'reply':reply,'receipt':receipt,'call':call_ref,'attempt':attempt_ref}
     if not edges:
         payload['edge']=edge
     digest = hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
@@ -129,7 +131,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     flow=sibling('stepwise_flow')
     if current.exists():
         prior=run/read(current)['snapshot']
-        if read(prior/'source.json').get('record_format')!='region_knowledge':
+        if read(prior/'source.json').get('record_format')!='region_image_knowledge':
             raise ValueError('historical record layout; first rebuild using commit_discovery on the saved graph')
         records={}
         for path in (prior/'regions').glob('*/region.json'):
@@ -147,15 +149,11 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     selected = unique(owner['controls'],reply['exploration_update']['entry_name'],lambda k:label(owner['controls'][k]))
     if selected!=control:
         raise ValueError('entry update does not match the actual action source')
-    remaining = [unique(owner['controls'],n,lambda k:label(owner['controls'][k])) for n in reply['exploration_update']['remaining_entries']]
-    if len(remaining)!=len(set(remaining)):
-        raise ValueError('duplicate remaining entries')
     region_changes=[]
     for item in reply['previous_regions']:
         r = unique(records.values(),item['name'],lambda r:r['name'])
         region_changes.append({'region':r['id'],'state':item['state'],'evidence':item['evidence']})
-        r['history'].append({'event':'region_observed','state':item['state'],'description':item['evidence'],
-                             'evidence':{'source_call':call_ref,'observation':edge['after_observation']}})
+
 
     # Materialize new/changed model candidates; exact previous names only.
     # Unknown or ambiguous identities stop publication instead of guessing.
@@ -212,9 +210,6 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
                           'relation':'observed_interactive_candidate'}
                 owner['transitions'].append(relation)
                 records[target]['reached_by'].append({'source_region':source,'source_control':control,'attempt':attempt_ref})
-    owner['history'].append({'event':'action_updated','action':attempt_ref,'evidence':{'source_call':call_ref}})
-    owner['exploration'].update(remaining_controls=remaining,completion=reply['exploration_update']['region_completion'],
-                                evidence={'source_call':call_ref},summary=reply['exploration_update']['outcome'])
     flow.index_actions(records)
     attach_execution(records,run)
     state={'update_status':'committed','update_digest':digest,'source_call':call_ref,'attempt':attempt_ref,
@@ -242,20 +237,22 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
                     raise ValueError('crop box outside source frame')
                 relative=f'images/{call_ref}/{name}.png';dest=temp/f"regions/{r['id']}"/relative
                 dest.parent.mkdir(parents=True,exist_ok=True);image.crop(xy).save(dest)
-            return {'image':relative,'bbox':box,'source_image':os.path.relpath(source_image,snapshot/f"regions/{r['id']}"),'source_call':call_ref}
+            return {'image':relative,'source_image':os.path.relpath(source_image,snapshot/f"regions/{r['id']}"),'source_call':call_ref}
         for ref in region_refs:
             r=records[ref];v=r['observations'][-1]
-            visual=crop(r,'region',v['bbox'])
+            proposal=reply['regions'][int(v['evidence']['source_field'].split('/')[-1])]
+            visual=crop(r,'region',proposal['bbox'])
             if visual:v.update(image=visual['image'],source_image=visual['source_image'])
             for cid,c in r['controls'].items():
                 v=c['observations'][-1]
                 if v['evidence'].get('source_call')==call_ref:
-                    visual=crop(r,cid,v['bbox']);icon=crop(r,cid+'_icon',v['icon_bbox'])
+                    proposal=reply['controls'][int(v['evidence']['source_field'].split('/')[-1])]
+                    visual=crop(r,cid,proposal['bbox']);icon=crop(r,cid+'_icon',proposal['icon_bbox'])
                     if visual:v.update(image=visual['image'],source_image=visual['source_image'])
                     if icon:v.update(icon_image=icon['image'],source_image=icon['source_image'])
         for ref,r in records.items():write_json(temp/f'regions/{ref}/region.json',r)
         write_json(temp/'runtime_state.json',state)
-        write_json(temp/'source.json',{'record_format':'region_knowledge','graph':graph_ref,'call':call_ref,'attempt':attempt_ref,'digest':digest,'parent_snapshot':parent_snapshot})
+        write_json(temp/'source.json',{'record_format':'region_image_knowledge','graph':graph_ref,'call':call_ref,'attempt':attempt_ref,'digest':digest,'parent_snapshot':parent_snapshot})
         os.replace(temp,snapshot)
         tmp_pointer=run/'knowledge_current.pending.json'
         write_json(tmp_pointer,pointer)
@@ -273,7 +270,7 @@ def commit_discovery(root, run, graph_ref):
     Current normalized knowledge is never silently replaced by an older graph.
     """
     run=Path(run).resolve();graph=read(run/graph_ref);flow=sibling('stepwise_flow')
-    digest=hashlib.sha256(json.dumps({'record_format':'region_knowledge','graph':graph},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    digest=hashlib.sha256(json.dumps({'record_format':'region_image_knowledge','graph':graph},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
     relative=f'knowledge_snapshots/discovery-{digest[:12]}'
     snapshot=run/relative;current=run/'knowledge_current.json'
     parent=read(current)['snapshot'] if current.exists() else None
@@ -283,7 +280,7 @@ def commit_discovery(root, run, graph_ref):
             write_json(run/'knowledge_current.pending.json',pointer)
             os.replace(run/'knowledge_current.pending.json',current)
         return pointer
-    if parent and read(run/parent/'source.json').get('record_format')=='region_knowledge':
+    if parent and read(run/parent/'source.json').get('record_format')=='region_image_knowledge':
         raise ValueError('discovery already committed; use the update registration')
     records=flow.region_records(graph)
     attach_execution(records,run)
@@ -297,7 +294,7 @@ def commit_discovery(root, run, graph_ref):
         for ref,r in records.items():
             write_json(temp/f'regions/{ref}/region.json',rebase(r,run,snapshot/f'regions/{ref}'))
         write_json(temp/'runtime_state.json',state)
-        write_json(temp/'source.json',{'record_format':'region_knowledge','graph':graph_ref,'digest':digest,'parent_snapshot':parent})
+        write_json(temp/'source.json',{'record_format':'region_image_knowledge','graph':graph_ref,'digest':digest,'parent_snapshot':parent})
         os.replace(temp,snapshot)
         write_json(run/'knowledge_current.pending.json',pointer)
         os.replace(run/'knowledge_current.pending.json',current)

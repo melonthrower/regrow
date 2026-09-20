@@ -19,7 +19,7 @@ def fixture(tmp_path):
     result={'foreground':{'description':'Browser','evidence':'image','uncertainty':''},'regions':[],'controls':[],'excluded':[],'uncertainties':['policy not seen'],
         'action_result':{'exception':'external_app','description':'Browser opened, policy unconfirmed','evidence':'images'},'previous_regions':[{'name':'Menu','state':'not_visible','evidence':'image'}],
         'working_context':{'region_name':'Menu','preserve_record':True,'reason':'unfinished'},
-        'exploration_update':{'entry_name':'Policy','attempt_status':'executed','outcome':'unconfirmed','remaining_entries':['Settings'],'region_completion':'incomplete','evidence':'records'},'handoff_summary':'Menu remains unfinished'}
+        'exploration_update':{'entry_name':'Policy','attempt_status':'executed','outcome':'unconfirmed','evidence':'records'},'handoff_summary':'Menu remains unfinished'}
     for p,d in [('calls/0001/response.json',result),('action_attempts/a1/receipt.json',{'exit_code':0}),('graph_snapshots/0001.json',graph)]:
         (run/p).write_text(json.dumps(d))
     return run,graph,result
@@ -35,7 +35,7 @@ def test_external_registers_control_effect_and_preserves_pending(tmp_path):
     assert region['actions']['a1']['result']['exception']=='external_app'
     assert region['transitions']==[]
     assert region['actions']['a1']['delivery']=='executed_receipt_zero'
-    assert region['exploration']['remaining_controls']==['c2']
+    assert region['controls']['c2']['action_refs']==[]
     state=json.loads((run/p['snapshot']/'runtime_state.json').read_text())
     assert state['update_status']=='committed' and state['next_action_mode']=='recover_scope'
     assert state['working_region']=='r1' and state['interactive_regions']==[]
@@ -52,7 +52,7 @@ def test_duplicate_reopen_does_not_append_action_or_history(tmp_path):
 @pytest.mark.parametrize('bad',['unknown_entry','ambiguous_name','wrong_attempt','failed_receipt'])
 def test_invalid_update_leaves_no_current_pointer(tmp_path,bad):
     m=module();run,g,r=fixture(tmp_path)
-    if bad=='unknown_entry':r['exploration_update']['remaining_entries']=['Missing']
+    if bad=='unknown_entry':r['exploration_update']['entry_name']='Missing'
     if bad=='ambiguous_name':g['regions'].append({'id':'r2','proposal':{'name':'Menu','description':''}})
     if bad=='wrong_attempt':g['action_edges'][0]['source_control']='missing'
     if bad=='failed_receipt':(run/'action_attempts/a1/receipt.json').write_text('{"exit_code":1}')
@@ -105,7 +105,8 @@ def test_reassessment_keeps_one_attempt_and_old_replay_does_not_roll_back(tmp_pa
     assert first!=second
     region=read_region(run,second)
     assert region['controls']['c1']['action_refs']==['a1'] and len(region['actions'])==1
-    assert len([h for h in region['history'] if h['event']=='action_updated'])==2
+    assert 'history' not in region
+    assert read_region(run,first)['actions']['a1']['result']['description']=='Browser opened, policy unconfirmed'
     assert invoke(m,run)==first
     assert json.loads((run/'knowledge_current.json').read_text())==second
 
@@ -149,7 +150,7 @@ def test_named_records_keep_update_provenance_together(tmp_path):
     assert region.get('name')=='Menu'
     assert region['controls']['c1']['name']=='Policy'
     assert 'proposal' not in region['controls']['c1']
-    assert 'entries' not in region['exploration']
+    assert 'exploration' not in region
     action=region['actions']['a1']
     assert action['region_changes']==[{'region':'r1','state':'not_visible','evidence':'image'}]
     assert action['evidence']['result_call']=='0001'
@@ -177,7 +178,7 @@ def test_current_context_reads_committed_effect_and_blocks_invisible_action(tmp_
     q=flow.assemble_current_context(ROOT,run,'r1')
     assert 'Browser opened, policy unconfirmed' in q['dynamic_prompt']
     assert q['progress']['controls_with_delivery']==1
-    assert q['progress']['completion']=='incomplete'
+    assert 'completion' not in q['progress']
     assert q['backend_candidates']==[]  # old visible geometry is not current
     assert q['action_ready'] is False
     assert all(x not in q['user_prompt'] for x in ['c1','r1','o1','a1'])
@@ -192,7 +193,7 @@ def test_discovery_publishes_same_record_shape_before_action(tmp_path):
     region=read_region(run,p)
     assert region['name']=='Menu' and region['controls']['c1']['name']=='Policy'
     assert region['actions']=={} and region['controls']['c1']['action_refs']==[]
-    assert region['functions']=={} and region['exploration']['completion']=='not_assessed'
+    assert region['functions']=={} and 'exploration' not in region
     q=m.sibling('stepwise_flow').assemble_current_context(ROOT,run,'r1')
     assert q['progress']['controls_without_record']==2 and q['action_ready']
 
@@ -217,7 +218,7 @@ def test_next_action_can_start_from_newly_registered_region_without_old_graph_en
     r['action_result']['exception']='external_app';r['regions']=[];r['controls']=[]
     r['previous_regions']=[{'name':'Settings panel','state':'not_visible','evidence':'gone'}]
     r['working_context']['region_name']='Settings panel'
-    r['exploration_update'].update(entry_name='Done',remaining_entries=[])
+    r['exploration_update'].update(entry_name='Done')
     attempt('a2','0002','r0002','c0003','update:0001')
     second=m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')
     target=json.loads((run/second['snapshot']/'regions/r0002/region.json').read_text())
@@ -244,3 +245,16 @@ def test_region_rename_keeps_changes_bound_to_old_identity(tmp_path):
     assert region['name']=='Renamed menu'
     assert region['actions']['a1']['region_changes'][0]['region']=='r1'
     assert region['transitions'][0]['target_region']=='r1'
+
+
+def test_compact_region_has_no_boxes_history_or_exploration_and_derives_progress(tmp_path):
+    m=module();run,g,r=fixture(tmp_path)
+    g['controls'][0]['proposal']['bbox']={'left':1,'top':2,'right':10,'bottom':20}
+    (run/'graph_snapshots/0001.json').write_text(json.dumps(g))
+    p=invoke(m,run);region=read_region(run,p)
+    assert not ({'history','exploration'} & region.keys())
+    assert 'bbox' not in json.dumps(region)
+    q=m.sibling('stepwise_flow').assemble_current_context(ROOT,run,'r1')
+    assert q['progress']['controls_without_record']==1
+    assert q['progress']['controls_with_unresolved_attempts']==1
+    assert 'completion' not in q['progress']

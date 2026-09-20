@@ -118,20 +118,18 @@ def region_transitions(graph):
 def new_region(ref, name, description=''):
     return {'id':ref, 'name':name, 'description':description, 'parent_region':None,
             'observations':[], 'controls':{}, 'functions':{}, 'actions':{},
-            'transitions':[], 'reached_by':[], 'history':[],
-            'exploration':{'remaining_controls':[], 'completion':'not_assessed'}}
+            'transitions':[], 'reached_by':[]}
 
 
 def region_observation(proposal, evidence, image=None):
     return {'description':proposal.get('description',''), 'reason':proposal.get('reason',''),
-            'bbox':deepcopy(proposal.get('bbox')), 'image':image, 'evidence':deepcopy(evidence)}
+            'image':image, 'evidence':deepcopy(evidence)}
 
 
 def control_observation(proposal, evidence, image=None, icon_image=None):
     return {'text':proposal.get('text',''), 'icon_description':proposal.get('icon_appearance',''),
             'state':proposal.get('state',''), 'possible_operation':proposal.get('possible_operation',''),
-            'uncertainty':proposal.get('uncertainty',''), 'bbox':deepcopy(proposal.get('bbox')),
-            'icon_bbox':deepcopy(proposal.get('icon_bbox')), 'image':image, 'icon_image':icon_image,
+            'uncertainty':proposal.get('uncertainty',''), 'image':image, 'icon_image':icon_image,
             'evidence':deepcopy(evidence)}
 
 
@@ -201,12 +199,6 @@ def region_records(graph, observation_ref=None):
             'observations':[control_observation(prop,evidence,raw.get('control_crop'),raw.get('icon_crop'))], 'action_refs':[]}
         observed=next((o for o in included if o['id']==evidence['observation']),{})
         records[owner]['controls'][ref]['observations'][-1]['source_image']=observed.get('frame')
-    for o in included:
-        for v in o.get('previous_region_proposals',[]):
-            if v['region_ref'] in records:
-                records[v['region_ref']]['history'].append({'event':'region_observed',
-                    'state':v['state'],'description':v.get('evidence',''),
-                    'evidence':{'observation':o['id'],'source_call':o.get('source_call')}})
     for edge in graph.get('action_edges') or []:
         source,control=edge['source_region'],edge['source_control']
         before,after=edge.get('before_observation'),edge.get('after_observation')
@@ -251,7 +243,7 @@ def assemble_context(root, records, state, region_ref):
     progress={'registered_controls':len(region['controls']), 'controls_with_delivery':0,
               'controls_with_observed_effect':0, 'controls_with_unresolved_attempts':0,
               'controls_without_record':0 if supplied else None,
-              'completion':region['exploration']['completion'],'scope':'registered_region_controls'}
+              'scope':'registered_region_controls'}
     lines=[f"当前探索区块：{region['name']}（模型候选）",region['description'],
            '历史范围：该区块已登记的记录；截图为保存帧，不证明设备当前状态。',
            '当前观察：'+('区块在可交互清单中。' if interactive else '区块不在可交互清单中，以下控件为历史记录。'),
@@ -276,10 +268,10 @@ def assemble_context(root, records, state, region_ref):
         statuses[cid]={'attempts':c['action_refs'],'summary':summary}
         if cid in visible:
             matching=[v for v in c['observations'] if v['evidence'].get('observation')==obs['id']]
-            # Never attach old geometry to a fresh frame with no matching sighting.
+            # Only attach appearances belonging to the supplied observation.
             if matching:
                 v=matching[-1]
-                backend.append({'id':cid,'name':c['name'],'bbox':v['bbox'],
+                backend.append({'id':cid,'name':c['name'],'image':v['image'],
                                 'icon_description':v['icon_description']})
     lines.extend(['','已记录的进入路径：'])
     if region['reached_by']:
@@ -300,10 +292,7 @@ def assemble_context(root, records, state, region_ref):
     lines.extend(['','本次观察的不确定事项（模型原文）：'])
     lines.extend('- '+v for v in dict.fromkeys(uncertainties))
     if not uncertainties:lines.append('未提供；不表示没有不确定事项。')
-    pending=region['exploration'].get('remaining_controls',[])
-    if pending:lines.append('登记的待探索入口：'+'、'.join(region['controls'][cid]['name'] for cid in pending))
-    lines.append('区块完成情况（登记值）：'+region['exploration']['completion']+'。入口尝试不等于功能完成。')
-    if region['exploration'].get('summary'):lines.append('区块探索记录：'+region['exploration']['summary'])
+    lines.append('以上仅统计已有尝试，不据此判断区块或功能已探索完成。')
     ready=interactive and state.get('next_action_mode')=='explore'
     if not ready:lines.append('当前不生成本区块点击请求；等待处理已登记的运行分支。')
     dynamic='\n'.join(lines)
@@ -334,10 +323,17 @@ def assemble_current_context(root, run, region_ref):
     run=Path(run);pointer=json.loads((run/'knowledge_current.json').read_text())
     snapshot=run/pointer['snapshot']
     source=json.loads((snapshot/'source.json').read_text())
-    if source.get('record_format')!='region_knowledge':
+    if source.get('record_format')!='region_image_knowledge':
         raise ValueError('historical record layout; rebuild saved evidence before reading current knowledge')
     records={p.parent.name:json.loads(p.read_text()) for p in (snapshot/'regions').glob('*/region.json')}
     state=json.loads((snapshot/'runtime_state.json').read_text())
+    # Resolve references only in this in-memory request, never rewrite knowledge.
+    for ref,r in records.items():
+        for c in r['controls'].values():
+            for v in c['observations']:
+                if v['image']:v['image']=str((snapshot/f'regions/{ref}'/v['image']).resolve())
+    if state['observation'].get('image'):
+        state['observation']['image']=str((run/state['observation']['image']).resolve())
     result=assemble_context(root,records,state,region_ref)
     result['source']['snapshot']=pointer['snapshot']
     return result
@@ -347,7 +343,7 @@ def bind_action_target(request, proposal):
     """Conservative linkage to recorded candidates, not a live identity verifier.
 
     Never guess nearest controls or enlarge text boxes into unknown row bounds.
-    Coordinates outside available evidence remain unresolved for later inspection.
+    Positions must agree with a unique appearance match in the supplied screenshot.
     """
     base = {'region_ref':request['source']['region'],
             'observation_ref':request['source']['observation'], 'control_ref':None}
@@ -359,15 +355,23 @@ def bind_action_target(request, proposal):
     if any(isinstance(v, bool) or not isinstance(v, (int,float)) for v in (x,y)):
         return {**base, 'status':'unresolved', 'reason':'missing position'}
     target = str(proposal.get('target','')).strip().casefold()
-    hits = []
+    from pathlib import Path
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('stepwise_image_match',Path(__file__).with_name('image_match.py'))
+    matcher=importlib.util.module_from_spec(spec);spec.loader.exec_module(matcher)
+    frames=request.get('image_refs',[])
+    if len(frames)!=1 or not Path(frames[0]).is_file():
+        return {**base,'status':'unresolved','reason':'current screenshot is missing'}
+    hits=[]
     for c in request['backend_candidates']:
-        box = c.get('bbox')
-        if box and box['left'] <= x < box['right'] and box['top'] <= y < box['bottom']:
-            hits.append(c)
-    if len(hits) == 1:
-        c = hits[0]
-        names = [str(c.get(k,'')).strip().casefold() for k in ('name','icon_description')]
-        if target and target in names:
-            return {**base, 'status':'matched', 'control_ref':c['id'],
-                    'basis':'exact description and unique recorded box; live check still required'}
-    return {**base, 'status':'unresolved', 'reason':'description and position do not uniquely agree with recorded candidates'}
+        names=[str(c.get(k,'')).strip().casefold() for k in ('name','icon_description')]
+        if not target or target not in names:continue
+        if not c.get('image') or not Path(c['image']).is_file():continue
+        match=matcher.locate(c['image'],frames[0])
+        if not match['accepted']:continue
+        left,top,right,bottom=match['box']
+        if left<=x<right and top<=y<bottom:hits.append(c)
+    if len(hits)==1:
+        return {**base,'status':'matched','control_ref':hits[0]['id'],
+                'basis':'exact description and unique crop match in supplied frame; live check still required'}
+    return {**base,'status':'unresolved','reason':'description, image and click position do not uniquely agree'}

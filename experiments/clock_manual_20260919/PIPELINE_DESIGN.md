@@ -33,7 +33,7 @@ run/
 └── graph_snapshots/              # 原探索证据，不覆盖
 ```
 
-region.json 内嵌 description、controls、functions、actions、transitions、exploration、history；不为每个紧密关联的小对象再建一份JSON。内部ID只用于关联，文件路径相对其所在JSON。图片与原始执行证据另存，引用不复制整份目标Region。
+region.json 内嵌 name、description、observations、controls、functions、actions、transitions、exploration、history；不为每个紧密关联的小对象再建一份JSON。内部ID只用于关联，文件路径相对其所在JSON。图片与原始执行证据另存，引用不复制整份目标Region。
 
 - 控件属于Region，保存文字/图标外观及各观察时的位置、状态和图像；外观变化不覆盖旧观察。
 - 功能属于Region，通过ID关联可能参与的多个控件和动作证据；功能不等于一个按钮。
@@ -43,13 +43,24 @@ region.json 内嵌 description、controls、functions、actions、transitions、
 
 **当前读取入口**为knowledge_current.json指向的完整快照，首次从旧图导入已有区块/控件/动作；后续在当前记录上更新。图片路径相对所在region.json，旧图片直接引用，新可靠框生成裁剪。所有原始证据及旧region_records保留。动作按attempt编号唯一存储，控件action_refs可直接检索效果；同一次动作的新评估保留历史版本，不新增点击。functions当前为空，不编造尚未登记的功能。
 
+### 2.2 统一登记字段与编号
+
+- 区块名称、描述直接放顶层；控件以内部ID为字典键，内部只有name、observations、action_refs，不再重复id/owner或包一层proposal。
+- observations逐次保存当时文字、图标外观、状态、框、图像及evidence来源。当前可交互清单放runtime_state，不把旧“可见”描述当当前状态。更新已知控件追加观察，名称变化保留身份和动作引用。
+- actions以实际attempt为键；control、operation、purpose、delivery、result、region_changes、interactive_regions与evidence归同一条动作。新评估整组替换结果及区块变化，旧评估保留在不可变快照；不把旧变化标上新调用来源。
+- exploration只保存区块整体剩余入口、完成提议和说明；取消重复entries/attempts索引，控件尝试情况由action_refs和actions计算。functions无证据时保持空。
+- 内部ID不具有决策含义，只保持改名/同名时引用稳定。名称用于阅读和模型回答；同名不自动合并，动作按名称与位置唯一关联，更新的纯名称映射有歧义就拒绝，不猜对象。观察编号仅属于证据引用。
+- commit_discovery将已有发现证据登记为上述结构；commit_update在同一结构上更新。旧格式实验显式从保存图重建一次，新快照不会被旧发现覆盖。原region_records只作历史，不再作为当前读取入口。
+
 ## 3. 历史上下文披露
 
-**已实现/有限验证**：assemble_region_choice读取本轮工作Region和已登记入口，生成区块进度、进入路径、产生本次观察的动作及不确定事项。默认只披露本区及必要来源，不展开目标子区内部全部历史。更多控件的摘要压缩/按需读取仍待设计。
+**已实现/保存证据验证**：assemble_current_context从knowledge_current.json读取当前已提交Region及runtime_state，生成区块进度、进入路径、产生本次观察的动作及不确定事项。assemble_region_choice仅作为旧图离线重放适配器，也经过相同记录结构和同一渲染器；不再维护两套历史解释规则。默认只披露本区及必要来源，不展开目标子区内部全部历史。更多控件的摘要压缩/按需读取仍待设计。
+
+当前不可交互或存在待处理分支时，只输出region_history，不加载动作固定prompt/schema，不允许choose_from_run进入普通点击。恢复prompt尚未接线。
 
 固定prompt解释任务和证据边界；动态部分由程序选取记录、保留来源标签及描述。缺记录不改写成“从未操作”，回执成功不改写成功能成功，模型判断不冒充程序事实；缺引用不猜对象。
 
-正文使用名称，不发送内部编号表。后台候选/来源ID单独保存，不包含在模型输入中。状态字段缺失与明确空列表有不同含义。进度仅覆盖所提供观察中的已登记入口，不暗示清单完整。
+正文使用名称，不发送内部编号表。后台候选/来源ID单独保存，不包含在模型输入中。状态字段缺失与明确空列表有不同含义。进度覆盖该区块已登记控件，不暗示清单完整；当前不可交互时明确标为历史，不提供旧坐标候选。
 
 ## 4. 发现与登记步
 
@@ -65,7 +76,7 @@ region.json 内嵌 description、controls、functions、actions、transitions、
 
 当前bind_action_target只接受精确描述与唯一已登记框共同支持；歧义、描述/位置冲突、框外点击均unresolved。匹配不是实时身份保证，执行前仍需最新图核对。本次人工核对属于实验监督，不冒称无人监督。
 
-call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseFlow.execute实际点击一次。当前动作schema仅tap/none，back尚未实现。纯图标、同名和整行空白点击未验证。
+call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseFlow.execute实际点击一次。当前动作schema仅tap/none，back尚未实现。同名不同位置的后台关联已离线验证；纯图标、同名控件的实模型泛化和整行空白点击未验证。
 
 ## 6. 更新步
 
@@ -105,27 +116,27 @@ call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseF
 
 ```json
 {
+  "controls": {
+    "c0010": {"name": "Privacy policy", "action_refs": ["a0002"]}
+  },
   "actions": {
     "a0002": {
       "control": "c0010",
-      "execution": "executed",
+      "operation": "tap",
+      "delivery": "executed_receipt_zero",
       "result": {
         "exception": "external_app",
         "description": "出现 Chrome 欢迎页，隐私政策正文未确认。",
         "evidence": "本次动作前后截图"
       },
-      "target_region": null,
-      "evidence_dir": "../../action_attempts/a0002/"
+      "interactive_regions": [],
+      "evidence": {"result_call": "0008"}
     }
   },
+  "transitions": [],
   "exploration": {
-    "entries": {
-      "c0010": {
-        "status": "attempted",
-        "attempts": ["a0002"],
-        "unresolved": "目标内容和返回路径尚未验证"
-      }
-    }
+    "remaining_controls": ["c0008", "c0009", "c0011", "c0012"],
+    "completion": "unverified"
   }
 }
 ```
@@ -136,7 +147,7 @@ call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseF
 
 **已实现** route_update：schema校验、确认执行回执、模型尝试状态与回执一致、剩余入口与完成状态不能矛盾、纯外部前景不能同时登记目标应用当前区块。格式无效抛出具体错误，不补默认none；回执未确认进入程序执行核对，不让模型的external_app掩盖投递问题。程序检查不保证所有视觉判断正确。
 
-**已实现** register_update.commit_update：按真实动作来源关联控件，名称必须唯一对应；登记效果和区块变化，计算控件action_refs及探索索引，保留模型的整体完成提议。新/变化的应用内区块与控件登记为候选；产生目标的观察候选边，目标仅存到达索引，不推导反向可执行边。对未变的同屏背景不另建跳转。应用外结果保存在动作中，不建应用内目标节点。
+**已实现** register_update.commit_update：按真实动作来源关联控件，名称必须唯一对应；登记效果和区块变化，计算控件action_refs与区块探索进度，保留模型的整体完成提议。新/变化的应用内区块与控件登记为候选；产生目标的观察候选边，目标仅存到达索引，不推导反向可执行边。对未变的同屏背景不另建跳转。应用外结果保存在动作中，不建应用内目标节点。
 
 全部文件先写入本次临时目录，完成后发布不可变快照并替换当前指针。写入失败不把半成品交给动作步；发布指针中断可重试。重复相同提交不改内容，旧提交重放不回滚新入口。此为串行实验写入，不是并发数据库。原始证据不覆盖。
 
@@ -177,7 +188,12 @@ call0005原样返回Privacy policy，后台关联r0003/c0010；a0002经StepwiseF
 - call0007：旧更新字段的保存图样例，只作历史证据；当前合同以本文件及新schema为准。
 - 异常合同与分支函数：20项聚焦离线测试通过，覆盖三种异常、缺字段/非法值、旧合同拒绝、矛盾清单、未确认回执和none空清单。
 - 新版Luna验证的请求与结果保存于calls/0008，仍使用a0002已有截图；没有重放点击、返回或生成第二条动作边。实际返回external_app，程序生成validated_candidate/recover_scope；所有校验通过。新增1调用、0GUI，累计8调用/2动作；不把保存图验证当实时恢复。
-- 本轮登记：38项聚焦离线测试通过；现有call0008/a0002实际登记并重读验证，3区块/12控件/2动作，原内部边保留、无新内部边；重复提交字节不变、图片引用可读。新增0模型/0GUI。外部结果进入提交状态，但恢复未执行。
+- 上轮登记：38项聚焦离线测试通过；现有call0008/a0002实际登记并重读验证，3区块/12控件/2动作，原内部边保留、无新内部边；重复提交字节不变、图片引用可读。新增0模型/0GUI。外部结果进入提交状态，但恢复未执行。
+- 本轮统一结构：46项聚焦离线测试通过；框架副本入口重建3区块/12控件/2动作，37个图片引用可读，初次发现重放2区块/7控件；原始证据及旧快照未改，重复提交不变。当前历史读取call0008结果且不披露ID，不可交互区块不产生动作请求。0模型/0GUI。报告见records/015_region_knowledge_20260920_01/REPORT.md。
 - 下一步：从已提交runtime_state接同一个动作步的恢复模式，不重调更新模型或重放Privacy policy。
 - 复现登记：`python register_update.py <run> graph_snapshots/0003.json 0008 a0002`。新动作可从已有binding/dispatch/receipt及更新请求前后图登记，无需先造图边；如来源观察/控件无法核对则停止。已有图边走原来源，不改旧图。
 - [重组实施记录](REBUILD_DIRECTION.md)保留具体测试命令；[Luna证据说明](LUNA_RECORDING.md)说明原始证据布局。后续当前设计集中修改本文。
+
+当前实验源码维护在本目录；已同步至先前副本framework_copies/region_stepwise_20260919_01/stepwise，实际重建通过该副本入口执行。副本原stepwise文件保留在source_history/before_region_knowledge_20260920_01，current_source.json记录当前文件哈希；原始gui_rewalk/ops/tools/design未修改。
+
+当前历史命令：`python render_region_context.py <run> r0003 <新的输出目录>`。旧命令直接传graph/observation的形式不再维护，历史调用快照不改。

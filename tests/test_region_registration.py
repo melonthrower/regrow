@@ -34,7 +34,7 @@ def test_external_registers_control_effect_and_preserves_pending(tmp_path):
     assert region['controls']['c1']['action_refs']==['a1']
     assert region['actions']['a1']['result']['exception']=='external_app'
     assert region['transitions']==[]
-    assert region['exploration']['entries']['c1']['status']=='attempted'
+    assert region['actions']['a1']['delivery']=='executed_receipt_zero'
     assert region['exploration']['remaining_controls']==['c2']
     state=json.loads((run/p['snapshot']/'runtime_state.json').read_text())
     assert state['update_status']=='committed' and state['next_action_mode']=='recover_scope'
@@ -105,7 +105,7 @@ def test_reassessment_keeps_one_attempt_and_old_replay_does_not_roll_back(tmp_pa
     assert first!=second
     region=read_region(run,second)
     assert region['controls']['c1']['action_refs']==['a1'] and len(region['actions'])==1
-    assert len(region['history']['updates'])==2
+    assert len([h for h in region['history'] if h['event']=='action_updated'])==2
     assert invoke(m,run)==first
     assert json.loads((run/'knowledge_current.json').read_text())==second
 
@@ -124,8 +124,9 @@ def test_new_visuals_saved_under_region_with_valid_evidence_paths(tmp_path):
     p=invoke(m,run);base=run/p['snapshot']/'regions/r0002'
     target=json.loads((base/'region.json').read_text())
     control=next(iter(target['controls'].values()))
-    for visual in [target['recognition']['visual'],control['visual'],control['icon_visual']]:
+    for visual in [target['observations'][-1],control['observations'][-1]]:
         assert (base/visual['image']).is_file() and (base/visual['source_image']).resolve()==(run/'after.png')
+    assert (base/control['observations'][-1]['icon_image']).is_file()
 
 
 def test_new_action_registers_from_binding_and_receipt_without_precreated_edge(tmp_path):
@@ -138,3 +139,108 @@ def test_new_action_registers_from_binding_and_receipt_without_precreated_edge(t
     p=invoke(m,run);region=read_region(run,p)
     assert region['controls']['c1']['action_refs']==['a1']
     assert region['actions']['a1']['result']['exception']=='external_app'
+
+
+def test_named_records_keep_update_provenance_together(tmp_path):
+    m=module();run,g,r=fixture(tmp_path)
+    g['action_edges'][0]['region_changes']=[{'region_ref':'r1','state':'old_state','evidence':'old claim'}]
+    (run/'graph_snapshots/0001.json').write_text(json.dumps(g))
+    p=invoke(m,run);region=read_region(run,p)
+    assert region.get('name')=='Menu'
+    assert region['controls']['c1']['name']=='Policy'
+    assert 'proposal' not in region['controls']['c1']
+    assert 'entries' not in region['exploration']
+    action=region['actions']['a1']
+    assert action['region_changes']==[{'region':'r1','state':'not_visible','evidence':'image'}]
+    assert action['evidence']['result_call']=='0001'
+    assert 'old claim' not in json.dumps(action)
+
+
+def test_rediscovery_rename_preserves_control_history_and_effect(tmp_path):
+    m=module();run,g,r=fixture(tmp_path);first=invoke(m,run)
+    r['action_result']['exception']='none'
+    r['regions']=[{'name':'Menu','previous_name':'Menu','parent_index':None,'description':'updated menu','reason':'returned','bbox':None}]
+    r['controls']=[{'text':'Privacy','previous_name':'Policy','region_index':0,'icon_appearance':'','state':'visible','possible_operation':'open','uncertainty':'','bbox':None,'icon_bbox':None}]
+    (run/'calls/0002').mkdir();(run/'calls/0002/response.json').write_text(json.dumps(r))
+    p=m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a1')
+    region=read_region(run,p);control=region['controls']['c1']
+    assert control.get('name')=='Privacy'
+    assert [o['text'] for o in control['observations']]==['Policy','Privacy']
+    assert control['action_refs']==['a1']
+    assert read_region(run,first)['controls']['c1']['name']=='Policy'
+
+
+def test_current_context_reads_committed_effect_and_blocks_invisible_action(tmp_path):
+    m=module();run,g,r=fixture(tmp_path);invoke(m,run)
+    flow=m.sibling('stepwise_flow')
+    assert hasattr(flow,'assemble_current_context')
+    q=flow.assemble_current_context(ROOT,run,'r1')
+    assert 'Browser opened, policy unconfirmed' in q['dynamic_prompt']
+    assert q['progress']['controls_with_delivery']==1
+    assert q['progress']['completion']=='incomplete'
+    assert q['backend_candidates']==[]  # old visible geometry is not current
+    assert q['action_ready'] is False
+    assert all(x not in q['user_prompt'] for x in ['c1','r1','o1','a1'])
+
+
+def test_discovery_publishes_same_record_shape_before_action(tmp_path):
+    m=module();run,g,r=fixture(tmp_path)
+    g['action_edges']=[];g['observations']=g['observations'][:1]
+    (run/'graph_snapshots/0001.json').write_text(json.dumps(g))
+    assert hasattr(m,'commit_discovery')
+    p=m.commit_discovery(ROOT,run,'graph_snapshots/0001.json')
+    region=read_region(run,p)
+    assert region['name']=='Menu' and region['controls']['c1']['name']=='Policy'
+    assert region['actions']=={} and region['controls']['c1']['action_refs']==[]
+    assert region['functions']=={} and region['exploration']['completion']=='not_assessed'
+    q=m.sibling('stepwise_flow').assemble_current_context(ROOT,run,'r1')
+    assert q['progress']['controls_without_record']==2 and q['action_ready']
+
+
+def test_next_action_can_start_from_newly_registered_region_without_old_graph_entry(tmp_path):
+    m=module();run,g,r=fixture(tmp_path)
+    g['action_edges']=[]
+    (run/'graph_snapshots/0001.json').write_text(json.dumps(g))
+    def attempt(aid,call,region,control,observation):
+        folder=run/f'action_attempts/{aid}';folder.mkdir(exist_ok=True)
+        (folder/'binding.json').write_text(json.dumps({'status':'matched','region_ref':region,'control_ref':control,'observation_ref':observation}))
+        (folder/'dispatch.json').write_text(json.dumps({'source_region':region,'source_control':control,'source_call':'choice'}))
+        (folder/'receipt.json').write_text('{"exit_code":0}')
+        (run/f'calls/{call}').mkdir(exist_ok=True)
+        (run/f'calls/{call}/request.json').write_text(json.dumps({'screenshots':['before.png','after.png']}))
+        (run/f'calls/{call}/response.json').write_text(json.dumps(r))
+    for name in ['before.png','after.png']:(run/name).write_bytes(b'evidence reference only')
+    r['action_result']['exception']='none'
+    r['regions']=[{'name':'Settings panel','previous_name':'','parent_index':None,'description':'panel','reason':'new','bbox':None}]
+    r['controls']=[{'text':'Done','previous_name':'','region_index':0,'icon_appearance':'','state':'visible','possible_operation':'close','uncertainty':'untested','bbox':None,'icon_bbox':None}]
+    attempt('a1','0001','r1','c1','o1');p=invoke(m,run)
+    r['action_result']['exception']='external_app';r['regions']=[];r['controls']=[]
+    r['previous_regions']=[{'name':'Settings panel','state':'not_visible','evidence':'gone'}]
+    r['working_context']['region_name']='Settings panel'
+    r['exploration_update'].update(entry_name='Done',remaining_entries=[])
+    attempt('a2','0002','r0002','c0003','update:0001')
+    second=m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')
+    target=json.loads((run/second['snapshot']/'regions/r0002/region.json').read_text())
+    assert target['controls']['c0003']['action_refs']==['a2']
+    assert target['actions']['a2']['result']['exception']=='external_app'
+    assert read_region(run,second)['transitions'][0]['target_region']=='r0002'
+
+
+def test_duplicate_control_names_are_not_merged_or_guessed(tmp_path):
+    m=module();run,g,r=fixture(tmp_path)
+    g['controls'][1]['proposal']['text']='Policy'
+    (run/'graph_snapshots/0001.json').write_text(json.dumps(g))
+    with pytest.raises(ValueError,match='ambiguous'):invoke(m,run)
+    assert not (run/'knowledge_current.json').exists()
+
+
+def test_region_rename_keeps_changes_bound_to_old_identity(tmp_path):
+    m=module();run,g,r=fixture(tmp_path)
+    r['action_result']['exception']='none'
+    r['previous_regions'][0]['state']='changed_interactive'
+    r['regions']=[{'name':'Renamed menu','previous_name':'Menu','parent_index':None,'description':'renamed','reason':'changed','bbox':None}]
+    (run/'calls/0001/response.json').write_text(json.dumps(r))
+    p=invoke(m,run);region=read_region(run,p)
+    assert region['name']=='Renamed menu'
+    assert region['actions']['a1']['region_changes'][0]['region']=='r1'
+    assert region['transitions'][0]['target_region']=='r1'

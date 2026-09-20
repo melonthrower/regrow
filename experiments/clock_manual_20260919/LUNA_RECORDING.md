@@ -34,4 +34,6 @@ Region、控件及其可见出现记录；包含关系和同屏关系；从某�
 
 ## Region工作记录
 
-region_records/<轮次>/<region_id>.json 为程序从模型候选和动作证据物化的工作视图：含区块本身、控件、出现记录、背景状态提案、transitions和reached_by。transitions归动作控件所属Region；reached_by仅是反向索引，不能据此执行返回。每份工作记录保留source_graph及哈希，旧轮次和原答不覆盖。此视图不冒充Luna的直接原答。
+历史region_records/<轮次>/<region_id>.json 为程序从模型候选和动作证据物化的工作视图：含区块本身、控件、出现记录、背景状态提案、transitions和reached_by。transitions归动作控件所属Region；reached_by仅是反向索引，不能据此执行返回。每份工作记录保留source_graph及哈希，旧轮次和原答不覆盖。此视图不冒充Luna的直接原答。
+
+当前登记布局及读取入口以[统一设计第2节](PIPELINE_DESIGN.md)为准。新发现与更新共用Region JSON，名称直达、观察追加、动作效果统一来源；当前历史读取knowledge_current.json，不再读取旧region_records。

@@ -87,7 +87,7 @@ def test_backend_binding_does_not_guess_or_modify_model_reply():
     assert p==original
     assert m.bind_action_target(q,{**p,'target':'Help'})['status']=='unresolved'
     assert m.bind_action_target(q,{**p,'x':80})['status']=='unresolved'
-    q['backend_candidates'].append({**deepcopy(c),'id':'c3'})
+    q['backend_candidates'].append({**deepcopy(q['backend_candidates'][0]),'id':'c3'})
     assert m.bind_action_target(q,p)['status']=='unresolved'
 
 
@@ -112,3 +112,14 @@ def test_stage_catalog_keeps_discovery_out_of_action_selection():
     assert not any(p.startswith('区块识别/') for p in action['parts'])
     assert '任务/首屏观察.prompt' not in action['parts']
     assert '任务/选择探索入口.prompt' not in stages['01_发现']['parts']
+
+
+def test_same_name_controls_still_bind_by_their_own_observed_position():
+    m=module();g=graph()
+    g['controls'][1]['proposal']['bbox']={'left':10,'top':10,'right':30,'bottom':30}
+    other=deepcopy(g['controls'][1]);other['id']='c3'
+    other['proposal']['bbox']={'left':40,'top':10,'right':60,'bottom':30}
+    g['controls'].append(other);g['observations'][1]['control_refs'].append('c3')
+    q=m.assemble_region_choice(ROOT,g,'o2','r2')
+    assert len(q['backend_candidates'])==2
+    assert m.bind_action_target(q,{'target':'Settings','action':'tap','x':50,'y':20})['control_ref']=='c3'

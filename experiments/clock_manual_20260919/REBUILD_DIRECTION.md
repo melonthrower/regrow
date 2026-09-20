@@ -74,3 +74,11 @@ call0007重放a0002真实前后图、实际回执和动作前graph0002历史；�
 验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_registration.py tests/test_stepwise_update_exception.py tests/test_region_stepwise_context.py tests/test_region_stepwise_flow.py -q --basetemp artifacts/tmp_tests/region_registration_20260920_01/final3`，38 passed。真实保存数据登记命令为 `python register_update.py luna_runs/clock_region_20260919_01 graph_snapshots/0003.json 0008 a0002`（cwd为实验目录，使用同一guiwalk-android Python）。records/014_registration_20260920_01/verify.py重读并重复提交验证通过：3区块12控件2动作，原内部边保留，无新内部边，原图哈希与证据路径通过，重复提交字节不变。
 
 本轮0API/0GUI，不机械重跑模型。runtime_state已提交recover_scope且execution_status=not_started；统一实机循环及恢复动作尚未接线。内部联系、新裁剪、歧义/失败拒绝和重复更正仅离线夹具验证，不冒称实机新功能遍历。源码与结果一同交付到to_astra/region_registration_20260920_01。
+
+## 2026-09-20 统一区块知识登记与读取
+
+仅更新实验框架及先前副本stepwise入口，原框架不动。发现和更新使用name/description/observations/controls/functions/actions/transitions/exploration/history同一结构；控件观察追加，去掉proposal与重复尝试索引；动作结果及region_changes同源更新。ID留作后台身份，模型上下文用名称；同名控件按位置关联，纯名称歧义拒绝。历史读当前快照，旧图仅离线导入；不可交互区块不生成点击请求。
+
+修复过程：新测试先复现字段未整理、旧观察被覆盖、缺少当前读取入口；连续新动作测试还发现来源观察依赖旧图，已改为使用当前已提交观察，重评读取动作原来源。环境只有python3/显式guiwalk-android Python，首次裸python命令未运行，后续均用明确路径。旧源/数据不覆盖。
+
+验证：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_region_registration.py tests/test_region_stepwise_context.py tests/test_region_stepwise_flow.py tests/test_stepwise_update_exception.py -q --tb=short --basetemp artifacts/tmp_tests/region_knowledge_20260920_01/green4`，46 passed。日志保留所有轮次。副本实际执行records/015_region_knowledge_20260920_01/rebuild_verify.py通过，3区块12控件2动作，37图片引用有效，初次发现2区块7控件，旧证据不变、重复提交不变、最新上下文无ID。0新模型/0GUI；恢复及自动实机循环未接通。

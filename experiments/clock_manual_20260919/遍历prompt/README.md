@@ -13,10 +13,12 @@
 ## 按流程调试
 
 - 流程/01_发现.json：发现区块/控件，只观察建档；assemble.py读取。
-- 流程/02_动作选择.json：读取区块历史，选择一个动作；stepwise_flow.assemble_region_choice读取。没有分区/控件清单识别指令，不要求control_ref或region_ref。
+- 流程/02_动作选择.json：读取区块历史，选择一个动作；stepwise_flow.assemble_current_context读取当前已提交记录后组装；assemble_region_choice只作保存图重放。没有分区/控件清单识别指令，不要求control_ref或region_ref。
 - 程序执行：没有模型prompt；检查目标和后果后投递一次，保存回执与前后截图。
 - 流程/03_结果核对.json：动作前后比较、结果与Region增量；由update_step.build_update_request读取；固定指令已切换为当前更新prompt，统一登记已实现，实机恢复仍待接线。复用识别片段仅用于新出现/变化内容，不是重新做整屏发现。当前更新以名称关联候选，持久编号留在后台。
 
 上述JSON只组织固定片段和schema；历史、截图等动态内容单独组装。内部请求的backend_candidates用于后台关联，不包含在模型user/system输入中。坐标与描述不唯一匹配时保持unresolved；不凭旧框保证当前身份或自动执行。
 
 更新步当前使用动作后更新.schema，action_result仅包含exception、description、evidence，不再输出独立范围字段或goal_status。exception为none/external_app/uncertain；none不是成功。03清单是当前唯一更新组装清单，旧实际请求保留原schema快照。update_step.route_update产生分支候选，由register_update.commit_update完成正式提交；恢复执行仍待接线。
+
+当前区块不在可交互清单或有待处理分支时，生成region_history且不组装动作prompt/schema。内部ID仅供后台关联；名称不是持久身份，改名保留引用，同名不猜。

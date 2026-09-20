@@ -39,19 +39,29 @@ def unique(items, name, get_name):
 
 
 def label(control):
-    p = control['proposal']
-    return p.get('text') or p.get('icon_appearance') or ''
+    return control['name']
 
 
 def rebase(value, old_base, new_base):
     """Only path-bearing evidence fields; never rewrite descriptive text."""
-    keys = {'crop','control_crop','icon_crop','before_image','after_image','evidence_dir','image','source_image'}
+    keys = {'crop','control_crop','icon_crop','before_image','after_image','evidence_dir','image','source_image','icon_image','execution_dir'}
     if isinstance(value, list):
         return [rebase(v, old_base, new_base) for v in value]
     if not isinstance(value, dict):
         return value
     return {k:os.path.relpath(old_base/v, new_base) if k in keys and isinstance(v,str) and v
             else rebase(v, old_base, new_base) for k,v in value.items()}
+
+
+def attach_execution(records, run):
+    for r in records.values():
+        for aid,a in r['actions'].items():
+            dispatch=Path(run)/f'action_attempts/{aid}/dispatch.json'
+            proposal=Path(run)/f'action_attempts/{aid}/proposal.json'
+            data=read(dispatch).get('action',{}) if dispatch.exists() else (read(proposal) if proposal.exists() else {})
+            if isinstance(data,dict):
+                a['operation']=data.get('action')
+                a['purpose']=data.get('reason','')
 
 
 def commit_update(root, run, graph_ref, call_ref, attempt_ref):
@@ -83,9 +93,21 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
               'before_image':images[0],'after_image':images[1],'selection_call':dispatch['source_call'],
               'result_call':call_ref,'delivery':'executed_receipt_zero'}
     source, control = edge['source_region'], edge['source_control']
-    if not any(o['id']==edge['before_observation'] for o in graph['observations']):
-        raise ValueError('source observation is missing')
-    payload = {'graph':graph,'reply':reply,'receipt':receipt,'call':call_ref,'attempt':attempt_ref}
+    before=next((o for o in graph['observations'] if o['id']==edge['before_observation']),None)
+    current=run/'knowledge_current.json'
+    if before is None and current.exists():
+        prior=run/read(current)['snapshot']
+        state=read(prior/'runtime_state.json')
+        if state.get('observation',{}).get('id')==edge['before_observation']:
+            before={'id':edge['before_observation'],'region_refs':state['interactive_regions']}
+        else:
+            owner_path=prior/f'regions/{source}/region.json'
+            known=read(owner_path)['actions'].get(attempt_ref) if owner_path.exists() else None
+            if known and known['evidence']['before_observation']==edge['before_observation']:
+                before={'id':edge['before_observation'],'region_refs':known['evidence']['before_regions']}
+    if before is None or source not in before['region_refs']:
+        raise ValueError('source observation is missing or source Region was not interactive')
+    payload = {'record_format':'region_knowledge','graph':graph,'reply':reply,'receipt':receipt,'call':call_ref,'attempt':attempt_ref}
     if not edges:
         payload['edge']=edge
     digest = hashlib.sha256(json.dumps(payload,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
@@ -104,45 +126,36 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
             os.replace(tmp_pointer,current)
         return pointer  # Never roll back a newer current pointer on old replays.
 
+    flow=sibling('stepwise_flow')
     if current.exists():
-        prior = run/read(current)['snapshot']
-        records = {}
-        for p in (prior/'regions').glob('*/region.json'):
-            r = read(p);ref = r['id']
-            records[ref] = rebase(r,p.parent,snapshot/f'regions/{ref}')
+        prior=run/read(current)['snapshot']
+        if read(prior/'source.json').get('record_format')!='region_knowledge':
+            raise ValueError('historical record layout; first rebuild using commit_discovery on the saved graph')
+        records={}
+        for path in (prior/'regions').glob('*/region.json'):
+            r=read(path)
+            records[r['id']]=rebase(r,path.parent,snapshot/f"regions/{r['id']}")
     else:
-        records = {}
-        for ref, view in sibling('stepwise_flow').region_records(graph).items():
-            raw = view['region']
-            r = {'id':ref,'description':raw['proposal'].get('description',''),
-                 'recognition':raw,'controls':{c['id']:c for c in view['controls']},
-                 'functions':{},'actions':{},'transitions':view['transitions'],
-                 'reached_by':view['reached_by'],
-                 'history':{'observations':view['observations'],'region_changes':view['background_observations'],'updates':[]},
-                 'exploration':{'entries':{},'remaining_controls':[], 'completion':'not_assessed'}}
-            for e in graph['action_edges']:
-                if e['source_region']==ref:
-                    a=deepcopy(e);a['result']=a.pop('model_result',{})
-                    a['evidence_dir']=f"action_attempts/{e['attempt']}/"
-                    r['actions'][e['attempt']]=a
-            records[ref]=rebase(r,run,snapshot/f'regions/{ref}')
+        records={ref:rebase(r,run,snapshot/f'regions/{ref}') for ref,r in flow.region_records(graph).items()}
 
     if source not in records or control not in records[source]['controls']:
         raise ValueError('action source control is missing from its Region')
     owner = records[source]
-    source_name = owner['recognition']['proposal']['name']
-    working = unique(records.values(),reply['working_context']['region_name'],lambda r:r['recognition']['proposal']['name'])
+    working = unique(records.values(),reply['working_context']['region_name'],lambda r:r['name'])
     if working['id']!=source or not reply['working_context']['preserve_record']:
         raise ValueError('working Region changed or was discarded without an accepted mapping')
-    selected = unique(owner['controls'].values(),reply['exploration_update']['entry_name'],label)
-    if selected['id']!=control:
+    selected = unique(owner['controls'],reply['exploration_update']['entry_name'],lambda k:label(owner['controls'][k]))
+    if selected!=control:
         raise ValueError('entry update does not match the actual action source')
-    remaining = [unique(owner['controls'].values(),n,label)['id'] for n in reply['exploration_update']['remaining_entries']]
+    remaining = [unique(owner['controls'],n,lambda k:label(owner['controls'][k])) for n in reply['exploration_update']['remaining_entries']]
     if len(remaining)!=len(set(remaining)):
         raise ValueError('duplicate remaining entries')
+    region_changes=[]
     for item in reply['previous_regions']:
-        r = unique(records.values(),item['name'],lambda r:r['recognition']['proposal']['name'])
-        r['history']['region_changes'].append({'update_call':call_ref,'state':item['state'],'evidence':item['evidence']})
+        r = unique(records.values(),item['name'],lambda r:r['name'])
+        region_changes.append({'region':r['id'],'state':item['state'],'evidence':item['evidence']})
+        r['history'].append({'event':'region_observed','state':item['state'],'description':item['evidence'],
+                             'evidence':{'source_call':call_ref,'observation':edge['after_observation']}})
 
     # Materialize new/changed model candidates; exact previous names only.
     # Unknown or ambiguous identities stop publication instead of guessing.
@@ -153,16 +166,15 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
         if p['parent_index'] is not None and not (0<=p['parent_index']<len(reply['regions']) and p['parent_index']!=i):
             raise ValueError('invalid parent Region index')
         if p['previous_name']:
-            r=unique(records.values(),p['previous_name'],lambda r:r['recognition']['proposal']['name'])
+            r=unique(records.values(),p['previous_name'],lambda r:r['name'])
             ref=r['id']
         else:
             ref=f'r{next_r:04d}';next_r+=1
-            r={'id':ref,'controls':{},'functions':{},'actions':{},'transitions':[],'reached_by':[],
-               'history':{'observations':[],'region_changes':[],'updates':[]},
-               'exploration':{'entries':{},'remaining_controls':[],'completion':'not_assessed'}}
+            r=flow.new_region(ref,p['name'],p['description'])
             records[ref]=r
-        r['description']=p['description']
-        r['recognition']={'id':ref,'proposal':deepcopy(p),'source_call':call_ref,'identity_verified':False}
+        r['name']=p['name'];r['description']=p['description']
+        r['observations'].append(flow.region_observation(p,{'source_call':call_ref,
+            'source_field':f'/regions/{i}','observation':edge['after_observation']}))
         region_refs.append(ref)
     if len(set(region_refs))!=len(region_refs):
         raise ValueError('same Region reported twice')
@@ -172,47 +184,48 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
         if not 0<=p['region_index']<len(region_refs):raise ValueError('invalid control owner index')
         r=records[region_refs[p['region_index']]]
         if p['previous_name']:
-            c=unique(r['controls'].values(),p['previous_name'],label);ref=c['id']
+            ref=unique(r['controls'],p['previous_name'],lambda k:label(r['controls'][k]))
         else:
             ref=f'c{next_c:04d}';next_c+=1
-        r['controls'][ref]={'id':ref,'owner_ref':r['id'],'proposal':deepcopy(p),'source_call':call_ref,'status':'model_proposal'}
+        c=r['controls'].setdefault(ref,{'name':flow.control_name(p),'observations':[],'action_refs':[]})
+        c['name']=flow.control_name(p)
+        c['observations'].append(flow.control_observation(p,{'source_call':call_ref,
+            'source_field':f'/controls/{i}','observation':edge['after_observation']}))
 
-    a=rebase(edge,run,snapshot/f'regions/{source}')
-    a.pop('model_result',None)
-    a.update(result=deepcopy(reply['action_result']),result_call=call_ref,
-             evidence_dir=os.path.relpath(run/f'action_attempts/{attempt_ref}',snapshot/f'regions/{source}'),
-             after_interactive_region_proposals=region_refs)
+    a=rebase(flow.action_record(edge),run,snapshot/f'regions/{source}')
+    a['result']=deepcopy(reply['action_result'])
+    a['evidence'].update(result_call=call_ref,before_regions=before['region_refs'])
+    a['interactive_regions']=region_refs
+    # Replace the entire assessment together, never retain old region_changes
+    # under a newer result_call. Prior immutable snapshots retain old assessments.
+    a['region_changes']=region_changes
     owner['actions'][attempt_ref]=a
     # Re-evaluation replaces the derived edges for this attempt, not its evidence.
     for r in records.values():
         r['transitions']=[e for e in r['transitions'] if e['attempt']!=attempt_ref]
         r['reached_by']=[e for e in r['reached_by'] if e['attempt']!=attempt_ref]
-    before=next(o for o in graph['observations'] if o['id']==edge['before_observation'])
-    changed={p['name'] for p in reply['previous_regions'] if p['state']=='changed_interactive'}
+    changed={p['region'] for p in region_changes if p['state']=='changed_interactive'}
     if reply['action_result']['exception']=='none':
         for target in region_refs:
-            name=records[target]['recognition']['proposal']['name']
-            if target not in before['region_refs'] or name in changed:
-                relation={'source_region':source,'source_control':control,'target_region':target,'attempt':attempt_ref,
-                          'relation':'observed_interactive_candidate','result_call':call_ref,'identity_verified':False}
+            if target not in before['region_refs'] or target in changed:
+                relation={'source_control':control,'target_region':target,'attempt':attempt_ref,
+                          'relation':'observed_interactive_candidate'}
                 owner['transitions'].append(relation)
                 records[target]['reached_by'].append({'source_region':source,'source_control':control,'attempt':attempt_ref})
-    owner['history']['updates'].append({'call':call_ref,'attempt':attempt_ref,'digest':digest})
+    owner['history'].append({'event':'action_updated','action':attempt_ref,'evidence':{'source_call':call_ref}})
     owner['exploration'].update(remaining_controls=remaining,completion=reply['exploration_update']['region_completion'],
-                                source_call=call_ref,summary=reply['exploration_update']['outcome'])
-    for r in records.values():
-        for ref,c in r['controls'].items():
-            attempts=[k for k,a in r['actions'].items() if a['source_control']==ref]
-            c['action_refs']=attempts
-            entry=r['exploration']['entries'].setdefault(ref,{})
-            entry.update(status='attempted' if attempts else 'no_record',attempts=attempts)
-            if r['id']==source and ref==control:
-                entry.update(latest_result=attempt_ref,description=reply['exploration_update']['outcome'])
+                                evidence={'source_call':call_ref},summary=reply['exploration_update']['outcome'])
+    flow.index_actions(records)
+    attach_execution(records,run)
     state={'update_status':'committed','update_digest':digest,'source_call':call_ref,'attempt':attempt_ref,
            'working_region':source,'interactive_regions':region_refs,'last_action_result':{'region':source,'action':attempt_ref},
            'next_action_mode':branch['next_action_mode'],'reason':branch['reason'],
            'handoff_summary':reply['handoff_summary'],'phase':'ready_for_next_action',
-           'execution_status':'not_started'}
+           'execution_status':'not_started',
+           'observation':{'id':edge['after_observation'],'image':edge.get('after_image'),
+               'control_refs':[cid for ref in region_refs for cid,c in records[ref]['controls'].items()
+                               if c['observations'][-1]['evidence'].get('source_call')==call_ref],
+               'foreground':reply['foreground'],'uncertainties':reply['uncertainties']}}
 
     snapshot.parent.mkdir(parents=True,exist_ok=True)
     temp=Path(tempfile.mkdtemp(prefix='.pending-',dir=snapshot.parent))
@@ -231,20 +244,65 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
                 dest.parent.mkdir(parents=True,exist_ok=True);image.crop(xy).save(dest)
             return {'image':relative,'bbox':box,'source_image':os.path.relpath(source_image,snapshot/f"regions/{r['id']}"),'source_call':call_ref}
         for ref in region_refs:
-            r=records[ref];r['recognition']['visual']=crop(r,'region',r['recognition']['proposal']['bbox'])
+            r=records[ref];v=r['observations'][-1]
+            visual=crop(r,'region',v['bbox'])
+            if visual:v.update(image=visual['image'],source_image=visual['source_image'])
             for cid,c in r['controls'].items():
-                if c.get('source_call')==call_ref:
-                    c['visual']=crop(r,cid,c['proposal']['bbox'])
-                    c['icon_visual']=crop(r,cid+'_icon',c['proposal']['icon_bbox'])
+                v=c['observations'][-1]
+                if v['evidence'].get('source_call')==call_ref:
+                    visual=crop(r,cid,v['bbox']);icon=crop(r,cid+'_icon',v['icon_bbox'])
+                    if visual:v.update(image=visual['image'],source_image=visual['source_image'])
+                    if icon:v.update(icon_image=icon['image'],source_image=icon['source_image'])
         for ref,r in records.items():write_json(temp/f'regions/{ref}/region.json',r)
         write_json(temp/'runtime_state.json',state)
-        write_json(temp/'source.json',{'graph':graph_ref,'call':call_ref,'attempt':attempt_ref,'digest':digest,'parent_snapshot':parent_snapshot})
+        write_json(temp/'source.json',{'record_format':'region_knowledge','graph':graph_ref,'call':call_ref,'attempt':attempt_ref,'digest':digest,'parent_snapshot':parent_snapshot})
         os.replace(temp,snapshot)
         tmp_pointer=run/'knowledge_current.pending.json'
         write_json(tmp_pointer,pointer)
         os.replace(tmp_pointer,current)
     except BaseException:
         if temp.exists():shutil.rmtree(temp)  # Only this invocation's unpublished staging directory.
+        raise
+    return pointer
+
+
+def commit_discovery(root, run, graph_ref):
+    """Publish imported discovery/recorded evidence once, using the update schema.
+
+    Also used to explicitly rebuild the historical pre-normalization experiment.
+    Current normalized knowledge is never silently replaced by an older graph.
+    """
+    run=Path(run).resolve();graph=read(run/graph_ref);flow=sibling('stepwise_flow')
+    digest=hashlib.sha256(json.dumps({'record_format':'region_knowledge','graph':graph},sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+    relative=f'knowledge_snapshots/discovery-{digest[:12]}'
+    snapshot=run/relative;current=run/'knowledge_current.json'
+    parent=read(current)['snapshot'] if current.exists() else None
+    pointer={'snapshot':relative,'sha256':digest}
+    if snapshot.exists():
+        if parent==read(snapshot/'source.json').get('parent_snapshot'):
+            write_json(run/'knowledge_current.pending.json',pointer)
+            os.replace(run/'knowledge_current.pending.json',current)
+        return pointer
+    if parent and read(run/parent/'source.json').get('record_format')=='region_knowledge':
+        raise ValueError('discovery already committed; use the update registration')
+    records=flow.region_records(graph)
+    attach_execution(records,run)
+    state=flow.graph_state(graph)
+    state.update(update_status='committed',execution_status='not_started',phase='ready_for_next_action')
+    # An imported external/empty foreground is not an exploration-ready state.
+    if not state['interactive_regions']:state['next_action_mode']='review_result'
+    snapshot.parent.mkdir(parents=True,exist_ok=True)
+    temp=Path(tempfile.mkdtemp(prefix='.pending-',dir=snapshot.parent))
+    try:
+        for ref,r in records.items():
+            write_json(temp/f'regions/{ref}/region.json',rebase(r,run,snapshot/f'regions/{ref}'))
+        write_json(temp/'runtime_state.json',state)
+        write_json(temp/'source.json',{'record_format':'region_knowledge','graph':graph_ref,'digest':digest,'parent_snapshot':parent})
+        os.replace(temp,snapshot)
+        write_json(run/'knowledge_current.pending.json',pointer)
+        os.replace(run/'knowledge_current.pending.json',current)
+    except BaseException:
+        if temp.exists():shutil.rmtree(temp)
         raise
     return pointer
 

@@ -45,6 +45,19 @@ class StepwiseFlow:
             self.phase = 'paused'
         return result
 
+    def choose_from_run(self, root, run, region_ref):
+        self._require('choose')
+        request=assemble_current_context(root,run,region_ref)
+        if not request['action_ready']:
+            raise ValueError('current Region is not ready for an exploration action')
+        self.record('choose_request',deepcopy(request))
+        public={k:request[k] for k in ('stage','system_prompt','user_prompt','response_schema','image_refs')}
+        result=self.choose(public)
+        self.binding=bind_action_target(request,result)
+        self.record('action_binding',deepcopy(self.binding))
+        if self.binding['status']!='matched':self.phase='paused'
+        return result
+
     def execute(self, check):
         self._require('execute')
         if not check(deepcopy(self.proposal)):
@@ -102,151 +115,232 @@ def region_transitions(graph):
     return result
 
 
-def region_records(graph):
-    """Region-owned working view; raw observations/attempts remain the evidence source."""
-    records = {}
-    for region in graph['regions']:
-        ref = region['id']
-        records[ref] = {
-            'id':ref,
-            'region':deepcopy(region),
-            'controls':[deepcopy(c) for c in graph['controls'] if c['owner_ref']==ref],
-            'observations':[o['id'] for o in graph['observations'] if ref in o['region_refs']],
-            'background_observations':[
-                {'observation_ref':o['id'], 'model_proposal':deepcopy(p)}
-                for o in graph['observations']
-                for p in o.get('previous_region_proposals', []) if p['region_ref']==ref],
-            'transitions':[],
-            'reached_by':[],
-            'record_origin':'program_projection_of_model_proposals_and_actual_attempts',
-        }
-    for transition in region_transitions(graph):
-        records[transition['source_region']]['transitions'].append(transition)
-        records[transition['target_region']]['reached_by'].append({
-            'source_region':transition['source_region'],
-            'source_control':transition['source_control'],
-            'attempt':transition['attempt'],
-        })
+def new_region(ref, name, description=''):
+    return {'id':ref, 'name':name, 'description':description, 'parent_region':None,
+            'observations':[], 'controls':{}, 'functions':{}, 'actions':{},
+            'transitions':[], 'reached_by':[], 'history':[],
+            'exploration':{'remaining_controls':[], 'completion':'not_assessed'}}
+
+
+def region_observation(proposal, evidence, image=None):
+    return {'description':proposal.get('description',''), 'reason':proposal.get('reason',''),
+            'bbox':deepcopy(proposal.get('bbox')), 'image':image, 'evidence':deepcopy(evidence)}
+
+
+def control_observation(proposal, evidence, image=None, icon_image=None):
+    return {'text':proposal.get('text',''), 'icon_description':proposal.get('icon_appearance',''),
+            'state':proposal.get('state',''), 'possible_operation':proposal.get('possible_operation',''),
+            'uncertainty':proposal.get('uncertainty',''), 'bbox':deepcopy(proposal.get('bbox')),
+            'icon_bbox':deepcopy(proposal.get('icon_bbox')), 'image':image, 'icon_image':icon_image,
+            'evidence':deepcopy(evidence)}
+
+
+def control_name(proposal):
+    return proposal.get('text') or proposal.get('icon_appearance') or '未命名控件'
+
+
+def action_record(edge):
+    # Preserve legacy assessments as reported; never invent exception=none.
+    evidence = {k:deepcopy(edge[k]) for k in ('before_observation','after_observation',
+                'before_image','after_image','selection_call','result_call') if k in edge}
+    evidence['execution_dir'] = f"action_attempts/{edge['attempt']}"
+    return {'control':edge['source_control'], 'delivery':edge.get('delivery','unconfirmed'),
+            'result':deepcopy(edge.get('model_result',{})),
+            'region_changes':[{'region':v['region_ref'], **{k:deepcopy(x) for k,x in v.items() if k!='region_ref'}}
+                              for v in edge.get('region_changes',[])],
+            'interactive_regions':deepcopy(edge.get('after_interactive_region_proposals',[])),
+            'evidence':evidence}
+
+
+def index_actions(records):
+    for r in records.values():
+        for cid,c in r['controls'].items():
+            c['action_refs']=[aid for aid,a in r['actions'].items() if a['control']==cid]
+
+
+def region_records(graph, observation_ref=None):
+    """Import saved discovery evidence into the same records used by updates.
+
+    A cutoff is for historical replay only; the maintained reader uses committed
+    snapshots. No future action outcomes may leak into a replayed earlier frame.
+    """
+    observations=graph.get('observations',[])
+    positions={o['id']:i for i,o in enumerate(observations)}
+    limit=positions[observation_ref] if observation_ref else len(observations)-1
+    included=observations[:limit+1]
+    known={ref for o in included for ref in o.get('region_refs',[])}
+    records={}
+    for raw in graph['regions']:
+        ref=raw['id']
+        if observation_ref and ref not in known:continue
+        prop=raw.get('proposal',{})
+        r=new_region(ref,prop.get('name',ref),prop.get('description',''))
+        evidence={k:raw[k] for k in ('observation','source_call','source_field') if k in raw}
+        if 'observation' not in evidence:
+            evidence['observation']=next((o['id'] for o in included if ref in o.get('region_refs',[])),None)
+        r['observations'].append(region_observation(prop,evidence,raw.get('crop')))
+        observed=next((o for o in included if o['id']==evidence['observation']),{})
+        r['observations'][-1]['source_image']=observed.get('frame')
+        records[ref]=r
+    for raw in graph['regions']:
+        if raw['id'] not in records:continue
+        parent=raw.get('proposal',{}).get('parent_index')
+        if parent is not None:
+            siblings=[v for v in graph['regions'] if v.get('source_call')==raw.get('source_call')]
+            if not 0<=parent<len(siblings):raise ValueError('invalid discovery parent index')
+            records[raw['id']]['parent_region']=siblings[parent]['id']
+    for raw in graph['controls']:
+        owner=raw['owner_ref'];ref=raw['id']
+        if owner not in records:continue
+        if observation_ref and not any(ref in o.get('control_refs',[]) for o in included):continue
+        evidence={k:raw[k] for k in ('observation','source_call','source_field') if k in raw}
+        if 'observation' not in evidence:
+            evidence['observation']=next((o['id'] for o in included if ref in o.get('control_refs',[])),None)
+        prop=raw.get('proposal',{})
+        records[owner]['controls'][ref]={'name':control_name(prop),
+            'observations':[control_observation(prop,evidence,raw.get('control_crop'),raw.get('icon_crop'))], 'action_refs':[]}
+        observed=next((o for o in included if o['id']==evidence['observation']),{})
+        records[owner]['controls'][ref]['observations'][-1]['source_image']=observed.get('frame')
+    for o in included:
+        for v in o.get('previous_region_proposals',[]):
+            if v['region_ref'] in records:
+                records[v['region_ref']]['history'].append({'event':'region_observed',
+                    'state':v['state'],'description':v.get('evidence',''),
+                    'evidence':{'observation':o['id'],'source_call':o.get('source_call')}})
+    for edge in graph.get('action_edges') or []:
+        source,control=edge['source_region'],edge['source_control']
+        before,after=edge.get('before_observation'),edge.get('after_observation')
+        if before not in positions or (after is not None and after not in positions):
+            raise ValueError('action references unknown observation')
+        if (after is not None and positions[after]>limit) or (after is None and positions[before]>=limit):continue
+        if source not in records or control not in records[source]['controls']:
+            raise ValueError('action references unknown control or inconsistent Region owner')
+        if any(t not in records for t in edge.get('after_interactive_region_proposals',[])):
+            raise ValueError('unknown target Region')
+        records[source]['actions'][edge['attempt']]=action_record(edge)
+        if edge.get('delivery')=='executed_receipt_zero' and edge.get('model_result',{}).get('status')=='observed_effect':
+            before_regions=observations[positions[before]].get('region_refs',[])
+            changed={v['region_ref'] for v in edge.get('region_changes',[]) if v['state']=='changed_interactive'}
+            for target in dict.fromkeys(edge.get('after_interactive_region_proposals',[])):
+                if target in before_regions and target not in changed:continue
+                records[source]['transitions'].append({'source_control':control,'target_region':target,
+                    'attempt':edge['attempt'],'relation':'observed_interactive_candidate'})
+                records[target]['reached_by'].append({'source_region':source,'source_control':control,'attempt':edge['attempt']})
+    index_actions(records)
     return records
 
 
-def assemble_region_choice(root, graph, observation_ref, region_ref):
-    """Build a saved-graph choice request, not a claim about the live device.
+def graph_state(graph, observation_ref=None):
+    observations=graph['observations']
+    obs=next(o for o in observations if o['id']==observation_ref) if observation_ref else observations[-1]
+    return {'interactive_regions':obs.get('region_refs',[]), 'next_action_mode':'explore',
+            'observation':{'id':obs['id'],'image':obs.get('frame'),
+                'control_refs':obs.get('control_refs',[]),'foreground':obs.get('foreground',{}),
+                'uncertainties':obs.get('uncertainties',[])},
+            'action_history_supplied':graph.get('action_edges') is not None}
 
-    Counts describe represented control entries, not operations/function coverage.
-    Missing action_edges is unknown; an empty list is only the supplied scope.
-    Observation list order is the chronology of this experiment's graph contract.
-    """
+
+def assemble_context(root, records, state, region_ref):
+    """Render names and recorded statements, never fabricate outcome summaries."""
     import json
     from pathlib import Path
-
-    regions = {r['id']: r for r in graph['regions']}
-    controls = {c['id']: c for c in graph['controls']}
-    observations = graph['observations']
-    positions = {o['id']: i for i, o in enumerate(observations)}
-    obs = observations[positions[observation_ref]]
-    if region_ref not in obs['region_refs']:
-        raise ValueError('working Region is not a current observation candidate')
-    region = regions[region_ref]
-    visible = set(obs['control_refs'])
-    local = [c for c in graph['controls'] if c['owner_ref'] == region_ref and c['id'] in visible]
-    supplied = graph.get('action_edges') is not None
-    edges = []
-    for edge in graph.get('action_edges') or []:
-        control = controls.get(edge['source_control'])
-        if control is None or control['owner_ref'] != edge['source_region']:
-            raise ValueError('action references unknown control or inconsistent Region owner')
-        if edge['source_region'] not in regions:
-            raise ValueError('unknown source Region')
-        if any(t not in regions for t in edge.get('after_interactive_region_proposals', [])):
-            raise ValueError('unknown target Region')
-        before, after = edge.get('before_observation'), edge.get('after_observation')
-        if before not in positions or (after is not None and after not in positions):
-            raise ValueError('action references unknown observation')
-        # The after observation certifies which snapshot includes the outcome.
-        # An unsettled attempt belongs after its before frame, never before it.
-        if ((after is not None and positions[after] <= positions[observation_ref])
-                or (after is None and positions[before] < positions[observation_ref])):
-            edges.append(edge)
-
-    def label(c):
-        p = c['proposal']
-        return p.get('text') or p.get('icon_appearance') or '未命名控件'
-
-    progress = {'registered_controls':len(local), 'controls_with_delivery':0,
-                'controls_with_observed_effect':0, 'controls_with_unresolved_attempts':0,
-                'controls_without_record':0 if supplied else None,
-                'completion':'not_assessed', 'scope':'supplied_graph_current_region_controls'}
-    lines = [f"当前探索区块：{region['proposal']['name']}（模型候选）",
-             '历史范围：所提供图中截至本次观察的记录；截图为保存帧，不证明设备当前状态。',
-             '', '本区块入口进度：']
-    backend_candidates = deepcopy(local)
-    status_by_control = {}
-    for control in local:
-        attempts = [e for e in edges if e['source_control'] == control['id']]
-        delivered = [e for e in attempts if e.get('delivery') == 'executed_receipt_zero']
-        observed = [e for e in delivered if e.get('model_result', {}).get('status') == 'observed_effect']
-        unresolved = [e for e in attempts if e.get('delivery') != 'executed_receipt_zero'
-                      or e.get('model_result', {}).get('status') != 'observed_effect']
-        progress['controls_with_delivery'] += bool(delivered)
-        progress['controls_with_observed_effect'] += bool(observed)
-        progress['controls_with_unresolved_attempts'] += bool(unresolved)
-        if supplied and not attempts:
-            progress['controls_without_record'] += 1
-        if not supplied:
-            status = '未提供动作记录，进度未知'
-        elif not attempts:
-            status = '所提供图中无动作记录'
-        else:
-            status = ('有执行回执' if delivered else '有尝试记录，执行未确认')
-            if observed:
-                status += '；模型报告可见变化'
-            if unresolved:
-                status += '；存在未确认的尝试'
-        lines.append(f'- {label(control)}：{status}')
-        status_by_control[control['id']] = {'attempts':[e['attempt'] for e in attempts], 'summary':status}
-
-    incoming = [e for e in edges if region_ref in e.get('after_interactive_region_proposals', [])
-                and e.get('delivery') == 'executed_receipt_zero'
-                and e.get('model_result', {}).get('status') == 'observed_effect']
-    lines.extend(['', '已记录的进入路径：'])
-    if incoming:
-        e = incoming[-1]
-        lines.append(f"{regions[e['source_region']]['proposal']['name']} → {label(controls[e['source_control']])} → {region['proposal']['name']}")
+    region=records[region_ref];obs=state['observation']
+    interactive=region_ref in state['interactive_regions']
+    visible=set(obs['control_refs']) if interactive else set()
+    supplied=state.get('action_history_supplied',True)
+    progress={'registered_controls':len(region['controls']), 'controls_with_delivery':0,
+              'controls_with_observed_effect':0, 'controls_with_unresolved_attempts':0,
+              'controls_without_record':0 if supplied else None,
+              'completion':region['exploration']['completion'],'scope':'registered_region_controls'}
+    lines=[f"当前探索区块：{region['name']}（模型候选）",region['description'],
+           '历史范围：该区块已登记的记录；截图为保存帧，不证明设备当前状态。',
+           '当前观察：'+('区块在可交互清单中。' if interactive else '区块不在可交互清单中，以下控件为历史记录。'),
+           '', '本区块入口进度：']
+    backend=[];statuses={}
+    for cid,c in region['controls'].items():
+        attempts=[region['actions'][aid] for aid in c['action_refs']]
+        delivered=any(a['delivery']=='executed_receipt_zero' for a in attempts)
+        observed=any(a['delivery']=='executed_receipt_zero' and a['result'].get('status')=='observed_effect' for a in attempts)
+        unresolved=any(a['delivery']!='executed_receipt_zero' or a['result'].get('exception') in ('external_app','uncertain')
+                       or ('exception' not in a['result'] and a['result'].get('status')!='observed_effect') for a in attempts)
+        progress['controls_with_delivery']+=delivered
+        progress['controls_with_observed_effect']+=observed
+        progress['controls_with_unresolved_attempts']+=unresolved
+        if supplied and not attempts:progress['controls_without_record']+=1
+        summary='未提供动作记录，进度未知' if not supplied else ('所提供图中无动作记录' if not attempts else ('有执行回执' if delivered else '执行未确认'))
+        lines.append(f"- {c['name']}：{summary}")
+        if attempts:
+            result=attempts[-1]['result']
+            if result.get('exception'):lines.append('  异常：'+result['exception'])
+            lines.append('  模型记录：'+(result.get('description') or result.get('evidence') or '未提供结果描述。'))
+        statuses[cid]={'attempts':c['action_refs'],'summary':summary}
+        if cid in visible:
+            matching=[v for v in c['observations'] if v['evidence'].get('observation')==obs['id']]
+            # Never attach old geometry to a fresh frame with no matching sighting.
+            if matching:
+                v=matching[-1]
+                backend.append({'id':cid,'name':c['name'],'bbox':v['bbox'],
+                                'icon_description':v['icon_description']})
+    lines.extend(['','已记录的进入路径：'])
+    if region['reached_by']:
+        for edge in region['reached_by'][-1:]:
+            origin=records[edge['source_region']]
+            lines.append(f"{origin['name']} → {origin['controls'][edge['source_control']]['name']} → {region['name']}")
         lines.append('来源：实际执行回执与模型动作后观察；不代表已经验证返回路径。')
-    else:
-        lines.append('所提供记录中没有可用的进入路径。')
-    # Only disclose the action that produced this observation, not an old action
-    # falsely described as the latest action after a later observation.
-    latest = [e for e in edges if e.get('after_observation') == observation_ref]
-    lines.extend(['', '产生本次观察的动作：'])
+    else:lines.append('所提供记录中没有可用的进入路径。')
+    lines.extend(['','产生本次观察的动作：'])
+    latest=[(r,a) for r in records.values() for a in r['actions'].values() if a['evidence'].get('after_observation')==obs['id']]
     if latest:
-        e = latest[-1]
-        lines.append(f"目标：{label(controls[e['source_control']])}")
-        lines.append('执行：' + ('回执确认已投递。' if e.get('delivery') == 'executed_receipt_zero' else '未确认。'))
-        lines.append('模型结果原文：' + (e.get('model_result', {}).get('evidence') or '未提供结果描述。'))
-    else:
-        lines.append('未提供对应动作记录。')
-    uncertainties = list(obs.get('uncertainties', []))
-    if obs.get('foreground', {}).get('uncertainty'):
-        uncertainties.append(obs['foreground']['uncertainty'])
-    lines.extend(['', '本次观察的不确定事项（模型原文）：'])
-    lines.extend('- ' + u for u in dict.fromkeys(uncertainties))
-    if not uncertainties:
-        lines.append('未提供；不表示没有不确定事项。')
-    lines.extend(['', '区块完成情况：未评估。入口出现可见变化不等于功能完成，也不等于目标区块探索完成。'])
-    dynamic = '\n'.join(lines)
-    prompt_root = Path(root) / '遍历prompt'
-    stage = json.loads((prompt_root / '流程/02_动作选择.json').read_text())
-    fixed = [{'path':p, 'text':(prompt_root / p).read_text()} for p in stage['parts']]
-    schema_path = stage['schema']
-    schema = json.loads((prompt_root / schema_path).read_text())
-    return {'stage':stage['stage'], 'system_prompt':'\n\n'.join(p['text'].strip() for p in fixed),
-            'user_prompt':dynamic,
-            'dynamic_prompt':dynamic, 'fixed_parts':fixed,
-            'response_schema':schema, 'response_schema_path':schema_path,
-            'image_refs':[obs['frame']], 'progress':progress, 'control_progress':status_by_control,
-            'backend_candidates':backend_candidates, 'source':{'observation':observation_ref,'region':region_ref}}
+        r,a=latest[-1];result=a['result']
+        lines.append('目标：'+r['controls'][a['control']]['name'])
+        lines.append('模型结果原文：'+(result.get('description') or result.get('evidence') or '未提供结果描述。'))
+    else:lines.append('未提供对应动作记录。')
+    uncertainties=list(obs.get('uncertainties',[]))
+    if obs.get('foreground',{}).get('uncertainty'):uncertainties.append(obs['foreground']['uncertainty'])
+    lines.extend(['','本次观察的不确定事项（模型原文）：'])
+    lines.extend('- '+v for v in dict.fromkeys(uncertainties))
+    if not uncertainties:lines.append('未提供；不表示没有不确定事项。')
+    pending=region['exploration'].get('remaining_controls',[])
+    if pending:lines.append('登记的待探索入口：'+'、'.join(region['controls'][cid]['name'] for cid in pending))
+    lines.append('区块完成情况（登记值）：'+region['exploration']['completion']+'。入口尝试不等于功能完成。')
+    if region['exploration'].get('summary'):lines.append('区块探索记录：'+region['exploration']['summary'])
+    ready=interactive and state.get('next_action_mode')=='explore'
+    if not ready:lines.append('当前不生成本区块点击请求；等待处理已登记的运行分支。')
+    dynamic='\n'.join(lines)
+    pr=Path(root)/'遍历prompt'
+    stage=json.loads((pr/'流程/02_动作选择.json').read_text())
+    fixed=[{'path':v,'text':(pr/v).read_text()} for v in stage['parts']] if ready else []
+    schema=json.loads((pr/stage['schema']).read_text()) if ready else None
+    return {'stage':stage['stage'] if ready else 'region_history','action_ready':ready,
+            'system_prompt':'\n\n'.join(p['text'].strip() for p in fixed),
+            'user_prompt':dynamic,'dynamic_prompt':dynamic,'fixed_parts':fixed,
+            'response_schema':schema,'response_schema_path':stage['schema'] if ready else None,
+            'image_refs':[obs['image']] if obs.get('image') else [],'progress':progress,
+            'control_progress':statuses,'backend_candidates':backend if ready else [],
+            'source':{'observation':obs['id'],'region':region_ref}}
+
+
+def assemble_region_choice(root, graph, observation_ref, region_ref):
+    """Saved-graph replay adapter; uses the same record schema and renderer."""
+    state=graph_state(graph,observation_ref)
+    if region_ref not in state['interactive_regions']:
+        raise ValueError('working Region is not a current observation candidate')
+    return assemble_context(root,region_records(graph,observation_ref),state,region_ref)
+
+
+def assemble_current_context(root, run, region_ref):
+    import json
+    from pathlib import Path
+    run=Path(run);pointer=json.loads((run/'knowledge_current.json').read_text())
+    snapshot=run/pointer['snapshot']
+    source=json.loads((snapshot/'source.json').read_text())
+    if source.get('record_format')!='region_knowledge':
+        raise ValueError('historical record layout; rebuild saved evidence before reading current knowledge')
+    records={p.parent.name:json.loads(p.read_text()) for p in (snapshot/'regions').glob('*/region.json')}
+    state=json.loads((snapshot/'runtime_state.json').read_text())
+    result=assemble_context(root,records,state,region_ref)
+    result['source']['snapshot']=pointer['snapshot']
+    return result
 
 
 def bind_action_target(request, proposal):
@@ -267,12 +361,12 @@ def bind_action_target(request, proposal):
     target = str(proposal.get('target','')).strip().casefold()
     hits = []
     for c in request['backend_candidates']:
-        p = c['proposal']; box = p.get('bbox')
+        box = c.get('bbox')
         if box and box['left'] <= x < box['right'] and box['top'] <= y < box['bottom']:
             hits.append(c)
     if len(hits) == 1:
-        c = hits[0]; p = c['proposal']
-        names = [str(p.get(k,'')).strip().casefold() for k in ('text','icon_appearance')]
+        c = hits[0]
+        names = [str(c.get(k,'')).strip().casefold() for k in ('name','icon_description')]
         if target and target in names:
             return {**base, 'status':'matched', 'control_ref':c['id'],
                     'basis':'exact description and unique recorded box; live check still required'}

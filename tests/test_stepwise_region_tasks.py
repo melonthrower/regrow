@@ -9,7 +9,7 @@ def tasks():
 
 
 def row(name='查看内容',control='打开菜单',handling='explore',equivalent_to=''):
-    return dict(name=name,control=control,action='tap',handling=handling,equivalent_to=equivalent_to,reason='观察实际内容')
+    return dict(name=name,control=control,action='tap',task_type='single_action',handling=handling,equivalent_to=equivalent_to,reason='观察实际内容')
 
 
 def proposal(operations,inventory='complete'):
@@ -55,6 +55,8 @@ def test_no_omissions_or_cyclic_equivalence():
 
 def test_task_stage_then_return_with_no_control_and_no_fake_edge():
     flow,r,s=fixture();m=tasks();s['interactive_regions']=['middle'];r['middle']['controls']={}
+    r['menu']['actions']['enter']={'control':'open','operation':'tap','delivery':'executed_receipt_zero'}
+    r['middle']['reached_by']=[{'source_region':'menu','source_control':'open','attempt':'enter'}]
     original=deepcopy(r)
     base=flow.assemble_context(ROOT,r,s,'menu')
     q=m.attach(ROOT,r,s,'menu',base);assert q['stage']=='task_proposal'

@@ -315,3 +315,32 @@ def test_ordinary_back_is_region_owned_and_records_only_actual_return(tmp_path):
     assert all('a2' not in c['action_refs'] for c in owner['controls'].values())
     assert any(e['attempt']=='a2' and e['source_control'] is None for e in owner['transitions'])
     assert m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')==pointer
+
+
+def test_parameter_update_keeps_task_owner_separate_from_action_owner(tmp_path):
+    m=module();run,g,r=fixture(tmp_path)
+    r['action_result']['exception']='none'
+    r['regions']=[{'name':'Parameter editor','previous_name':'','parent_index':None,'description':'editor','reason':'opened','bbox':None}]
+    r['controls']=[{'text':'Value','previous_name':'','region_index':0,'icon_appearance':'','state':'visible','possible_operation':'input','uncertainty':'','bbox':None,'icon_bbox':None}]
+    (run/'calls/0001/response.json').write_text(json.dumps(r));pointer=invoke(m,run)
+    ownerfile=run/pointer['snapshot']/'regions/r1/region.json';owner=json.loads(ownerfile.read_text())
+    owner['tasks']={'了解标签':{'name':'了解标签','control':'c1','task_type':'parameter','action':'tap','handling':'explore','reason':'了解标签输入','equivalent_to':'','status':'pending','attempts':[]}}
+    ownerfile.write_text(json.dumps(owner))
+    folder=run/'action_attempts/a2';folder.mkdir()
+    for n in ['before.png','after.png']:(folder/n).write_bytes(b'no crop')
+    (folder/'binding.json').write_text(json.dumps({'status':'matched','region_ref':'r0002','control_ref':'c0003','working_region':'r1','task_region':'r1','task_name':'了解标签','observation_ref':'o2'}))
+    (folder/'dispatch.json').write_text(json.dumps({'source_region':'r0002','source_control':'c0003','source_call':'selection','action':{'action':'input_text','text':'Breakfast'}}))
+    (folder/'receipt.json').write_text('{"exit_code":0}')
+    call=run/'calls/0002';call.mkdir()
+    r['regions'][0]['previous_name']='Parameter editor'
+    r['controls'][0]['previous_name']='Value'
+    r['previous_regions']=[{'name':'Parameter editor','state':'changed_interactive','evidence':'value changed'}]
+    r['exploration_update']['entry_name']='Value'
+    r['task_result']={'name':'了解标签','status':'done','evidence':'文本字段接受输入','findings':[{'name':'标签','description':'自由文本输入','domain':{'type':'text','values':[],'min':None,'max':None},'conditions':[],'evidence':'before/after input'}]}
+    request=m.sibling('update_step').build_update_request(ROOT,{'本轮探索任务':'了解标签'},['action_attempts/a2/before.png','action_attempts/a2/after.png'])
+    (call/'request.json').write_text(json.dumps(request));(call/'response.schema.json').write_text(json.dumps(request['response_schema']));(call/'response.json').write_text(json.dumps(r))
+    pointer=m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')
+    owner=read_region(run,pointer);child=json.loads((run/pointer['snapshot']/'regions/r0002/region.json').read_text())
+    assert owner['tasks']['了解标签']['status']=='done'
+    assert 'a2' not in owner['actions'] and child['actions']['a2']['control']=='c0003'
+    assert owner['tasks']['了解标签']['findings']['标签']['source']['region']=='r0002'

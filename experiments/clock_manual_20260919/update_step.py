@@ -13,6 +13,8 @@ def build_update_request(root, dynamic, screenshots):
     if dynamic.get('本轮探索任务'):
         schema['properties']['task_result']={'type':'object','properties':{'name':{'type':'string'},'status':{'type':'string','enum':['done','pending','blocked']},'evidence':{'type':'string'}},'required':['name','status','evidence'],'additionalProperties':False}
         schema['required'].append('task_result')
+        schema['properties']['task_result']['properties']['findings']={'type':'array','items':json.loads((pr/'输出格式/参数发现.schema').read_text())}
+        schema['properties']['task_result']['required'].append('findings')
         parts.append({'path':'任务/任务结果核对.prompt','text':(pr/'任务/任务结果核对.prompt').read_text()})
     return {'role':'observation_update', 'stage':stage['stage'],
             'system_prompt':'\n\n'.join(p['text'] for p in parts),

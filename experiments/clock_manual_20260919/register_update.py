@@ -78,6 +78,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     dispatch=read(dispatch_path) if dispatch_path.exists() else {}
     recovery_info=dispatch.get('recovery')
     ordinary_back=not recovery_info and dispatch.get('action',{}).get('action')=='back'
+    ordinary_scroll=not recovery_info and dispatch.get('action',{}).get('action')=='scroll'
     binding={}
     edges = [e for e in graph['action_edges'] if e['attempt']==attempt_ref]
     if len(edges)>1:
@@ -152,7 +153,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     else:
         records={ref:rebase(r,run,snapshot/f'regions/{ref}') for ref,r in flow.region_records(graph).items()}
 
-    if source not in records or (not recovery_info and not ordinary_back and control not in records[source]['controls']):
+    if source not in records or (not recovery_info and not ordinary_back and not ordinary_scroll and control not in records[source]['controls']):
         raise ValueError('action source control is missing from its Region')
     owner = records[source]
     working = unique(records.values(),reply['working_context']['region_name'],lambda r:r['name'])
@@ -172,6 +173,9 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
             raise ValueError('recovery source changed')
         policy=sibling('recovery')
         if policy.next_mode(episode) not in ('agent','automatic_restart'):raise ValueError('recovery already stopped')
+    elif ordinary_scroll:
+        if control is not None or reply['exploration_update']['entry_name']!=owner['name']:
+            raise ValueError('invalid Region scroll owner')
     elif ordinary_back:
         if control is not None or not binding.get('return_to') or reply['exploration_update']['entry_name']!='系统返回':
             raise ValueError('invalid region-owned return')
@@ -212,7 +216,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
                 owner['transitions'].append(relation)
                 records[target]['reached_by'].append({'source_region':source,'source_control':control,'attempt':attempt_ref})
     if episode is None:
-        sibling('region_tasks').settle_task(owner,binding,reply,attempt_ref)
+        sibling('region_tasks').settle_task(records[binding.get('task_region',source)],binding,reply,attempt_ref)
     flow.index_actions(records)
     attach_execution(records,run)
     state={'update_status':'committed','update_digest':digest,'source_call':call_ref,'attempt':attempt_ref,
@@ -224,6 +228,9 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
                'control_refs':[cid for ref in region_refs for cid,c in records[ref]['controls'].items()
                                if c['observations'][-1]['evidence'].get('source_call')==call_ref],
                'foreground':reply['foreground'],'uncertainties':reply['uncertainties']}}
+
+    previous_state=read(prior/'runtime_state.json') if current.exists() else {}
+    sibling('task_routing').advance(records,previous_state,state,source,binding,attempt_ref)
 
     if episode is not None:
         state['recovery']='recovery.json'

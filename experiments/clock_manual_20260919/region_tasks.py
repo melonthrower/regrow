@@ -40,7 +40,7 @@ def plan_request(root,records,state,rid):
         '已有任务':region.get('tasks',{}),
         '说明':'逐个覆盖已登记控件；截图中还有未登记入口或未检查内容时，inventory不能为complete。空任务不自动表示清点完成。'}
     # Backend control IDs are absent from the model's task catalog.
-    dynamic['已有任务']=[{'name':n,'control':region['controls'][t['control']]['name'],
+    dynamic['已有任务']=[{'name':n,'control':region['controls'][t['control']]['name'] if t['control'] else region['name'],
                          'handling':t['handling'],'status':t['status'],'reason':t['reason']}
                         for n,t in region.get('tasks',{}).items()]
     return {'stage':'task_proposal','role':'task_proposal','action_ready':False,
@@ -58,25 +58,28 @@ def apply_plan(region,reply,call):
     old=region.get('tasks',{});tasks=dict(old);seen=set();covered=set()
     for row in reply['operations']:
         names=[cid for cid,c in region['controls'].items() if c['name']==row['control']]
+        if row['task_type']=='scroll' and row['control']=='':names=[None]
+        if (row['task_type']=='scroll') != (row['action']=='scroll'):raise ValueError('scroll task/action mismatch')
         if len(names)!=1:
             if reply['inventory']!='complete' and not names:continue
             raise ValueError('task owner ambiguous or missing')
         name=row['name'].strip();cid=names[0]
         if not name or name in seen or not row['reason'].strip():raise ValueError('task name/reason missing or repeated')
-        seen.add(name);covered.add(cid)
+        seen.add(name)
+        if cid is not None:covered.add(cid)
         t={**row,'control':cid,'status':'pending','source_call':call,'attempts':[]}
         if row['handling']=='record':t['status']='record_only'
         if row['handling']=='defer':t['status']='blocked'
         if name in old:
             prior=old[name]
-            if any(prior[k]!=t[k] for k in ('control','action','handling','equivalent_to')):
+            if any(prior[k]!=t[k] for k in ('control','action','handling','equivalent_to','task_type')):
                 raise ValueError('cannot erase or reclassify existing task')
             t=prior
         tasks[name]=t
     for name,t in tasks.items():
         if t['handling']=='equivalent':
             canonical=tasks.get(t['equivalent_to'])
-            if not canonical or canonical['handling']!='explore' or canonical['action']!=t['action'] or name==t['equivalent_to']:
+            if not canonical or canonical['handling']!='explore' or canonical['action']!=t['action'] or canonical['task_type']!=t['task_type'] or name==t['equivalent_to']:
                 raise ValueError('equivalence must name a direct same-action exploration task')
         elif t['equivalent_to']:raise ValueError('unexpected equivalence')
     if reply['inventory']=='complete' and covered!=set(region['controls']):
@@ -104,43 +107,69 @@ def commit_plan(root,run,call):
 
 
 def attach(root,records,state,working,base):
-    """Choose currently observed work before route restoration; never infer back edges."""
+    """Route a local obligation or continuation; return to observed entry parent."""
     if state.get('next_action_mode')!='explore':return base
     refs=state['interactive_regions']
-    rid=working if working in refs else (refs[0] if len(refs)==1 else None)
+    rid=refs[0] if len(refs)==1 else (working if working in refs else None)
     if rid is None:return base
     region=records[rid];progress=coverage(region)
-    if working not in refs and base.get('action_ready') and (not region.get('task_inventory') or progress['complete']):return base
-    if not region.get('task_inventory') or not progress['inventory_complete']:
-        q=plan_request(root,records,state,rid)
-        q['progress']=base.get('progress',{})
-        return q
-    flow=helper('stepwise_flow')
+    flow=helper('stepwise_flow');routing=helper('task_routing')
+    active=state.get('active_task');continuation=None
+    if active:
+        task=records[active['region']].get('tasks',{}).get(active['name'])
+        if task and task['status']=='pending':continuation=(active['region'],active['name'],task)
+    if not continuation and not progress['inventory_complete']:
+        q=plan_request(root,records,state,rid);q['progress']=base.get('progress',{});return q
     q=flow._assemble_local_context(root,records,state,rid)
     q['source']['working_region']=working
-    if progress['pending']:
+    q['task_progress']=progress
+    if continuation or progress['pending']:
         visible=set(state['observation']['control_refs'])
-        names=[n for n in progress['pending'] if region['tasks'][n]['handling'] in ('explore','equivalent')
-               and region['tasks'][n]['control'] in visible]
-        if not names:
-            q.update(action_ready=False,stage='task_blocked');return q
-        name=names[0];task=region['tasks'][name];cid=task['control']
-        if task['handling']=='equivalent':name=task['equivalent_to'];task=region['tasks'][name]
-        q['backend_candidates']=[c for c in q['backend_candidates'] if c['id']==cid]
-        q['source']['task_name']=name
-        text=f"本轮任务：{name}\n区块：{region['name']}\n入口：{region['controls'][cid]['name']}\n目的：{task['reason']}"
-        text+='\n\n'+render(region)
-    elif progress['complete'] and rid!=working:
-        # No-change/uncertain back is not an invitation to blindly retry it.
+        if continuation:
+            task_region,name,task=continuation;cid=task['control']
+        else:
+            names=[n for n in progress['pending'] if region['tasks'][n]['handling'] in ('explore','equivalent')
+                   and (region['tasks'][n]['control'] in visible or region['tasks'][n]['control'] is None)]
+            if not names:q.update(action_ready=False,stage='task_blocked');return q
+            name=names[0];task=region['tasks'][name];cid=task['control'];task_region=rid
+            if task['handling']=='equivalent':name=task['equivalent_to'];task=region['tasks'][name]
+        kind=task.get('task_type','single_action')
+        if rid!=task_region and kind=='single_action':
+            q=flow._assemble_action_context(root,records,state,task_region)
+            return q  # A one-step task cannot silently become another Region's work.
+        if rid==task_region and not continuation and cid is not None:
+            q['backend_candidates']=[c for c in q['backend_candidates'] if c['id']==cid]
+        q['source'].update(task_name=name,task_region=task_region,task_type=kind)
+        q['allow_scroll']=kind in ('parameter','scroll')
+        q['allow_input']=kind=='parameter'
+        q['region_target']=region['name']
+        images=region.get('observations',[])
+        q['region_image']=images[-1].get('image') if images else None
+        if rid!=task_region:
+            q['allow_back']=True;q['source']['return_to']=task_region
+        text=f"本轮路由任务：{name}\n类型：{kind}\n当前区块：{region['name']}\n任务所属区块：{records[task_region]['name']}\n目标：{task['reason']}"
+        if rid==task_region and cid is not None:text+='\n入口：'+region['controls'][cid]['name']
+        text+='\n每轮只执行一步；收集目标所需的参数选项、输入范围或滚动后内容，不穷举参数组合。'
+        text+='\n\n'+render(records[task_region])
+    elif progress['complete']:
+        complex_tasks=helper('complex_tasks')
+        if complex_tasks.catalog(region) and not complex_tasks.review_current(region):
+            request=complex_tasks.request(root,region,state);request['progress']=progress;return request
+        parent=routing.parent_region(records,state,rid)
+        if not parent:q.update(action_ready=False,stage='region_complete');return q
         previous=[a for a in region['actions'].values() if a.get('operation')=='back']
         if previous and (not previous[-1].get('interactive_regions') or rid in previous[-1]['interactive_regions']):
             q.update(action_ready=False,stage='return_blocked');return q
-        q['source']['return_to']=working;q['allow_back']=True
-        text=f"本轮任务：退出「{region['name']}」，继续「{records[working]['name']}」的探索。\n本区块已清点，探索任务全部完成。可选择可见退出入口；没有明确退出控件时可尝试系统返回。返回后的实际落点需更新确认。"
-    else:
-        q.update(action_ready=False,stage='region_complete' if progress['complete'] else 'task_blocked');return q
-    q['user_prompt']=q['dynamic_prompt']=text
-    q['task_progress']=progress
+        q['source']['return_to']=parent;q['allow_back']=True
+        text=f"本轮任务：退出「{region['name']}」，继续来源区块「{records[parent]['name']}」的探索。\n本区块的基础探索任务已完成。可选择明确退出入口或系统返回；实际落点由更新步确认。"
+    else:q.update(action_ready=False,stage='task_blocked');return q
+    if q.get('allow_scroll'):
+        q['response_schema']['properties']['action']['enum'].append('scroll')
+        q['response_schema']['properties'].update(end_x={'type':'integer'},end_y={'type':'integer'})
+    if q.get('allow_input'):
+        q['response_schema']['properties']['action']['enum'].append('input_text')
+        q['response_schema']['properties']['text']={'type':'string'}
+    q['user_prompt']=q['dynamic_prompt']=text;q['task_progress']=progress
     return q
 
 
@@ -161,5 +190,25 @@ def settle_task(owner,binding,reply,attempt):
         raise ValueError('missing actual task outcome')
     if assessment['status']=='done' and reply['action_result']['exception']!='none':
         raise ValueError('exception cannot verify task completion')
+    findings=assessment.get('findings',[])
+    if task.get('task_type')=='parameter' and assessment['status']=='done' and not (findings or task.get('findings')):
+        raise ValueError('parameter task needs observed parameter facts')
+    import jsonschema
+    schema=json.loads((Path(__file__).parent/'遍历prompt/输出格式/参数发现.schema').read_text())
+    for fact in findings:
+        jsonschema.validate(fact,schema)
+        if not fact['name'].strip() or not fact['evidence'].strip():raise ValueError('parameter evidence missing')
+        d=fact['domain']
+        if d['type']=='enum' and not d['values']:raise ValueError('empty observed options')
+        if d['type']=='integer' and (d['min'] is None or d['max'] is None or d['min']>d['max']):raise ValueError('invalid observed range')
+        source={'region':binding.get('region_ref',owner['id']),'task_region':owner['id'],'task':name,'attempt':attempt,'control':binding.get('control_ref',task['control']),'evidence':fact['evidence']}
+        previous=task.get('findings',{}).get(fact['name'])
+        sources=list(previous.get('sources',[previous['source']])) if previous else []
+        if previous and (previous['domain']['type']!=d['type'] or previous['conditions']!=fact['conditions']):
+            raise ValueError('different parameter conditions need separate fact names')
+        if previous and d['type']=='enum':
+            d={**d,'values':list(dict.fromkeys(previous['domain']['values']+d['values']))}
+        if source not in sources:sources.append(source)
+        task.setdefault('findings',{})[fact['name']]={**fact,'domain':d,'source':source,'sources':sources}
     task.update(status=assessment['status'],result_evidence=assessment['evidence'])
     if attempt not in task['attempts']:task['attempts'].append(attempt)

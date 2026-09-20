@@ -470,6 +470,8 @@ def assemble_current_context(root, run, region_ref=None):
     resolve_action_operations(records,run)
     # Resolve references only in this in-memory request, never rewrite knowledge.
     for ref,r in records.items():
+        for v in r['observations']:
+            if v.get('image'):v['image']=str((snapshot/f'regions/{ref}'/v['image']).resolve())
         for c in r['controls'].values():
             for v in c['observations']:
                 if v['image']:v['image']=str((snapshot/f'regions/{ref}'/v['image']).resolve())
@@ -493,7 +495,7 @@ def bind_action_target(request, proposal):
     base = {'region_ref':request['source']['region'],
             'observation_ref':request['source']['observation'], 'control_ref':None,
             'working_region':request['source'].get('working_region',request['source']['region'])}
-    for key in ('task_name','return_to'):
+    for key in ('task_name','task_region','task_type','return_to'):
         if key in request['source']:base[key]=request['source'][key]
     if proposal.get('action') == 'back':
         if request.get('allow_back') and proposal.get('target')=='系统返回' and proposal.get('x') is None and proposal.get('y') is None:
@@ -501,7 +503,25 @@ def bind_action_target(request, proposal):
         return {**base,'status':'unresolved','reason':'back not allowed for this task'}
     if proposal.get('action') == 'none':
         return {**base, 'status':'no_action'}
-    if proposal.get('action') != 'tap':
+    if proposal.get('action')=='scroll':
+        if not request.get('allow_scroll') or proposal.get('target')!=request.get('region_target'):
+            return {**base,'status':'unresolved','reason':'scroll is outside the routed task'}
+        import importlib.util
+        from pathlib import Path
+        spec=importlib.util.spec_from_file_location('scroll_match',Path(__file__).with_name('image_match.py'))
+        matcher=importlib.util.module_from_spec(spec);spec.loader.exec_module(matcher)
+        template=request.get('region_image');frames=request.get('image_refs',[])
+        if not template or len(frames)!=1:return {**base,'status':'unresolved','reason':'Region image missing'}
+        match=matcher.locate(template,frames[0])
+        coords=[proposal.get(k) for k in ('x','y','end_x','end_y')]
+        if not match['accepted'] or any(type(v) is not int for v in coords):return {**base,'status':'unresolved','reason':'scroll Region not localized'}
+        left,top,right,bottom=match['box'];x,y,ex,ey=coords
+        if not (left<=x<right and left<=ex<right and top<=y<bottom and top<=ey<bottom) or (x,y)==(ex,ey):
+            return {**base,'status':'unresolved','reason':'swipe leaves Region or has no displacement'}
+        return {**base,'status':'matched','basis':'both swipe endpoints lie in matched Region'}
+    if proposal.get('action')=='input_text' and (not request.get('allow_input') or not isinstance(proposal.get('text'),str)):
+        return {**base,'status':'unresolved','reason':'input is outside the routed task'}
+    if proposal.get('action') not in ('tap','input_text'):
         return {**base, 'status':'unresolved', 'reason':'unsupported operation'}
     x, y = proposal.get('x'), proposal.get('y')
     if any(isinstance(v, bool) or not isinstance(v, (int,float)) for v in (x,y)):

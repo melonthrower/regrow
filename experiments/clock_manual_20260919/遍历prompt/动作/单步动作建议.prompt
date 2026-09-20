@@ -1,2 +1,3 @@
 一次选择一个动作，返回target、action、x、y、reason。target原样使用入口文字；无文字时描述图标外观。reason简述选择原因及影响操作的不确定性。无法确定目标或位置时，action填none，x、y填null。回复是建议，不表示已经执行。
 本轮任务允许返回时，可用action=back、target=系统返回、x/y=null；其余任务不能用系统返回代替探索。
+参数任务允许input_text时额外提供text，x/y为要输入的控件位置；普通点击不提供text。允许scroll时target使用当前区块名，x/y为滑动起点，额外提供end_x/end_y作为终点，均须在区块内；普通动作不提供终点。Android当前输入适配器只支持可打印ASCII，不能把中文静默改写后输入。

@@ -306,3 +306,9 @@ records/020保留之前文字召回适配的73项离线及保存结构回放证�
 验证命令：`/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest tests/test_stepwise_region_tasks.py tests/test_region_registration.py tests/test_region_stepwise_context.py tests/test_stepwise_resume_route.py tests/test_region_stepwise_flow.py tests/test_stepwise_update_exception.py tests/test_local_region_discovery.py tests/test_recovery_discovery.py -q --basetemp artifacts/tmp_tests/region_tasks_20260920_01/verified`。结果见records/031验证日志。离线涵盖清点不全、空任务、遗漏、新控件、等价共享、延期、任务结果、无控件返回登记、回放不重复、返回路线复用及本区优先。修正了新动作来源优先当前已提交观察的问题，避免旧导入graph同名观察覆盖新观察；旧graph用于历史动作重放。
 
 实机：call0019发现Viewing full screen/Got it，正确返回partial；首次登记因未知控件报错，随后修复为发现衔接，用原0019回复登记，没有重调模型或GUI。call0020识别系统提示覆盖目标应用，返回空目标区块，停在review_result。本次共2模型调用、0GUI，没有屏保完成或返回成功的实机声明。预算、失败日志、源码版本、修复和续行分别保存在records/031、032、033。新任务结算及back真实执行目前只有离线验证；系统提示层的进一步处理未执行。
+
+## 10. 路由任务与探索后复杂任务（2026-09-20）
+
+当前区块任务设计统一见[REGION_DESIGN.md](REGION_DESIGN.md)，本节更新§9中“固定返回原working_region”和“只支持tap/back”的旧限制。三类基础目标为single_action、parameter、scroll；导航是路由服务。实际region_path决定逐层恢复来源，active_task跨区保留参数调查目标，动作与任务的owner分开保存。参数事实进入原任务，基础探索完成后才提出带逐项证据的复杂候选；候选不自动执行。
+
+执行入口仍为run_task_step.py，新增scroll及受平台限制的input_text，只有对应动作附加参数。一次逻辑动作最多2条GUI命令，逐命令计费；仍等2秒取图。原框架不改，既有副本同步。94项不同离线用例通过（93项回归+1项跨区登记），本轮没有模型/GUI调用；不把闹钟合成夹具当真实Clock知识。实现与复现边界均记录在区块设计文档及records/034。

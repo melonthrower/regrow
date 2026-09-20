@@ -89,11 +89,16 @@ class ApplicationHub:
             if mode=='resume' and run_id not in [r['id'] for r in app['runs']]:raise ValueError('Unknown saved run')
             evidence=self.parent/'launcher_events'/uuid.uuid4().hex;evidence.mkdir(parents=True)
             write(evidence/'selection.json',{'app':package,'mode':mode,'run_id':run_id,'app_data_reset':False})
-            frame=self.device.activate(app['component'],evidence)
-            if mode=='new':run=create_run(self.parent,package,app['name'],self.device.serial,frame)
+            retained=self.parent/run_id if mode=='resume' else None
+            pending=retained is not None and any((retained/name).exists() for name in ('pending_step.json','execution_pending.json'))
+            if pending:
+                run=retained  # Settle the old step before activation changes the foreground.
             else:
-                run=self.parent/run_id
-                discovery_step.await_discovery(run,str(frame.resolve()),'launcher-'+evidence.name)
+                frame=self.device.activate(app['component'],evidence)
+                if mode=='new':run=create_run(self.parent,package,app['name'],self.device.serial,frame)
+                else:
+                    run=retained
+                    discovery_step.await_discovery(run,str(frame.resolve()),'launcher-'+evidence.name)
             self.run=run;self.runner=self.runner_factory(run)
             write(self.parent/'launcher_current.json',{'run':run.name,'device':self.device.serial})
             return {'run':run.name,**self.runner.start('auto')}

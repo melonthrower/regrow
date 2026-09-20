@@ -103,7 +103,7 @@ def apply_plan(region,reply,call):
 
 def commit_plan(root,run,call):
     reg=helper('register_update');discovery=helper('discovery_step')
-    q=reg.read(Path(run)/f'calls/{call}/request.json');reply=reg.read(Path(run)/f'calls/{call}/response.json')
+    q,reply=helper('step_repair').submission(run,call)
     rid=q['source']['region']
     if q.get('role')=='task_correction':reply=reply['proposal']
     def mutate(records,state,snapshot,temp):

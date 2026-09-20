@@ -67,11 +67,13 @@ def attach_execution(records, run):
 def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     root, run = Path(root), Path(run).resolve()
     graph = read(run/graph_ref) if graph_ref else {'action_edges':[],'observations':[]}
-    reply = read(run/f'calls/{call_ref}/response.json')
+    request_path=run/f'calls/{call_ref}/request.json'
+    if request_path.exists():request,reply=sibling('step_repair').submission(run,call_ref)
+    else:request={};reply=read(run/f'calls/{call_ref}/response.json')
     receipt = read(run/f'action_attempts/{attempt_ref}/receipt.json')
     saved_schema=run/f'calls/{call_ref}/response.schema.json'
     branch = sibling('update_step').route_update(root, reply, receipt,
-                schema=read(saved_schema) if saved_schema.exists() else None)
+                schema=request.get('response_schema') or (read(saved_schema) if saved_schema.exists() else None))
     if branch['status'] != 'validated_candidate':
         raise ValueError('execution is not confirmed; no exploration update committed')
     dispatch_path=run/f'action_attempts/{attempt_ref}/dispatch.json'
@@ -89,7 +91,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
         # A new action needs no pre-created graph edge or prior model result.
         binding=read(run/f'action_attempts/{attempt_ref}/binding.json')
         dispatch=read(run/f'action_attempts/{attempt_ref}/dispatch.json')
-        images=read(run/f'calls/{call_ref}/request.json')['screenshots']
+        images=request['screenshots']
         if (binding.get('status')!='matched' or len(images)!=2
                 or dispatch.get('source_region')!=binding['region_ref']
                 or dispatch.get('source_control')!=binding['control_ref']):

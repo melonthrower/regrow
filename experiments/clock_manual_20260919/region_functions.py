@@ -101,7 +101,7 @@ def request(root,region,state):
 
 def commit(root,run,call):
     tasks=task_module();reg=tasks.helper('register_update');discovery=tasks.helper('discovery_step')
-    q=reg.read(Path(run)/f'calls/{call}/request.json');reply=reg.read(Path(run)/f'calls/{call}/response.json')
+    q,reply=tasks.helper('step_repair').submission(run,call)
     rid=q['source']['region']
     def mutate(records,state,snapshot,temp):
         if q.get('stage')!='function_registration':raise ValueError('not a function registration request')

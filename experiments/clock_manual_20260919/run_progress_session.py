@@ -30,7 +30,7 @@ def run_session(root,run,out,mode,step=run_step):
         result=json.loads((folder/'result.json').read_text())
         if pause.exists():account['status']='paused_by_user';break
         if mode=='step':account['status']='paused_after_step';break
-        if result['status'] not in ('updated','paused_after_recovery_discovery','task_proposal','ready_next_round'):
+        if result['status'] not in ('updated','paused_after_recovery_discovery','task_proposal','ready_next_round','repair_pending'):
             account.update(status='needs_review_or_complete',last_result=result['status']);break
     else:account['status']='round_limit'
     save();return account

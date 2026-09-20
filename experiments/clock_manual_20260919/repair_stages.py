@@ -1,0 +1,128 @@
+"""Stage-owned acceptance, evidence refresh and narrowly scoped record revisions."""
+from copy import deepcopy
+import json
+from pathlib import Path
+import jsonschema
+import importlib.util
+
+
+def helper(name):
+    spec=importlib.util.spec_from_file_location(name,Path(__file__).with_name(name+'.py'))
+    m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+
+
+def accept(root,run,job):
+    stage=job['stage'];ref=job['call']
+    if stage in ('discovery','task_proposal','function_registration'):
+        snapshot,_,_=helper('discovery_step').load(run)
+        source=helper('register_update').read(snapshot/'source.json')
+        tag={'discovery':'discovery-','task_proposal':'task-plan-','function_registration':'functions-'}[stage]+ref
+        if source.get('stage')==tag:return helper('register_update').read(Path(run)/'knowledge_current.json')
+    if stage=='discovery':return helper('discovery_step').commit(root,run,ref)
+    if stage=='task_proposal':return helper('region_tasks').commit_plan(root,run,ref)
+    if stage=='function_registration':return helper('region_functions').commit(root,run,ref)
+    if stage=='update':return helper('register_update').commit_update(root,run,None,ref,job['attempt'])
+    if stage=='action':
+        q,proposal=helper('step_repair').submission(run,ref)
+        jsonschema.validate(proposal,q['response_schema']);helper('action_commands').validate(proposal)
+        binding=helper('stepwise_flow').bind_action_target(q,proposal)
+        if binding['status'] not in ('matched','no_action'):raise ValueError('动作绑定失败：'+binding.get('reason',binding['status']))
+        if binding['status']=='matched':helper('action_commands').commands(proposal)
+        return {'binding':binding,'proposal':proposal,'request':q,'call':ref}
+    raise RuntimeError('Unknown acceptance stage: '+stage)
+
+
+def related(run,job):
+    _,records,state=helper('discovery_step').load(run)
+    q=job['request'];refs=set(q.get('discovery_context',{}).get('region_names',{}).values())
+    refs.update(v for k,v in q.get('source',{}).items() if k in ('region','working_region','task_region'))
+    if job.get('attempt'):
+        binding=helper('register_update').read(Path(run)/'action_attempts'/job['attempt']/'binding.json')
+        refs.update(binding.get(k) for k in ('region_ref','working_region','task_region'))
+    if not refs:refs.add(state.get('working_region'))
+    return {r:records[r] for r in refs if r in records}
+
+
+def context(run,job):
+    records=related(run,job)
+    return {'区块':[{'名称':r['name'],'描述':r['description'],
+                   '控件':[{'名称':c['name'],'已登记动作数':len(c.get('action_refs',[]))} for c in r['controls'].values()],
+                   '任务':[{'名称':n,'入口':r['controls'].get(t.get('control'),{}).get('name',r['name']),
+                            '状态':t['status'],'说明':t['reason']} for n,t in r.get('tasks',{}).items()]} for r in records.values()],
+            '开放能力':['修正本轮完整提案','补充一次观察，之后回原步骤',
+                     '修订相关区块 description 或其控件 name，提供原值、新值、证据；不移动或合并对象']}
+
+
+def refresh(root,run,job):
+    discovery=helper('discovery_step');_,records,state=discovery.load(run)
+    stage=job['stage'];old=job['request']
+    if stage=='discovery':return discovery.request_from_run(root,run)
+    if stage in ('task_proposal','function_registration'):
+        rid=old['source']['region']
+        if rid not in state['interactive_regions']:raise ValueError('原任务区块当前未确认可交互，不能将修复转成其他任务')
+        if stage=='task_proposal':return helper('region_tasks').plan_request(root,records,state,rid)
+        return helper('region_functions').request(root,records[rid],state)
+    if stage=='action':
+        q=helper('stepwise_flow').assemble_current_context(root,run)
+        for key in ('region','task_name','task_region','return_to'):
+            if q.get('source',{}).get(key)!=old.get('source',{}).get(key):raise ValueError('补观察改变了原动作任务；保留原任务等待定位')
+        if not q.get('action_ready'):raise ValueError('原动作任务仍未定位')
+        q['role']='action_selection';return q
+    # Preserve original before/after frames, source binding, task and receipt.
+    q=deepcopy(old)
+    text=old['user_prompt']+'\n核对后的相关记录：\n'+json.dumps(context(run,job),ensure_ascii=False)
+    q['user_prompt']=q['dynamic_prompt']=text;return q
+
+
+def edit_record(root,run,job,edit):
+    if not edit['evidence'].strip() or not edit['after'].strip():raise ValueError('记录修订需要非空内容和证据')
+    if not (job['request'].get('screenshots') or job.get('supplements')):raise ValueError('无图像依据时不开放视觉记录修订')
+    records=related(run,job)
+    matches=[rid for rid,r in records.items() if r['name']==edit['region']]
+    if len(matches)!=1:raise ValueError('修订区块不在本轮范围或名称有歧义')
+    rid=matches[0];control=None
+    if edit['control']:
+        names=[cid for cid,c in records[rid]['controls'].items() if c['name']==edit['control']]
+        if len(names)!=1 or edit['field']!='name':raise ValueError('控件只允许唯一目标的名称修订')
+        control=names[0]
+        if any(cid!=control and c['name']==edit['after'] for cid,c in records[rid]['controls'].items()):raise ValueError('修订会产生重复控件名称')
+    elif edit['field']!='description':raise ValueError('区块只允许描述修订')
+    def mutate(records,state,snapshot,temp):
+        target=records[rid]['controls'][control] if control else records[rid]
+        if target[edit['field']]!=edit['before']:raise ValueError('修订原值已变化')
+        target[edit['field']]=edit['after']
+        # IDs, task owners, actions, receipts and transition references remain intact.
+        helper('register_update').write_json(temp/'record_revision.json',{'source_call':job['call'],'edit':edit,'region':rid,'control':control})
+    helper('discovery_step').publish(run,'record-revision-'+job['call'],mutate)
+
+
+def observe(runner,job):
+    discovery=helper('discovery_step');reg=helper('register_update')
+    if job['observations']>=1:raise ValueError('补观察已尝试；使用已保存证据，不重复调用')
+    folder=runner.run/Path(job['path']).parent;frame=folder/'supplement.png'
+    # Never overwrite a saved supplementary frame on restart.
+    if not frame.exists():runner.screenshot(frame)
+    _,records,state=discovery.load(runner.run)
+    local=deepcopy(state);local['inspection_region']=job['request'].get('source',{}).get('region') or state.get('working_region')
+    snapshot,_,_=discovery.load(runner.run)
+    for rid,r in records.items():
+        for v in r['observations']+[v for c in r['controls'].values() for v in c['observations']]:
+            if v.get('image'):v['image']=str((snapshot/'regions'/rid/v['image']).resolve())
+    q=discovery.prepare(runner.root,records,local,str(frame.resolve()))
+    dynamic=json.loads(q['user_prompt']);dynamic['待核对问题']=job['observation_question']
+    dynamic['用途']='补充观察，不推断原动作效果；输出后回到原失败步骤'
+    manifest=reg.read(runner.run/'run_manifest.json') if (runner.run/'run_manifest.json').exists() else {}
+    dynamic['目标应用']=manifest.get('app','')
+    q['user_prompt']=json.dumps(dynamic,ensure_ascii=False)
+    job['observations']+=1;runner.save(job)
+    ref,reply=runner.call(q)
+    jsonschema.validate(reply,q['response_schema']);discovery.validate_identity(reply)
+    job['supplements'].append({'source_call':ref,'image':str(frame.resolve()),'reply':reply})
+    runner.save(job)
+    if job['stage']!='update':
+        def await_frame(records,state,snapshot,temp):
+            state.update(next_action_mode='discover',pending_frame=str(frame.resolve()))
+        discovery.publish(runner.run,'repair-observe-'+ref,await_frame)
+        if job['stage']!='discovery':discovery.commit(runner.root,runner.run,ref)
+        job['request']=refresh(runner.root,runner.run,job)
+    job['error']='补充观察已取得，请结合证据修复原步骤；补观察不是原动作后图'

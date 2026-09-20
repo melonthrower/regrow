@@ -60,7 +60,7 @@ def test_popup_loop_has_no_region_registration_between_actions(tmp_path,monkeypa
     discovery=loop.helper('discovery_step');original=loop.helper
     monkeypatch.setattr(loop,'helper',lambda name:discovery if name=='discovery_step' else original(name))
     monkeypatch.setattr(discovery,'await_discovery',lambda *args:events.append('await_discovery'))
-    monkeypatch.setattr(discovery,'run_stage',lambda *args:events.append('discover'))
+    monkeypatch.setattr(discovery,'run_stage',lambda *args,**kwargs:events.append('discover'))
     monkeypatch.setattr(loop.time,'sleep',lambda n:None)
     replies=[decision(action={'action':'click','target':'Got it','x':20,'y':20,'reason':'关闭'}),decision(exception='none',mode='resume_exploration')]
     def call(q):

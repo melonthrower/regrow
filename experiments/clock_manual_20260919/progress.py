@@ -12,7 +12,7 @@ import uuid
 
 _ACTIVE=ContextVar('traversal_progress',default=None)
 PHASES={'discovery':'发现与登记','action':'动作选择与执行','update':'结果核对与更新','recovery':'异常恢复'}
-DETAILS={'task_correction':'纠正任务登记提案','task_proposal':'清点区块探索任务','function_registration':'整理区块功能','recovery_action':'判断恢复动作'}
+DETAILS={'step_correction':'修复失败步骤','task_correction':'纠正任务登记提案','task_proposal':'清点区块探索任务','function_registration':'整理区块功能','recovery_action':'判断恢复动作'}
 
 
 def read(path):
@@ -123,6 +123,11 @@ def snapshot(run):
                 break
     if blocker is None and state.get('next_action_mode')=='review_result':
         blocker={'code':'observation_needs_review','tasks':[],'reason':'当前观察或返回路径尚未确认。','next':'先复核观察，不能直接执行任务。'}
+    pending_file=run/'pending_step.json'
+    if pending_file.exists():
+        job=read(run/read(pending_file)['episode'])
+        blocker={'code':'pending_step_repair','tasks':[],'reason':job.get('error','原步骤尚未登记完成'),
+                 'next':'先继续修复 '+job['stage']+'；不执行新的探索动作。'}
     return {'status':runtime['status'],'phase':runtime.get('phase'),'phase_label':PHASES.get(runtime.get('phase')),
         'blocker':blocker,'detail':runtime.get('detail'),'updated_at':runtime.get('updated_at'),'source_call':state.get('source_call'),
         'work_region':{'name':work.get('name','尚未定位'),'description':work.get('description','')},

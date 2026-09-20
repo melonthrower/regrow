@@ -1,0 +1,152 @@
+"""Persistent, bounded repair at stage acceptance boundaries. No GUI dispatch."""
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+import uuid
+import jsonschema
+import importlib.util
+
+
+def helper(name):
+    spec=importlib.util.spec_from_file_location(name,Path(__file__).with_name(name+'.py'))
+    m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+
+
+def read(path):return json.loads(Path(path).read_text())
+
+def diagnostic(error):
+    if isinstance(error,jsonschema.ValidationError):return '/'.join(map(str,error.absolute_path))+': '+error.message
+    return str(error)
+
+
+def atomic(path,value):
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(value,ensure_ascii=False,indent=2)+'\n');os.replace(tmp,path)
+
+
+class Paused(Exception):
+    def __init__(self,status,reason):self.status=status;self.reason=reason;super().__init__(reason)
+
+
+def submission(run,ref):
+    """Resolve a corrected candidate without modifying the actual model artifacts."""
+    folder=Path(run)/'calls'/ref;q=read(folder/'request.json');reply=read(folder/'response.json')
+    if q.get('role')=='step_correction':
+        jsonschema.validate(reply,q['response_schema'])
+        if reply['resolution']!='revise' or reply['proposal'] is None:raise ValueError('not a revised candidate')
+        return deepcopy(q['original_request']),deepcopy(reply['proposal'])
+    return q,reply
+
+
+def pending(run):
+    pointer=Path(run)/'pending_step.json'
+    if not pointer.exists():return None
+    job=read(Path(run)/read(pointer)['episode'])
+    return job
+
+
+def request(root,job,context):
+    original=job['request'];prompt=Path(root)/'遍历prompt/纠错/步骤纠正.prompt'
+    edit={'type':'object','properties':{n:{'type':'string'} for n in ('region','control','field','before','after','evidence')},
+          'required':['region','control','field','before','after','evidence'],'additionalProperties':False}
+    fields={'reason':{'type':'string'},'resolution':{'type':'string','enum':['revise','observe','edit_record','blocked']},
+            'proposal':{'anyOf':[deepcopy(original['response_schema']),{'type':'null'}]},
+            'record_edit':{'anyOf':[edit,{'type':'null'}]}}
+    schema={'type':'object','properties':fields,'required':list(fields),'additionalProperties':False}
+    dynamic={'失败步骤':job['stage'],'原任务要求':original['system_prompt'],'原动态上下文':original['user_prompt'],
+             '相关记录与可用能力':context,'被拒绝回复':job.get('candidate'),'具体校验错误':job.get('error'),
+             '执行状态':'动作已执行，只能修复登记，禁止重做动作' if job.get('attempt') else '本步骤未执行动作',
+             '本次修复历史':job['history'],'补充观察':job.get('supplements',[]),
+             '图片说明':'前面的图片仍为原请求证据；追加图片仅用于稍后的补充观察，不能代替原动作后图。'}
+    text=json.dumps(dynamic,ensure_ascii=False,indent=2)
+    frames=list(original.get('screenshots',[]))+[s['image'] for s in job.get('supplements',[])]
+    return {**original,'role':'step_correction','stage':'step_correction','original_request':deepcopy(original),
+            'system_prompt':prompt.read_text(),'user_prompt':text,'dynamic_prompt':text,
+            'screenshots':frames,'image_refs':frames,'response_schema':schema,
+            'fixed_parts':[{'path':'纠错/步骤纠正.prompt','text':prompt.read_text()}]}
+
+
+class Runner:
+    def __init__(self,root,run,call,screenshot,available):
+        self.root=Path(root);self.run=Path(run);self.call=call;self.screenshot=screenshot;self.available=available
+        self.adapters=helper('repair_stages')
+
+    def save(self,job):atomic(self.run/job['path'],job)
+
+    def stop(self,job,reason):
+        job.update(status='blocked',error=reason);self.save(job);raise Paused('correction_blocked',reason)
+
+    def reject_action(self,q,candidate,ref,reason):
+        if pending(self.run):raise Paused('correction_blocked','已有步骤待修复')
+        key=uuid.uuid4().hex
+        job={'path':f'repair_episodes/{key}/episode.json','stage':'action','request':deepcopy(q),'attempt':None,
+             'status':'repair','repairs':0,'observations':0,'history':[{'call':ref,'error':reason}],
+             'seen':[],'supplements':[],'candidate':candidate,'call':ref,'error':reason}
+        self.save(job);atomic(self.run/'pending_step.json',{'episode':job['path']})
+        raise Paused('repair_pending',reason)
+
+    def perform(self,stage,q=None,attempt=None):
+        job=pending(self.run)
+        if job is None:
+            key=uuid.uuid4().hex
+            job={'path':f'repair_episodes/{key}/episode.json','stage':stage,'request':deepcopy(q),'attempt':attempt,
+                 'status':'initial','repairs':0,'observations':0,'history':[],'seen':[],'supplements':[]}
+            self.save(job);atomic(self.run/'pending_step.json',{'episode':job['path']})
+        elif stage!=job['stage']:raise Paused('correction_blocked','必须先处理尚未完成的步骤：'+job['stage'])
+        if job['status']=='blocked':raise Paused('correction_blocked',job['error'])
+        while True:
+            if job['status']=='complete':
+                (self.run/'pending_step.json').unlink(missing_ok=True)
+                return job
+            if job['status']=='observe':
+                if self.available()<1:raise Paused('repair_pending','等待下一轮额度补观察')
+                try:self.adapters.observe(self,job)
+                except (ValueError,jsonschema.ValidationError) as error:
+                    job['error']=diagnostic(error);job['history'].append({'observation_error':diagnostic(error)})
+                job['status']='repair';self.save(job);continue
+            if job['status']=='accept':
+                try:
+                    result=self.adapters.accept(self.root,self.run,job)
+                except (ValueError,jsonschema.ValidationError) as error:
+                    job['error']=diagnostic(error);job['status']='repair'
+                    job['history'].append({'call':job['call'],'error':diagnostic(error)})
+                    self.save(job);continue
+                job.update(status='complete',result=result);self.save(job);continue
+            if self.available()<1:raise Paused('repair_pending','等待下一轮额度继续原步骤')
+            repairing=job['status']=='repair'
+            if repairing:
+                if job['repairs']>=2:self.stop(job,'纠错次数已用完；保留原任务和未解决记录')
+                q=request(self.root,job,self.adapters.context(self.run,job))
+                job['repairs']+=1;self.save(job)
+            else:q=job['request']
+            ref,reply=self.call(q)  # Service/code exceptions propagate; pending job survives.
+            job['call']=ref;job['history'].append({'call':ref,'role':q.get('role')})
+            try:
+                if repairing:
+                    repeated=reply.get('proposal') if isinstance(reply,dict) else None
+                    if repeated is not None:
+                        check=hashlib.sha256(json.dumps([repeated,job['request'],job.get('supplements')],sort_keys=True).encode()).hexdigest()
+                        if check in job['seen']:self.stop(job,'重复提交同一证据下已拒绝的提案')
+                    jsonschema.validate(reply,q['response_schema'])
+                    resolution=reply['resolution']
+                    if not reply['reason'].strip():raise ValueError('需要说明修复依据')
+                    if (resolution=='revise')!=(reply['proposal'] is not None) or (resolution=='edit_record')!=(reply['record_edit'] is not None):
+                        raise ValueError('修复方式与内容不一致')
+                    if resolution=='blocked':self.stop(job,reply['reason'])
+                    if resolution=='observe':
+                        if job['observations']>=1:self.stop(job,'本次纠错已补观察，仍缺少依据')
+                        job.update(status='observe',observation_question=reply['reason']);self.save(job);continue
+                    if resolution=='edit_record':
+                        self.adapters.edit_record(self.root,self.run,job,reply['record_edit'])
+                        job['request']=self.adapters.refresh(self.root,self.run,job)
+                        job['error']='记录修订已保存；请依据新记录修正原步骤提案'
+                        job['status']='repair';self.save(job);continue
+                    candidate=reply['proposal']
+                else:candidate=reply
+                fingerprint=hashlib.sha256(json.dumps([candidate,job['request'],job.get('supplements')],sort_keys=True).encode()).hexdigest()
+                if fingerprint in job['seen']:self.stop(job,'重复提交同一证据下已拒绝的提案')
+                job['seen'].append(fingerprint);job.update(candidate=candidate,status='accept');self.save(job)
+            except (ValueError,jsonschema.ValidationError) as error:
+                job.update(error=diagnostic(error),status='repair');self.save(job)

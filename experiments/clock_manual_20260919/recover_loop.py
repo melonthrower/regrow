@@ -12,7 +12,7 @@ def helper(name):
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 
 
-def run(root,transport,out,call):
+def run(root,transport,out,call,repair=None):
     reg=helper('register_update');discovery=helper('discovery_step');policy=helper('recovery');actions=helper('action_commands')
     _,records,state=discovery.load(transport.run)
     if state['next_action_mode'] not in ('recover','recover_scope','review_result'):raise ValueError('not in recovery')
@@ -49,7 +49,7 @@ def run(root,transport,out,call):
         if reply['decision']=='resume_exploration':
             discovery.await_discovery(transport.run,str((observations/'current.png').resolve()),'recovery-'+ref)
             episode['status']='awaiting_discovery';save()
-            discovery.run_stage(root,transport.run,call)
+            discovery.run_stage(root,transport.run,call,repair=repair)
             episode['status']='discovery_complete';save()
             return {'status':'paused_after_recovery_discovery','gui_actions':transport.account['gui_started']-initial,'episode':str(path)}
         if reply['decision']=='stop' or index>=4:

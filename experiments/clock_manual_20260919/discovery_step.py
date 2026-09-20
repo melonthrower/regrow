@@ -134,7 +134,7 @@ def await_discovery(run, frame, evidence):
 
 def commit(root, run, call_ref):
     reg=registration();run=Path(run).resolve();call=run/'calls'/call_ref
-    request=reg.read(call/'request.json');reply=reg.read(call/'response.json');ctx=request['discovery_context']
+    request,reply=reg.sibling('step_repair').submission(run,call_ref);ctx=request['discovery_context']
     jsonschema.validate(reply,schema(root,ctx['mode']))
     _,known,current=load(run)
     if current.get('next_action_mode')!='discover':raise ValueError('not awaiting discovery')
@@ -162,6 +162,7 @@ def commit(root, run, call_ref):
     if ctx['mode']=='local' and (len(reply['regions'])!=1 or reply['regions'][0].get('_matched_id')!=ctx['focus']):
         raise ValueError('local discovery changed focus; relocate first')
     for c in reply['controls']:
+        if not 0<=c['region_index']<len(reply['regions']):raise ValueError('invalid control owner index')
         if c['identity']=='same':
             cid=ctx['control_names'].get(c['previous_name'])
             rid=reply['regions'][c['region_index']].get('_matched_id')
@@ -209,10 +210,28 @@ def schedule_local_inspection(records,state):
     state.update(next_action_mode='discover',reason='locate_local_controls',phase='awaiting_discovery')
 
 
-def run_stage(root,run,call):
+def run_stage(root,run,call,repair=None):
     """Share the same stage driver after recovery or another lost-location event."""
     for _ in range(3):
-        request=request_from_run(root,run);ref,_=call(request)
-        pointer=commit(root,run,ref)
+        request=request_from_run(root,run)
+        if repair is not None:pointer=repair.perform('discovery',request)['result']
+        else:
+            ref,_=call(request);pointer=commit(root,run,ref)
         if load(run)[2]['next_action_mode']!='discover':return pointer
     raise ValueError('discovery remains unresolved; inspect saved evidence')
+
+
+def rediscover(run, q, reason):
+    """One inspection per unchanged frame/Region/action; guard survives resume."""
+    _,_,state=load(run)
+    frame=str((Path(run)/q['screenshots'][0]).resolve());rid=q['source']['region']
+    key=hashlib.sha256(Path(frame).read_bytes()+json.dumps([rid,state.get('last_action_result')],sort_keys=True).encode()).hexdigest()
+    if key in state.get('task_reinspection',[]):return False
+    def mutate(records,state,snapshot,temp):
+        state.setdefault('task_reinspection',[]).append(key)
+        state.update(next_action_mode='discover',phase='awaiting_discovery',pending_frame=frame,
+                     inspection_region=rid,reason='task_registration_needs_observation',
+                     correction_context=reason)
+        state.pop('required_control',None);state.pop('discovery_mode',None)
+    publish(run,'task-inspection-'+key[:12],mutate)
+    return True

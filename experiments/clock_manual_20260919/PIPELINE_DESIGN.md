@@ -326,3 +326,5 @@ records/020保留之前文字召回适配的73项离线及保存结构回放证�
 progress.py只记录真实阶段和投递/暂停状态：run/progress_current.json、progress_events/<round>.jsonl；不写Region知识或Luna上下文。已停止阶段不高亮为正在执行，旧回合无事件时显示等待。来源模型回复、观察结果及工作区块/当前画面区块明确分开。
 
 实现与验证见records/041_progress_window_20260920_01。本次只检查窗口和模拟运行控制，没有新增真实遍历动作或模型调用。
+
+2026-09-20任务清点接口修正：call0028因operations.items声明了findings但未列入required，被结构化输出接口以400拒绝。新模型请求必填findings，无事实返回[]；本地校验继续读取旧证据中缺省findings，不改已有登记。47项局部离线检查通过，未重新调用Luna或执行GUI；失败请求1HTTP/0GUI保持原记录，见records/042_task_schema_20260920_01。

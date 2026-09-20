@@ -138,3 +138,15 @@ def test_task_action_names_share_executor_and_preserve_old_tap_progress():
     m.apply_plan(region,proposal([request]),'reobserve')
     assert region['tasks']['查看内容'] is prior
     assert prior['status']=='done' and prior['attempts']==['old']
+
+
+def test_live_task_proposal_schema_requires_all_nested_properties():
+    flow,records,state=fixture();state['observation']={'id':'test','image':'current.png'}
+    q=tasks().plan_request(ROOT,records,state,'menu')
+    def strict(schema):
+        if schema.get('type')=='object':
+            assert set(schema['properties'])==set(schema['required'])
+            assert schema['additionalProperties'] is False
+        for child in schema.get('properties',{}).values():strict(child)
+        if isinstance(schema.get('items'),dict):strict(schema['items'])
+    strict(q['response_schema'])

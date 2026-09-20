@@ -37,6 +37,9 @@ def coverage(region):
 
 def plan_request(root,records,state,rid):
     region=records[rid];p=Path(root)/'遍历prompt/任务/区块探索任务.prompt'
+    schema=proposal_schema()
+    # Strict API requires every property; local validation still accepts old evidence.
+    schema['properties']['operations']['items']['required'].append('findings')
     dynamic={'区块':region['name'],'描述':region['description'],
         '控件':[{'name':c['name'],'已登记动作':[region['actions'][a]['result'] for a in c['action_refs']]} for c in region['controls'].values()],
         '已有任务':region.get('tasks',{}),
@@ -49,7 +52,7 @@ def plan_request(root,records,state,rid):
         'system_prompt':p.read_text(),'user_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),
         'dynamic_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),
         'screenshots':[state['observation']['image']],'image_refs':[state['observation']['image']],
-        'response_schema':proposal_schema(),'fixed_parts':[{'path':'任务/区块探索任务.prompt','text':p.read_text()}],
+        'response_schema':schema,'fixed_parts':[{'path':'任务/区块探索任务.prompt','text':p.read_text()}],
         'source':{'region':rid,'observation':state['observation']['id']}}
 
 

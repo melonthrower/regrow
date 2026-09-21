@@ -329,3 +329,10 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 验证：`python -m pytest -q tests/test_stepwise_goal_context.py tests/test_stepwise_region_tasks.py tests/test_stepwise_resume_route.py tests/test_stepwise_task_loop_handoff.py --basetemp artifacts/tmp_tests/clock_goal_20260921/continuation-tests`，33通过。新增用例修改前失败、修改后通过；未启动任务仍返回原导航请求。
 - 134真实图生成请求：任务仍属于Settings r0024，但实际动作来源为当前Bedtime，候选包含Clock和其他当前入口，navigation_advice/path均不提供自动回原区块指令。保存request.json/user.prompt；尚需后续实跑证明模型导航结果。
 - 实跑135：0373/a0077直接选择当前底部Clock，0374确认进入Clock而非被自动带回Settings；任务仍挂原Settings，Analog页面没有数字秒数，因此结果保留pending，未虚报秒数效果。随后0376拟查看Clock菜单，名称改写导致0377纠错后投递；此名称绑定开销仍待处理。修复已验证跨区块动作路径，不宣称完整核验完成；135仍运行，证据独立保存。
+
+## 2026-09-21 点击名称差异按唯一可靠图像定位绑定
+
+- 普通click/tap/double_click/long_press在target非空但未逐字命中登记名称时，检查当前候选图像；仅可靠匹配且模型坐标落在唯一登记对象内才绑定。已有明确名称仍以其身份为准，不转绑另一个坐标对象；弱匹配、空白区域、多对象重叠继续拒绝。输入不使用这个名称兜底，投递前复核保留。
+- 验证：`python -m pytest -q tests/test_stepwise_name_independent_binding.py tests/test_stepwise_resume_route.py tests/test_stepwise_screen_coordinates.py tests/test_stepwise_review_fixes.py --basetemp artifacts/tmp_tests/clock_goal_20260921/name-binding-tests`，16通过。更新旧“任意改写名称必须拒绝”的断言，同时保留空白点拒绝检查。
+- 136保存历史回复原样回放：0363“时钟样式选项 Analog”直接绑定c0115，0模型/0GUI；0376菜单仍有两个登记对象同时符合，按歧义拒绝，未任意挑选。尚无新代码实机投递，原135冻结源不含本次改动。
+- 135续跑0382再次准备从Settings返回核验秒数，已请求轮末暂停。检查请求确认跨区块尝试历史已完整披露，并非缺失历史；持续核验Analog秒数的策略仍有循环风险，需另修实际无进展处理。不能归因为模型没收到历史。

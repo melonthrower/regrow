@@ -596,14 +596,16 @@ def _bind_action_target(request, proposal):
     with Image.open(frames[0]) as frame:width,height=frame.size
     if not (0<=x<width and 0<=y<height):return {**base,'status':'unresolved','reason':'coordinates outside screenshot'}
     hits=[];selected={};model_grounded=set();diagnostics=[]
-    for c in request['backend_candidates']:
-        names=[str(c.get(k,'')).strip().casefold() for k in ('name','icon_description')]
-        if not target or target not in names:continue
+    named=[c for c in request['backend_candidates'] if target and target in
+           [str(c.get(k,'')).strip().casefold() for k in ('name','icon_description')]]
+    point_binding=bool(target) and not named and proposal.get('action') in ('tap','click','double_click','long_press')
+    for c in (request['backend_candidates'] if point_binding else named):
         if not c.get('image') or not Path(c['image']).is_file():
             diagnostics.append(c['name']+'：缺少记录图片');continue
         match=matcher.locate(c['image'],frames[0])
         diagnostics.append(c['name']+'：候选范围'+str(match.get('box'))+'，模型位置'+str((x,y))+'，图片判断'+str(match.get('reason',match.get('accepted'))))
         if not match['accepted']:
+            if point_binding:continue  # A wording fallback must not lower visual confidence.
             disclosed=request.get('visual_choices',{}).get(c['id'],[])
             alternatives=[v for v in match.get('candidates',[]) if any(v['box']==d['box'] for d in disclosed)
                           and v['box'][0]<=x<v['box'][2] and v['box'][1]<=y<v['box'][3]]
@@ -625,5 +627,5 @@ def _bind_action_target(request, proposal):
             return {**base,'status':'matched','control_ref':hits[0]['id'],'visual_choice':selected[hits[0]['id']],
                     'basis':'model selected one disclosed appearance candidate; current image reconfirmed its bounds'}
         return {**base,'status':'matched','control_ref':hits[0]['id'],
-                'basis':'exact description and unique crop match in supplied frame; live check still required'}
+                'basis':'unique strong visual match at model point; target wording differed' if point_binding else 'exact description and unique crop match in supplied frame; live check still required'}
     return {**base,'status':'unresolved','reason':('当前候选表没有目标 '+str(proposal.get('target')) if not diagnostics else '多个登记对象同时符合，需区分身份' if len(hits)>1 else '目标未能对应：'+'；'.join(diagnostics))}

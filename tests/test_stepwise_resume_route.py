@@ -82,5 +82,6 @@ def test_off_route_control_binds_its_actual_owner(tmp_path):
     binding=m.bind_action_target(q,{'target':'打开中间区','action':'click','x':100,'y':100})
     assert binding['status']=='matched'
     assert binding['region_ref']=='middle' and binding['working_region']=='menu'
-    assert m.bind_action_target(q,{'target':'不存在的入口','action':'click','x':100,'y':100})['status']=='unresolved'
+    assert m.bind_action_target(q,{'target':'改写的入口描述','action':'click','x':100,'y':100})['control_ref']=='open'
+    assert m.bind_action_target(q,{'target':'不存在的入口','action':'click','x':60,'y':60})['status']=='unresolved'
     assert m.bind_action_target(q,{'target':'系统返回','action':'back','x':None,'y':None})['status']=='matched'

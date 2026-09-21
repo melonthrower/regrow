@@ -77,3 +77,20 @@ def test_scope_review_discloses_later_foreground_for_active_owner(monkeypatch):
     assert json.loads(q['user_prompt'])['当前任务后续观察']['来源调用']=='later'
     state['active_task']['region']='other'
     assert '当前任务后续观察' not in json.loads(scope.review_request(ROOT,{'r':{'tasks':{}}},state,'r')['user_prompt'])
+
+
+def test_completed_discovery_target_switches_without_claiming_location(tmp_path):
+    run,_,_=saved(tmp_path);d=tasks().helper('discovery_step')
+    def seed(records,state,*args):
+        r=records['r1'];r['tasks']={};r['controls']={};r['task_inventory']={'inventory':'complete','controls':[]}
+        records['next']={**deepcopy(r),'id':'next','name':'new target','task_inventory':{'inventory':'partial','controls':[]}}
+        state.update(next_action_mode='discover',working_region='r1',interactive_regions=[],observation=None,
+                     inspection_region='r1',required_control='old',discovery_mode='local',pending_frame='latest.png')
+    d.publish(run,'complete-awaiting-location',seed)
+    assert d.retire_completed_goal(run)
+    _,_,state=d.load(run)
+    assert state['working_region']=='next'
+    assert state['next_action_mode']=='discover' and state['observation'] is None
+    assert state['interactive_regions']==[] and state['pending_frame']=='latest.png'
+    assert state['discovery_mode']=='relocate'
+    assert 'inspection_region' not in state and 'required_control' not in state

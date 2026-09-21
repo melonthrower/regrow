@@ -435,3 +435,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 167调度无任务清单的Analog Clock小组件提示，a0126从Settings返回Clock后提示不在；视觉回溯未投递，0543/0544重新发现，0545提出滚动找提示但未执行。7HTTP/1GUI、3轮后监督暂停并确认进程退出。historical_inventory错误要求已有actions，排除了完整观察但从未点击的提示区块，导致先导航再判断是否需探索。
 - 删除已有动作这个前提，复用原历史清点机制；仍要求最后观察controls_complete、可用截图、无登记缺口，既有清单沿原规则不重报。历史材料不改变当前定位，部分清单不能冒充完整。
 - 验证：新增无历史动作/不完整观察对照回归，修改前失败；`python -m pytest -q tests/test_stepwise_historical_inventory.py tests/test_stepwise_region_tasks.py --basetemp artifacts/tmp_tests/clock_goal_20260921/unacted-green`，19通过。168调用实际新机制，使用0374真实历史图，Luna0547将Try now按添加Home screen小组件的外跳线索record；1HTTP/0GUI，经原commit_plan登记且保持当前观察。无需新增针对应用名称规则或删除历史区块。新路径完整自动调度效果继续实跑，不宣称全图完成。
+
+## 2026-09-21 发现阶段也退休已完成工作目标
+
+- 168历史清点完成r0027后，运行状态仍为discover/locate_local_controls。169旧retire_completed_goal只接受explore，继续0548/0549定位已完成的提示；这不是提示任务未结算，而是调度阶段门槛遗漏。
+- 完成目标退休及未完成区块选择允许discover；切目标时清除旧inspection_region/required_control并采用全局重定位，仍保持discover、当前观察未知及待观察帧，不凭旧位置执行动作。恢复/异常阶段不受影响，尚有执行中任务或功能整理未完成仍保留原门槛。
+- 验证：新增真实快照结构回归修改前失败，修改后保留未知位置并切换到未完成区块；`python -m pytest -q tests/test_stepwise_external_scope.py tests/test_stepwise_deferral.py tests/test_stepwise_historical_inventory.py --basetemp artifacts/tmp_tests/clock_goal_20260921/completed-discovery-green`，31通过，日志records/170_completed_discovery_20260921。当前为离线调度验证，加载后的实跑另记。

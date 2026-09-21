@@ -288,7 +288,7 @@ def rediscover(run, q, reason):
 def retire_completed_goal(run):
     """Do not navigate back to finished work after leaving its surface."""
     _,records,state=load(run)
-    if state.get('next_action_mode')!='explore':return False
+    if state.get('next_action_mode') not in ('explore','discover'):return False
     rid=state.get('working_region')
     if rid not in records:return False
     tasks=registration().sibling('region_tasks')

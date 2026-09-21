@@ -104,7 +104,7 @@ def resume_localized(records,refs,call,foreground=None):
 
 def choose_unfinished(records,state):
     """Select known unfinished Regions, including those without task inventories."""
-    if state.get('next_action_mode')!='explore':return None
+    if state.get('next_action_mode') not in ('explore','discover'):return None
     coverage=helper('region_tasks').coverage;flow=helper('stepwise_flow')
     current=state.get('working_region');choices=[]
     for rid,region in records.items():
@@ -126,6 +126,9 @@ def advance_unfinished(run):
     def mutate(records,state,*args):
         target=selection['region'];state['working_region']=target;state.pop('active_task',None)
         state.pop('navigation_handoff',None)
+        if state.get('next_action_mode')=='discover':
+            state.pop('inspection_region',None);state.pop('required_control',None)
+            state['discovery_mode']='relocate'
         if target not in state.get('interactive_regions',[]):state['deferred_routing_target']=target
         else:state.pop('deferred_routing_target',None)
     discovery.publish(run,'frontier-'+uuid.uuid4().hex,mutate)

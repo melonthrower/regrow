@@ -1,4 +1,4 @@
-"""Application-only traversal: retain external-entry evidence without replaying it."""
+"""Review traversal scope without erasing attempts or inventing execution."""
 from copy import deepcopy
 import json
 import uuid
@@ -26,8 +26,8 @@ def review_request(root,records,state,rid):
     for item in dynamic['已有任务']:
         task=records[rid]['tasks'][item['name']]
         item.update(action=helper('action_commands').normalize(task)['action'],task_type=task['task_type'])
-    dynamic['旧任务范围复核']='用户现在要求不探索可能跳到应用外的入口。复核已有未完成任务：有具体外跳线索的改为record并说明依据；其他任务保持。沿用名称、控件、动作及task_type，不删除历史或宣称执行成功。仍需清点本区块新增入口。'
-    q.update(external_scope_review=True,user_prompt=json.dumps(dynamic,ensure_ascii=False,indent=2))
+    dynamic['旧任务范围复核']='复核已有未完成任务：有具体外跳线索，或依据截图与用途属于纯退出/返回服务动作的，改为record并说明依据；未知功能、参数、保存提交等仍需探索的任务保持。不为验证关闭而重新打开已离开的区块。沿用名称、控件、动作及task_type，不删除历史或宣称执行成功。仍需清点本区块新增入口。'
+    q.update(task_scope_review=True,user_prompt=json.dumps(dynamic,ensure_ascii=False,indent=2))
     q['dynamic_prompt']=q['user_prompt']
     return q
 

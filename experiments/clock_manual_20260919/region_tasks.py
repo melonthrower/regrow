@@ -89,7 +89,7 @@ def apply_plan(region,reply,call,scope_review=False):
             if scope_review and prior.get('status') in ('pending','blocked') and t['handling']=='record' and prior['handling']!='record':
                 if normalize(prior)['action']!=t['action'] or any(prior[k]!=t[k] for k in ('control','task_type')):
                     raise ValueError('范围复核不能更换任务对象或动作')
-                prior=helper('traversal_scope').record_only(prior,row['reason'],{'source_call':call})
+                prior=helper('traversal_scope').record_only(prior,row['reason'],{'source_call':call,**({'policy':'task_scope_review'} if scope_review=='task_scope_review' else {})})
             if normalize(prior)['action']!=t['action'] or any(prior[k]!=t[k] for k in ('control','handling','equivalent_to','task_type')):
                 raise ValueError('cannot erase or reclassify existing task')
             t=prior
@@ -123,7 +123,7 @@ def commit_plan(root,run,call):
             helper('historical_inventory').validate(records[rid],q)
         elif state['observation']['id']!=q['source']['observation'] or rid not in state['interactive_regions']:
             raise ValueError('task inventory belongs to an old observation')
-        apply_plan(records[rid],reply,call,scope_review=q.get('external_scope_review',False))
+        apply_plan(records[rid],reply,call,scope_review='task_scope_review' if q.get('task_scope_review') else q.get('external_scope_review',False))
         active=state.get('active_task') or {}
         if active.get('region')==rid and (records[rid].get('tasks',{}).get(active.get('name'),{}).get('handling')=='record' or records[rid].get('tasks',{}).get(active.get('name'),{}).get('status')=='done'):
             state.pop('active_task',None)

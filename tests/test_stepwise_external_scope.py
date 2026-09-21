@@ -44,3 +44,15 @@ def test_visible_completed_work_is_retired(tmp_path,monkeypatch):
     monkeypatch.setattr(reg,'sibling',lambda name:SimpleNamespace(advance_unfinished=lambda run:calls.append(run) or {'region':'next'}) if name=='task_deferral' else orig(name))
     monkeypatch.setattr(d,'registration',lambda:reg)
     assert d.retire_completed_goal(run) and calls==[run]
+
+
+def test_service_scope_review_keeps_attempts_without_claiming_execution():
+    _,records,_=fixture();m=tasks();r=records['menu']
+    m.apply_plan(r,proposal([row('关闭对话框')]),'old')
+    original=deepcopy(r['tasks']['关闭对话框'])
+    m.apply_plan(r,proposal([{**row('关闭对话框',handling='record'),'reason':'纯退出服务动作，需要离开时使用，不为验证退出重新进入'}]),'review',scope_review='task_scope_review')
+    t=r['tasks']['关闭对话框']
+    assert t['status']=='record_only' and t['attempts']==original['attempts']==[]
+    assert t['scope_exclusion']['policy']=='task_scope_review'
+    assert t['scope_history'][0]['status']=='pending'
+    assert m.coverage(r)['complete']

@@ -283,3 +283,11 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 重写共享“列表代表项”手册：同一数据/参数交互组只登记一个稳定控件，bbox与保存crop覆盖当前可见同组成员，单独的Cancel等入口不混入。text/state描述组内值与选择状态，操作语义不锁定第一行；不同功能导航仍分开。未改匹配阈值或动作命中门禁。
 - 123保存帧0327一次得到一个五行单选组和独立Cancel；整组bbox=[160,887,827,1475]，原30分钟动作(500,1048)通过原bind_action_target，指向Cancel的同名动作被拒绝。证据result.json、group.png、binding_check.json；无GUI、未把旧截图登记为当前落点。后续实跑按新prompt生成图像，现存历史crop不批量重写。
 - 仍待处理：纯Cancel被旧任务清点列为explore，可能导致为验证退出而回访；预算耗尽后已选动作下一轮重新询问也有额外开销。未宣称完整高效遍历已完成。
+
+## 2026-09-21 纯退出服务任务不制造重访
+
+- 清点提示明确关闭/取消/返回的服务用途与保存提交等业务效果的区别，补正反例；不为验证纯退出而重开已离开的弹窗。未执行效果仍未验证。
+- 范围复核复用既有任务清点调用，新增请求标记task_scope_review，允许有证据的未完成服务任务改为record；保存scope_history、attempts，状态record_only而非done。旧external_scope_review请求仍可读取；实际外跳自动排除保持原政策。
+- 验证：`python -m pytest -q tests/test_stepwise_external_scope.py tests/test_stepwise_region_tasks.py tests/test_stepwise_historical_inventory.py --basetemp artifacts/tmp_tests/clock_goal_20260921/service-tests`，22通过；日志同目录service-tests.log。服务复核测试先失败后通过。
+- 真实模型0328读取历史提醒弹窗截图，将Cancel待办改为record，0GUI；发布新快照，保留30分钟参数任务完成证据，不更改实际落点。请求、回复、预算和提交指针见records/124_service_scope_20260921。连续实跑125另存证据，不能把此历史复核称为当前屏幕重识别。
+- 实跑125完成2轮、5HTTP/2GUI并暂停，未重开Reminder验证Cancel；0330/a0063点击Bedtime mode，0332/a0064返回Clock。发现新范围缺口：round-0002/selection_window.json明确前台为com.google.android.apps.wellbeing，而0331把它登记成应用内区块；更新请求未披露动作后前台包名。当前已回Clock，外部误登记尚待纠正，此轮不能认定高效遍历整体完成。证据完整保留records/125_after_service_scope_20260921。

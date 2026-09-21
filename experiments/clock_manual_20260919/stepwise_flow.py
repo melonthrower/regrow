@@ -408,21 +408,24 @@ def _assemble_action_context(root, records, state, region_ref):
             owner=records[edge['source_region']]
             operation='系统返回' if edge['operation']=='back' else '点击「'+owner['controls'][edge['source_control']]['name']+'」'
             lines.append(f"{i}. {owner['name']} → {operation} → {records[edge['target_region']]['name']}")
-        lines.extend(['依据：已有动作执行回执和动作后的区块观察；最短仅指已记录路径的动作步数。',
-                      '历史路径不保证此刻仍可执行。此次仅选择路径第一步，核对当前截图中的入口；执行后先更新落点，再继续任务。'])
-        first=path[0]
-        current=_assemble_local_context(root,records,state,first['source_region'])
-        request['backend_candidates']=[c for c in current['backend_candidates'] if c['id']==first['source_control']]
-        request['source']['region']=first['source_region']
-        if first['operation']=='back':
-            request['allow_back']=True;request['source']['return_to']=region_ref
-        pr=Path(root)/'遍历prompt';stage=json.loads((pr/'流程/02_动作选择.json').read_text())
-        fixed=[{'path':v,'text':(pr/v).read_text()} for v in stage['parts']]
-        request.update(stage=stage['stage'],action_ready=True,fixed_parts=fixed,
-                       system_prompt='\n\n'.join(p['text'].strip() for p in fixed),
-                       response_schema=json.loads((pr/stage['schema']).read_text()),response_schema_path=stage['schema'])
+        lines.append('依据：已有执行和落点记录；这是已知图内的最短路径，仅供参考，不保证全局最短或此刻可用。')
     else:
-        lines.append('从当前可交互区块出发，没有已验证的到达路径；不猜测返回边，不生成点击请求。')
+        lines.append('当前图中尚未记录到达路径；请根据截图自行寻找入口，执行后再确认实际落点。')
+    visible=[rid for rid in state['interactive_regions'] if rid in records]
+    if visible:
+        owner=path[0]['source_region'] if path else visible[0]
+        current=_assemble_local_context(root,records,state,owner)
+        request.update({k:current[k] for k in ('stage','action_ready','fixed_parts','system_prompt','response_schema','response_schema_path')})
+        request['backend_candidates']=[{**c,'region_ref':rid} for rid in visible
+            for c in _assemble_local_context(root,records,state,rid)['backend_candidates']]
+        request['source']['region']=owner
+        request['allow_back']=True
+        request['source']['return_to']=region_ref  # Intended goal, never a claimed landing.
+        request['navigation_advice']=True
+        pr=Path(root)/'遍历prompt';part='动作/探索导航路线.prompt'
+        request['fixed_parts'].append({'path':part,'text':(pr/part).read_text()})
+        request['system_prompt']='\n\n'.join(p['text'].strip() for p in request['fixed_parts'])
+        lines.append('当前可选入口：'+('；'.join(records[c['region_ref']]['name']+'：'+c['name'] for c in request['backend_candidates']) or '暂无已定位控件，可结合截图判断系统返回或等待'))
     lines.append('无动作记录不等于功能未完成；已有尝试也不代表区块探索完成。')
     request['navigation_path']=path
     request['source']['working_region']=region_ref
@@ -554,6 +557,7 @@ def bind_action_target(request, proposal):
         left,top,right,bottom=match['box']
         if left<=x<right and top<=y<bottom:hits.append(c)
     if len(hits)==1:
+        base['region_ref']=hits[0].get('region_ref',base['region_ref'])
         if hits[0]['id'] in selected:
             return {**base,'status':'matched','control_ref':hits[0]['id'],'visual_choice':selected[hits[0]['id']],
                     'basis':'model selected one disclosed appearance candidate; current image reconfirmed its bounds'}

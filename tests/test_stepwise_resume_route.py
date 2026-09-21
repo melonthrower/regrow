@@ -38,10 +38,10 @@ def test_multihop_and_no_invented_reverse_or_failed_edge():
     assert len(q['navigation_path'])==2
     r['main']['actions']['a1']['delivery']='delivery_exception'
     q=m.assemble_context(ROOT,r,s,'menu')
-    assert not q['action_ready'] and '没有已验证的到达路径' in q['dynamic_prompt']
+    assert q['action_ready'] and '尚未记录到达路径' in q['dynamic_prompt']
     # Incoming indexes cannot create executable reverse paths.
     s['interactive_regions']=['menu'];s['working_region']='main'
-    assert not m.assemble_context(ROOT,r,s,'main')['action_ready']
+    assert m.assemble_context(ROOT,r,s,'main')['action_ready']
 
 def test_already_here_and_pending_exception_do_not_navigate():
     m,r,s=fixture();s['interactive_regions']=['menu']
@@ -53,4 +53,34 @@ def test_already_here_and_pending_exception_do_not_navigate():
 def test_unavailable_first_control_blocks_route_and_cycles_terminate():
     m,r,s=fixture();r['middle']['transitions'].append({'source_control':'open','target_region':'main','attempt':'a2'})
     s['observation']['control_refs']=[]
-    assert not m.assemble_context(ROOT,r,s,'menu')['action_ready']
+    q=m.assemble_context(ROOT,r,s,'menu')
+    assert q['action_ready'] and q['allow_back'] and not q['backend_candidates']
+
+
+def test_navigation_advice_opens_alternative_current_regions():
+    m,r,s=fixture();s['interactive_regions']=['main','middle']
+    q=m.assemble_context(ROOT,r,s,'menu')
+    assert {c['region_ref'] for c in q['backend_candidates']}=={'main','middle'}
+    assert q['allow_back'] and q['navigation_advice']
+    assert '更短' in q['system_prompt'] and '仅供参考' in q['dynamic_prompt']
+    assert '此次仅选择路径第一步' not in q['dynamic_prompt']
+    assert q['source']['return_to']=='menu'  # Intended goal; observed edges remain unchanged.
+
+
+def test_off_route_control_binds_its_actual_owner(tmp_path):
+    import numpy as np
+    from PIL import Image
+    m,r,s=fixture();s['interactive_regions']=['main','middle']
+    frame=tmp_path/'frame.png'
+    pixels=np.random.default_rng(19).integers(0,256,(160,160,3),dtype=np.uint8)
+    Image.fromarray(pixels).save(frame)
+    for rid,box in [('main',(10,10,45,45)),('middle',(80,80,120,120))]:
+        image=tmp_path/(rid+'.png');Image.fromarray(pixels[box[1]:box[3],box[0]:box[2]]).save(image)
+        r[rid]['controls']['open']['observations'][0]['image']=str(image)
+    s['observation']['image']=str(frame)
+    q=m.assemble_context(ROOT,r,s,'menu')
+    binding=m.bind_action_target(q,{'target':'打开中间区','action':'click','x':100,'y':100})
+    assert binding['status']=='matched'
+    assert binding['region_ref']=='middle' and binding['working_region']=='menu'
+    assert m.bind_action_target(q,{'target':'不存在的入口','action':'click','x':100,'y':100})['status']=='unresolved'
+    assert m.bind_action_target(q,{'target':'系统返回','action':'back','x':None,'y':None})['status']=='matched'

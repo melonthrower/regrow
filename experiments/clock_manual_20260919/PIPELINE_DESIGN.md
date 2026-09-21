@@ -469,3 +469,12 @@ repair_stages.context和visual_choices.describe披露同一目标观察；正常
 四应用批次063中，Markor首次发现正确登记blocking_popup且无业务区块，但run_task_step只在发现之前检查恢复状态，随后组装普通动作上下文，触发records[None]。运行器现在复用同一恢复分流函数，在首次发现及任务清点触发的补发现结束后重新检查已提交的next_action_mode；recover/recover_scope/review_result交给已有恢复循环，普通动作不抢先组装。恢复后的重新发现及原单轮预算沿用现有实现。
 
 验证：test_stepwise_discovery_dispatch.py四个用例在修正前均因错误组装普通上下文失败；修正后连同test_recovery_discovery.py、test_unified_stepwise_recovery.py共19项通过。日志：artifacts/tmp_tests/discovery_recovery_20260921/。仅离线验证，未新增模型调用或设备动作；063现场及冻结源保持原样。
+
+
+## 导航路线作为建议（2026-09-21）
+
+已知图的最短路径仅供参考，不代表全局最短，不再限制动作只能选择第一条边。目标区块当前不可交互时，即使无已知路线，也向Luna提供正常动作请求、当前已登记可定位控件及系统返回；固定模块“动作/探索导航路线.prompt”鼓励尝试更直接路线，仍保持单步、当前定位及执行后核验。未知/未定位入口不得猜坐标。没有已确认可交互区块时不凭空开放导航。
+
+跨当前区块的控件候选携带后台owner，视觉绑定成功后使用实际owner登记动作，工作目标保持不变。return_to为尝试返回的目标，不是已到达事实；边仍只由更新步观察产生。局部任务继续逻辑保留，本次不新增列表去重/记录合并能力。
+
+验证：56项相关离线测试通过，覆盖路径不存在、可偏离推荐路径、跨区控件实际归属、未知目标拒绝、系统返回及登记相邻合同。用063的Broccoli原账本生成请求，stage从region_history变成action_selection，7个当前候选、allow_back=true；没有调用模型或执行GUI。请求及日志：artifacts/tmp_tests/route_advice_20260921/。063冻结源和历史记录不改。

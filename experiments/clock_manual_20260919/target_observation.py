@@ -21,7 +21,8 @@ def attach(request,records):
     source=request.get('source',{});region=records.get(source.get('region'),{})
     targets=[]
     for candidate in request.get('backend_candidates',[]):
-        control=region.get('controls',{}).get(candidate['id'])
+        owner=records.get(candidate.get('region_ref',source.get('region')),region)
+        control=owner.get('controls',{}).get(candidate['id'])
         if control is None:continue
         card=describe(control,source.get('observation'))
         candidate['target_observation']=card

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 from urllib.parse import urlencode
 from region_tasks import coverage
+from stepwise_flow import contextual_return, navigation_description
 
 
 def read(path):return json.loads(Path(path).read_text())
@@ -42,7 +43,7 @@ def project(run):
     for rid,r in records.items():
         controls=[]
         for cid,c in r['controls'].items():
-            actions=[{'attempt':aid,'operation':a.get('operation'),'description':a.get('result',{}).get('description',''),
+            actions=[{'attempt':aid,'operation':a.get('operation'),'description':navigation_description(a),
                       'exception':a.get('result',{}).get('exception','none'),'delivery':a.get('delivery')}
                      for aid,a in r.get('actions',{}).items() if a.get('control')==cid]
             controls.append({'id':cid,'name':c['name'],'description':c.get('description') or c.get('icon_description',''),
@@ -58,8 +59,8 @@ def project(run):
             if dest not in a.get('interactive_regions',[]) or a.get('result',{}).get('exception','none')!='none':continue
             op=a.get('operation','click');key=(rid,cid,dest,op)
             if key not in edges:
-                edges[key]={'source':rid,'target':dest,'control':cid,'control_name':r['controls'].get(cid,{}).get('name','系统操作'),
-                            'operation':op,'attempts':[],'description':a.get('result',{}).get('description','')}
+                edges[key]={'source':rid,'target':dest,'control':cid,'control_name':r['controls'].get(cid,{}).get('name','系统操作')+('（返回目标依赖进入路径）' if contextual_return(a) else ''),
+                            'operation':op,'attempts':[],'description':navigation_description(a)}
             if aid not in edges[key]['attempts']:edges[key]['attempts'].append(aid)
     return {'snapshot':version,'app':read(run/'run_manifest.json').get('app',run.name),'working':state.get('working_region'),
             'nodes':nodes,'edges':list(edges.values())}

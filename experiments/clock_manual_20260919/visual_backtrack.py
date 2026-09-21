@@ -90,9 +90,11 @@ def shortcut_match(snapshot,records,state,edge,frame):
 def try_step(transport, request, frame):
     if not request.get('navigation_advice') and not (request.get('allow_back') and request.get('source',{}).get('return_to')):return None
     run=transport.run;snapshot,records,state=discovery.load(run)
-    from stepwise_flow import shortest_known_path
+    from stepwise_flow import shortest_known_path, contextual_return
     path=request.get('navigation_path') or shortest_known_path(records,state,request['source'].get('return_to') or request['source']['working_region'],require_control=False)
     if not path:return None
+    # Even a saved request cannot replay a history-dependent return as a fixed edge.
+    if any(contextual_return(records.get(e['source_region'],{}).get('actions',{}).get(e['attempt'],{})) for e in path):return None
     edge=path[0]
     if state.get('next_action_mode')!='explore':return None
     if transport.account['gui_started']>=transport.account['max_gui_commands']:

@@ -123,3 +123,11 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 两步共用 `共享/区块身份复用.prompt`。区块可选字段 `controls_complete` 默认false，写入对应观察；不会从控件数量或空清单推断完整性，也不把旧记录追认为完整。此标记不是探索任务完成状态。
 - 旧记录仍可按像素匹配复用。控件集合分支需要后续真实完整观察，不能靠补写历史标记激活。原始历史与当前图本轮均不变；没有新增模型调用或设备动作。
 - 验证：共享身份、原更新匹配、恢复发现、局部发现、登记、纠错、更新可见性、发现派发与手册共9组测试72 passed（命令与日志 `artifacts/tmp_tests/shared_region_identity_20260921/final.log`）；实际Clock 0166截图/回复离线回放复用菜单及五控件，见 `records/084_shared_region_identity_20260921/`。未执行新Luna调用或GUI遍历。
+
+## 2026-09-21 返回目的地依赖进入路径
+
+- 系统 back 自动识别为历史依赖返回。界面点击返回由更新回复可选 `action_result.returns_to_previous=true` 标明，不凭控件名称/箭头猜测；普通固定目的地点击不受影响。原始动作结果描述保留。
+- 正式动作记录与其已观察跳转边标记 `destination_behavior=history_dependent`，动作另存 `navigation_description`：返回进入此界面前的位置，目标取决于进入路径；后接本次实际观察。图的控件入口标签、边描述和局部探索树同样披露。
+- `shortest_known_path` 不把这类历史边作为固定路由；`visual_backtrack` 对已有请求路径也检查，不能绕过此规则自动执行。普通动作步仍可选择返回，更新步照常确认实际落点。没有落点时沿原空落点核对/发现流程，不用旧目标补边。
+- 本版保守地不自动回放历史依赖返回，尚未实现进入栈条件匹配。旧系统返回即使无新字段，也按operation识别；历史可见按钮点击没有语义证据时不回填猜测。
+- 验证：`python -m pytest -q tests/test_stepwise_return_semantics.py tests/test_stepwise_visual_backtrack.py tests/test_region_registration.py tests/test_stepwise_region_graph.py tests/test_stepwise_no_route_discovery.py tests/test_shared_step_repair.py --basetemp artifacts/tmp_tests/return_semantics_20260921/final`，55 passed，日志见同目录final.log。本轮仅离线聚焦测试，没有新模型调用或GUI动作，不改现有运行快照。

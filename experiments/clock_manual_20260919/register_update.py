@@ -215,6 +215,14 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     sibling('region_tasks').settle_task(records[binding.get('task_region',source)],binding,reply,attempt_ref)
     flow.index_actions(records)
     attach_execution(records,run)
+    for region in records.values():
+        for action in region['actions'].values():
+            if flow.contextual_return(action):
+                action['destination_behavior']='history_dependent'
+                action['navigation_description']=flow.navigation_description(action)
+        for transition in region['transitions']:
+            if flow.contextual_return(region['actions'].get(transition['attempt'],{})):
+                transition['destination_behavior']='history_dependent'
     state={'update_status':'committed','update_digest':digest,'source_call':call_ref,'attempt':attempt_ref,
            'working_region':working_ref,'interactive_regions':region_refs,'last_action_result':{'region':source,'action':attempt_ref},
            'next_action_mode':branch['next_action_mode'],'reason':branch['reason'],

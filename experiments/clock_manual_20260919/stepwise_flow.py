@@ -286,6 +286,18 @@ def _assemble_local_context(root, records, state, region_ref):
             'source':{'observation':obs['id'],'region':region_ref}}
 
 
+def contextual_return(action):
+    """Historical endpoint is not a promise about the current navigation stack."""
+    return action.get('operation')=='back' or action.get('result',{}).get('returns_to_previous') is True
+
+
+def navigation_description(action):
+    description=action.get('result',{}).get('description','')
+    if contextual_return(action):
+        return '返回进入此界面前的位置，目标取决于进入路径；历史观察：'+description
+    return description
+
+
 def shortest_known_path(records, state, target, *, require_control=True):
     """Fewest recorded directed tap edges; first control must be observed now."""
     from collections import deque
@@ -301,6 +313,7 @@ def shortest_known_path(records, state, target, *, require_control=True):
             if cid and any(t.get('status')=='blocked' and t.get('control')==cid for t in region.get('tasks',{}).values()):continue
             action=region['actions'].get(edge['attempt'],{})
             result=action.get('result',{})
+            if contextual_return(action):continue
             back=action.get('operation')=='back' and cid is None
             if (dest not in records or dest in seen or (not back and cid not in region['controls'])
                     or action.get('control')!=cid or action.get('operation') not in ('tap','click','back')
@@ -347,7 +360,7 @@ def render_exploration_tree(records, state, region_ref, *, limit=8):
                 status = operation + '投递未确认。'
             else:
                 # Verbatim first-sentence excerpt, not a guessed semantic label.
-                description = result.get('description') or result.get('evidence') or '未提供结果描述'
+                description = navigation_description(last) or result.get('evidence') or '未提供结果描述'
                 excerpt = description.split('。')[0].split('\n')[0]
                 if len(excerpt) > 80:
                     excerpt = excerpt[:80] + '…'
@@ -368,7 +381,7 @@ def render_exploration_tree(records, state, region_ref, *, limit=8):
                     and result.get('exception', 'none') == 'none'
                     and (result.get('exception') == 'none' or result.get('status') == 'observed_effect')):
                 destinations.add(target)
-                lines.append('  │  已观察跳转 → ' + records[target]['name'] + '（详情折叠，不代表探索完成）')
+                lines.append('  │  已观察跳转 → ' + records[target]['name'] + ('（本次返回落点，依赖进入路径）' if contextual_return(action) else '（详情折叠，不代表探索完成）'))
     if len(controls) > limit:
         lines.append(f'  └─ 另有 {len(controls)-limit} 个已登记控件折叠，不代表探索完成。')
     children = [r['name'] for r in records.values() if r.get('parent_region') == region_ref and r is not region]

@@ -81,3 +81,6 @@
 - 同类列表校验明确区分数据成员与不同功能入口；允许依据证据清空错误 list_group，保留控件与历史。
 
 验证：`tests/test_stepwise_pipeline_unblock.py` 与 shared_step_repair、visual_backtrack、task_correction、deferral、prompt_audit_fixes、region_tasks、resume_route，共79项通过；日志 `artifacts/tmp_tests/pipeline_unblock_20260921/final.log`。四路实机验证另存 records/078_pipeline_unblock_20260921_01，不以这些离线测试宣称实机已恢复。
+
+实跑078进一步定位：retained_interactive图片匹配后只加入control_refs，未向动作绑定披露对应观察证据，造成“已定位但候选为空”。现将已匹配证据交给同一运行期视觉投影；目标补匹配也以实际backend候选为准。补观察自身的登记失败改走发现步纠错，使用原发现schema，接受后返回原任务，避免用动作schema修复发现错误。子步骤有独立持久指针但共享HTTP预算，暂停可续接；不重发GUI。目标调度同时清理过期导航交接。
+追加验证112项通过，日志 `artifacts/tmp_tests/pipeline_unblock_20260921/final3.log`；含补观察错误归属与保留区块匹配证据传递测试。

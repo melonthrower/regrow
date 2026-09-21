@@ -300,7 +300,8 @@ def locate_task_control(run,q,frame):
     source=q.get('source',{});cid=source.get('task_control');rid=source.get('task_region')
     if not cid or not rid:return False
     snapshot,records,state=load(run);obs=state.get('observation') or {}
-    if rid not in state.get('interactive_regions',[]) or cid in obs.get('control_refs',[]):return False
+    if rid not in state.get('interactive_regions',[]):return False
+    if any(c.get('id')==cid for c in q.get('backend_candidates',[])):return False
     control=records.get(rid,{}).get('controls',{}).get(cid,{})
     row=next((x for x in reversed(control.get('observations',[])) if x.get('image')),None)
     if not row:return False

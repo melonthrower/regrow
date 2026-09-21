@@ -77,6 +77,7 @@ def test_target_only_match_restores_candidate_with_current_evidence(tmp_path,mon
     new=d.load(run)[2]
     assert new['observation']['control_refs']==[cid] and len(matched)==1
     assert new['visual_navigation']['controls']=={cid:rid}
+    q['backend_candidates']=[{'id':cid}]
     assert not d.locate_task_control(run,q,run/'current.png')
 
 
@@ -91,3 +92,42 @@ def test_wrong_group_can_be_cleared_without_removing_control(tmp_path):
     adapter.edit_record(ROOT,run,job,{'region':r['name'],'control':c['name'],'field':'list_group','before':'功能菜单','after':'','evidence':'入口具有不同功能'})
     after=d.load(run)[1][rid]['controls'][cid]
     assert after=={**before,'list_group':''}
+
+
+def test_supplement_validation_repairs_discovery_not_original_action(tmp_path,monkeypatch):
+    from tests.test_recovery_discovery import seeded_run
+    from tests.test_shared_step_repair import strict_reply
+    import shutil
+    run=seeded_run(tmp_path);m=repair();d=mod('discovery_step')
+    _,records,state=d.load(run)
+    q=mod('region_tasks').plan_request(ROOT,records,state,'r1')
+    good=strict_reply();bad=deepcopy(good)
+    for c in bad['controls']:c['list_group']='wrong functional group'
+    calls=Calls(run,[bad,answer('revise',good)])
+    runner=m.Runner(ROOT,run,calls,lambda p:shutil.copy2(run/'returned.png',p),lambda:6)
+    job={'path':'repair_episodes/parent/episode.json','stage':'task_proposal','status':'observe','request':q,
+         'attempt':None,'repairs':1,'observations':0,'history':[],'seen':[],'supplements':[],
+         'observation_question':'核对控件'}
+    runner.save(job);m.atomic(run/'pending_step.json',{'episode':job['path']})
+    runner.adapters.observe(runner,job)
+    assert len(calls.requests)==2
+    assert calls.requests[1]['original_request']['role']=='observation'
+    assert calls.requests[1]['response_schema']['properties']['proposal']['anyOf'][0]==calls.requests[0]['response_schema']
+    assert job['observations']==1 and job['request']['stage']=='task_proposal'
+    assert m.pending(run)['stage']=='task_proposal'
+    assert not (run/'repair_episodes/parent/pending_observation.json').exists()
+    assert all(c.get('list_group','')=='' for c in d.load(run)[1]['r1']['controls'].values())
+
+
+def test_retained_match_is_exposed_to_action_binding(tmp_path,monkeypatch):
+    from tests.test_region_registration import fixture, module, invoke
+    run,_,reply=fixture(tmp_path);reply['action_result']['exception']='none'
+    reply['previous_regions'][0]['state']='retained_interactive'
+    (run/'calls/0001/response.json').write_text(json.dumps(reply))
+    reg=module();original=reg.sibling;visibility=original('update_visibility')
+    monkeypatch.setattr(visibility,'locate_retained',lambda *args:['c1'])
+    monkeypatch.setattr(reg,'sibling',lambda name:visibility if name=='update_visibility' else original(name))
+    pointer=invoke(reg,run);state=json.loads((run/pointer['snapshot']/'runtime_state.json').read_text())
+    assert state['observation']['control_refs']==['c1']
+    assert state['visual_navigation']['controls']=={'c1':'r1'}
+    assert state['visual_navigation']['observation']==state['observation']['id']

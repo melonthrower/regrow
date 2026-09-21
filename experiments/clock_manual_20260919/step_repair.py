@@ -42,8 +42,8 @@ def submission(run,ref):
     return q,reply
 
 
-def pending(run):
-    pointer=Path(run)/'pending_step.json'
+def pending(run,pointer_name='pending_step.json'):
+    pointer=Path(run)/pointer_name
     if not pointer.exists():return None
     job=read(Path(run)/read(pointer)['episode'])
     return job
@@ -104,9 +104,10 @@ def request(root,job,context):
 
 
 class Runner:
-    def __init__(self,root,run,call,screenshot,available):
+    def __init__(self,root,run,call,screenshot,available,pointer_name='pending_step.json'):
         self.root=Path(root);self.run=Path(run);self.call=call;self.screenshot=screenshot;self.available=available
         self.adapters=helper('repair_stages')
+        self.pointer_name=pointer_name
 
     def save(self,job):atomic(self.run/job['path'],job)
 
@@ -115,43 +116,43 @@ class Runner:
         decision=self.adapters.helper('task_deferral').defer(self.run,job,reason)
         if decision is not None:
             job.update(status='deferred',deferral=decision,error=reason);self.save(job)
-            (self.run/'pending_step.json').unlink(missing_ok=True)
+            (self.run/self.pointer_name).unlink(missing_ok=True)
             raise Paused('task_deferred' if decision['next'] else 'task_blocked',reason)
         job.update(status='blocked',error=reason);self.save(job);raise Paused('correction_blocked',reason)
 
     def repair_unlocated(self,q,reason):
-        if pending(self.run):raise Paused('correction_blocked','先处理已有待修复步骤')
+        if pending(self.run,self.pointer_name):raise Paused('correction_blocked','先处理已有待修复步骤')
         key=uuid.uuid4().hex
         job={'path':f'repair_episodes/{key}/episode.json','stage':'action','request':deepcopy(q),'attempt':None,
              'status':'repair','repairs':0,'observations':0,'history':[{'framework':reason}],
              'seen':[],'supplements':[],'error':reason}
-        self.save(job);atomic(self.run/'pending_step.json',{'episode':job['path']})
+        self.save(job);atomic(self.run/self.pointer_name,{'episode':job['path']})
         return self.perform('action')
 
     def reject_action(self,q,candidate,ref,reason):
-        if pending(self.run):raise Paused('correction_blocked','已有步骤待修复')
+        if pending(self.run,self.pointer_name):raise Paused('correction_blocked','已有步骤待修复')
         key=uuid.uuid4().hex
         job={'path':f'repair_episodes/{key}/episode.json','stage':'action','request':deepcopy(q),'attempt':None,
              'status':'repair','repairs':0,'observations':0,'history':[{'call':ref,'error':reason}],
              'seen':[],'supplements':[],'candidate':candidate,'call':ref,'error':reason,'requires_observation':True}
-        self.save(job);atomic(self.run/'pending_step.json',{'episode':job['path']})
+        self.save(job);atomic(self.run/self.pointer_name,{'episode':job['path']})
         raise Paused('repair_pending',reason)
 
     def perform(self,stage,q=None,attempt=None):
-        job=pending(self.run)
+        job=pending(self.run,self.pointer_name)
         if job is None:
             key=uuid.uuid4().hex
             job={'path':f'repair_episodes/{key}/episode.json','stage':stage,'request':deepcopy(q),'attempt':attempt,
                  'status':'initial','repairs':0,'observations':0,'history':[],'seen':[],'supplements':[]}
-            self.save(job);atomic(self.run/'pending_step.json',{'episode':job['path']})
+            self.save(job);atomic(self.run/self.pointer_name,{'episode':job['path']})
         elif stage!=job['stage']:raise Paused('correction_blocked','必须先处理尚未完成的步骤：'+job['stage'])
         if job['status']=='blocked':self.stop(job,job['error'])
         if job['status']=='deferred':
-            (self.run/'pending_step.json').unlink(missing_ok=True)
+            (self.run/self.pointer_name).unlink(missing_ok=True)
             raise Paused('task_deferred' if job['deferral']['next'] else 'task_blocked',job['error'])
         while True:
             if job['status']=='complete':
-                (self.run/'pending_step.json').unlink(missing_ok=True)
+                (self.run/self.pointer_name).unlink(missing_ok=True)
                 return job
             if job['status']=='observe':
                 if self.available()<1:raise Paused('repair_pending','等待下一轮额度补观察')

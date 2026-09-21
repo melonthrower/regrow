@@ -198,6 +198,8 @@ def edit_record(root,run,job,edit):
 
 def observe(runner,job):
     discovery=helper('discovery_step');reg=helper('register_update')
+    if job['stage'] in ('action','task_proposal','function_registration'):
+        return observe_registered(runner,job)
     if job['observations']>=1:raise ValueError('补观察已尝试；使用已保存证据，不重复调用')
     folder=runner.run/Path(job['path']).parent;frame=folder/'supplement.png'
     # Never overwrite a saved supplementary frame on restart.
@@ -228,3 +230,35 @@ def observe(runner,job):
         job['request']=refresh(runner.root,runner.run,job)
         job.pop('requires_observation',None)
     job['error']='补充观察已取得，请结合证据修复原步骤；补观察不是原动作后图'
+
+
+def observe_registered(runner,job):
+    """Supplementary discovery uses its own discovery contract and resumable repair."""
+    discovery=helper('discovery_step');repair=helper('step_repair')
+    folder=runner.run/Path(job['path']).parent;frame=folder/'supplement.png'
+    pointer=str(Path(job['path']).parent/'pending_observation.json')
+    child=type(runner)(runner.root,runner.run,runner.call,runner.screenshot,runner.available,pointer)
+    q=None
+    if not repair.pending(runner.run,pointer):
+        if job['observations']>=1:raise ValueError('补观察已尝试；使用已保存证据，不重复调用')
+        if not frame.exists():runner.screenshot(frame)
+        snapshot,records,state=discovery.load(runner.run);local=deepcopy(state)
+        discovery.focus_task(records,local,job['request'])
+        for rid,r in records.items():
+            for v in r['observations']+[v for c in r['controls'].values() for v in c['observations']]:
+                if v.get('image'):v['image']=str((snapshot/'regions'/rid/v['image']).resolve())
+        q=discovery.prepare(runner.root,records,local,str(frame.resolve()))
+        dynamic=json.loads(q['user_prompt'])
+        dynamic.update(待核对问题=job['observation_question'],用途='补充当前定位；不推断原动作效果。')
+        manifest=runner.run/'run_manifest.json'
+        if manifest.exists():dynamic['目标应用']=json.loads(manifest.read_text()).get('app','')
+        q['user_prompt']=q['dynamic_prompt']=json.dumps(dynamic,ensure_ascii=False)
+        def await_frame(records,state,*args):state.update(next_action_mode='discover',pending_frame=str(frame.resolve()))
+        discovery.publish(runner.run,'repair-observe-'+folder.name,await_frame)
+        job['observations']+=1;runner.save(job)
+    result=child.perform('discovery',q)
+    job['supplements'].append({'source_call':result['call'],'image':str(frame.resolve()),'reply':result['candidate']})
+    runner.save(job)
+    job['request']=refresh(runner.root,runner.run,job)
+    job.pop('requires_observation',None)
+    job['error']='补充定位已登记；使用刷新后的候选继续原任务。'

@@ -221,6 +221,11 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
                                if c['observations'][-1]['evidence'].get('source_call')==call_ref]+old_control_refs,
                'foreground':reply['foreground'],'uncertainties':reply['uncertainties']}}
 
+    if old_control_refs:
+        state['visual_navigation']={'observation':edge['after_observation'],
+            'controls':{cid:rid for rid in region_refs for cid in old_control_refs if cid in records[rid]['controls']},
+            'evidence':'retained controls matched against current after-image'}
+
     previous_state=read(prior/'runtime_state.json') if current.exists() else {}
     sibling('task_routing').advance(records,previous_state,state,source,binding,attempt_ref)
     state['exception']=reply['action_result']['exception']

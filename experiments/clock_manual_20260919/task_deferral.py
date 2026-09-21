@@ -125,6 +125,7 @@ def advance_unfinished(run):
     import uuid
     def mutate(records,state,*args):
         target=selection['region'];state['working_region']=target;state.pop('active_task',None)
+        state.pop('navigation_handoff',None)
         if target not in state.get('interactive_regions',[]):state['deferred_routing_target']=target
         else:state.pop('deferred_routing_target',None)
     discovery.publish(run,'frontier-'+uuid.uuid4().hex,mutate)

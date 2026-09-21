@@ -174,6 +174,7 @@ class Runner:
                 try:
                     result=self.adapters.accept(self.root,self.run,job)
                 except (ValueError,jsonschema.ValidationError) as error:
+                    if getattr(error,'defer_task',False):self.stop(job,str(error))
                     job['error']=diagnostic(error);job['status']='repair'
                     job['history'].append({'call':job['call'],'error':diagnostic(error)})
                     self.save(job);continue

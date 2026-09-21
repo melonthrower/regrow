@@ -70,14 +70,14 @@ def test_task_stage_then_return_with_no_control_and_no_fake_edge():
     assert not m.attach(ROOT,r,s,'menu',base)['action_ready']
 
 
-def test_registered_back_is_reusable_forward_route_not_invented_reverse():
+def test_registered_back_remains_available_but_is_not_fixed_route():
     flow,r,s=fixture();s['interactive_regions']=['middle'];s['working_region']='main'
     r['middle']['actions']['back']={'control':None,'operation':'back','delivery':'executed_receipt_zero','result':{'exception':'none'}}
     r['middle']['transitions'].append({'source_control':None,'target_region':'main','attempt':'back'})
     q=flow.assemble_context(ROOT,r,s,'main')
     assert q['action_ready'] and q['allow_back']
-    assert '系统返回' in q['user_prompt']
-    assert q['navigation_path'][0]['operation']=='back'
+    assert '当前图中尚未记录到达路径' in q['user_prompt']
+    assert not q.get('navigation_path')
 
 
 def test_unregistered_control_in_partial_plan_never_closes_region():

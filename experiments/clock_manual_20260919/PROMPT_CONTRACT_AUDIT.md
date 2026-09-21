@@ -153,3 +153,12 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 085格式修复遗漏纠错proposal.anyOf内嵌的发现/更新Schema，087 Markor0121及Broccoli0160再次HTTP 400。发送层现递归处理这两个新增字段的required，覆盖普通与嵌套请求副本，原始请求不改。没有放宽登记校验或重置纠错次数。
 - 验证：`python -m pytest -q tests/test_stepwise_transport_new_fields.py tests/test_shared_step_repair.py --basetemp artifacts/tmp_tests/nested_strict_20260921/pytest`，14 passed。088两路真实纠错各1HTTP、0GUI成功补结算；087/088合计38HTTP、11GUI，四路暂停、0待结算。实际截图及结果 `records/087_four_continue_20260921/REPORT.md`。
 - 遍历仍有重复无进展：Clock开关同一菜单，Settings重复点击共享对象卡片未变化。本轮未修改任务去重/无进展调度，不宣称遍历已无阻塞或已完成应用。
+
+## 2026-09-21 单步入口交接与重复点击暂挂
+
+- 已投递的single_action入口点击，确认唯一目标区块且来源不再交互时，结算入口任务并切工作区块至目标；保留模型原始结果，框架completion_basis引用实际attempt/目标。目的区块独立清点任务。参数/滚动、准备动作、异常不套用此规则。旧Clock停点通过同一task_routing.advance发布派生快照，未重复GUI。
+- 重复检查覆盖click/tap/double_click，同任务、同控件在相同前后画面已有至少两次未完成尝试时，不因更换控件内坐标放行。结构化RepeatedAttempt直接走既有task_deferral，不再消耗纠错去反复观察同一入口；blocked保留尝试事实，不算完成，调度其他可见待办。input_text原规则保留。
+- 更新报告区块但实际交互清单因uncertain为空、有动作后截图时，回到发现步，不以region_history直接结束。
+- 提示补充单步入口任务范围与正反例，不把整个子区块探索挂到父按钮。
+- 验证：任务交接/重复拦截与自动暂挂、区块任务、纠错、登记、返回语义及deferral共85项聚焦通过；命令为 `python -m pytest -q tests/test_stepwise_task_loop_handoff.py tests/test_stepwise_region_tasks.py tests/test_stepwise_task_correction.py tests/test_region_registration.py tests/test_stepwise_return_semantics.py tests/test_shared_step_repair.py tests/test_stepwise_deferral.py --basetemp artifacts/tmp_tests/task_loops_20260921/confirmed`。同步更正旧测试中“back是固定路径”的过时断言。
+- 实跑089 Clock确实清点菜单任务并点击Screen saver；090 Settings将共享对象卡片暂挂，转去显示身份，打开名称编辑框。Clock仍有独立卡点：屏保投递前画面变化使Back未执行，随后发现边界框超出原图引发纠错；没有将该动作记成功。完整证据保留records/089_task_handoff_continue_20260921和090_no_progress_resume_20260921。

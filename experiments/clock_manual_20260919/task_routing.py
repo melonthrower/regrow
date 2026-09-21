@@ -37,6 +37,24 @@ def advance(records,previous,state,source,binding,attempt):
     state['region_path']=path
     target=previous.get('deferred_routing_target')
     if target and target not in refs:state['deferred_routing_target']=target
+    # A single entry action ends at its observed destination. The destination
+    # owns its own inventory; do not turn opening a menu into testing every item.
+    if binding.get('task_name') and len(refs)==1 and source not in refs:
+        owner=records[binding.get('task_region',source)]
+        task=owner.get('tasks',{}).get(binding['task_name'],{})
+        action=records[source].get('actions',{}).get(attempt,{})
+        if (task.get('task_type')=='single_action' and task.get('status') in ('pending','done')
+                and not binding.get('preparatory_action') and binding.get('task_region',source)==source
+                and task.get('control')==binding.get('control_ref')
+                and action.get('operation') in ('click','tap')
+                and action.get('delivery')=='executed_receipt_zero'
+                and action.get('result',{}).get('exception')=='none'):
+            task['status']='done'
+            task['result_evidence']='入口动作已执行并确认到达「'+records[refs[0]]['name']+'」；区块内部探索由目的区块的任务清单负责。'
+            task['completion_basis']={'attempt':attempt,'destination_region':refs[0],'rule':'single_action_destination_observed'}
+            state['working_region']=refs[0]
+            state.pop('deferred_routing_target',None)
+            state.pop('active_task',None)
     active=previous.get('active_task')
     if binding.get('task_name'):
         active={'region':binding.get('task_region',source),'name':binding['task_name']}

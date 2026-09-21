@@ -240,6 +240,9 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
 
     previous_state=read(prior/'runtime_state.json') if current.exists() else {}
     sibling('task_routing').advance(records,previous_state,state,source,binding,attempt_ref)
+    if reply['action_result']['exception']=='none' and reply['regions'] and not region_refs and edge.get('after_image'):
+        state.update(next_action_mode='discover',phase='awaiting_discovery',discovery_mode='relocate',
+                     pending_frame=edge['after_image'],reason='observed_region_interactivity_unconfirmed')
     state['exception']=reply['action_result']['exception']
     state['recovery_handoff']=reply['action_result'].get('recovery_handoff','')
 

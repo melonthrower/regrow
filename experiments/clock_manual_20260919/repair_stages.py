@@ -94,6 +94,8 @@ def related(run,job):
         if task is not None:
             for rid,r in result.items():
                 ids={task.get('control')} if rid==owner else {c['id'] for c in q.get('backend_candidates',[])}
+                target=(job.get('candidate') or {}).get('target')
+                ids.update(c['id'] for c in q.get('backend_candidates',[]) if c['name']==target)
                 r['controls']={cid:c for cid,c in r['controls'].items() if cid in ids}
                 r['tasks']={name:task} if rid==owner else {}
     return result
@@ -123,7 +125,12 @@ def context(run,job):
     region=records.get(owner,{})
     if job['stage']=='action' and name in region.get('tasks',{}):
         task=region['tasks'][name];control=region['controls'].get(task.get('control'),{})
-        value['失败对象']={'区块':region['name'],'任务':name,'控件':control.get('name'),'依据':'原请求的任务归属和任务控件引用'}
+        value['任务目标']={'区块':region['name'],'任务':name,'控件':control.get('name')}
+        proposal=job.get('candidate') or {}
+        value['失败对象']={**value['任务目标'],'控件':proposal.get('target') or control.get('name'),
+                         '动作':proposal.get('action'),'依据':'被拒绝回复的实际操作对象' if proposal.get('target') else '尚无动作提案，沿用原任务对象'}
+        owners=[r['name'] for r in records.values() if any(c['name']==value['失败对象']['控件'] for c in r['controls'].values())]
+        value['失败对象']['区块']=owners[0] if len(owners)==1 else None
         value['本轮约束']={k:job['request'][k] for k in ('allow_back','allow_input','allow_scroll','region_target','navigation_path') if k in job['request']}
     return value
 

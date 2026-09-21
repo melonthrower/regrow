@@ -32,7 +32,7 @@ def attach(request,records):
             spec=importlib.util.spec_from_file_location('target_match',Path(__file__).with_name('image_match.py'))
             matcher=importlib.util.module_from_spec(spec);spec.loader.exec_module(matcher)
             hit=matcher.locate(candidate['image'],frames[0]);boxes=[]
-            for v in [hit,*hit.get('candidates',[])]:
+            for v in ([hit] if hit.get('accepted') else [hit,*hit.get('candidates',[])]):
                 if v.get('box') and v['box'] not in boxes:boxes.append(v['box'])
             item['整屏候选位置']=boxes
             item['位置说明']='程序找到唯一外观匹配，仍需核对目标' if hit.get('accepted') else '程序未确认唯一位置，请结合目标观察及截图核对'

@@ -1,4 +1,5 @@
 import json
+import pytest
 from tests.test_region_registration import fixture,module,invoke,read_region
 from tests.test_stepwise_region_tasks import tasks
 
@@ -29,7 +30,8 @@ def test_historical_reason_and_recovery_are_explicit():
     assert '目标说明：当前弹窗' not in text
 
 
-def test_normal_none_routes_to_discovery_without_gui(tmp_path,monkeypatch):
+@pytest.mark.parametrize("supplement", [False, True])
+def test_normal_none_routes_to_discovery_without_gui(tmp_path,monkeypatch,supplement):
     from tests.test_stepwise_task_correction import saved
     from tests.test_stepwise_resume_route import ROOT
     from types import SimpleNamespace
@@ -37,6 +39,9 @@ def test_normal_none_routes_to_discovery_without_gui(tmp_path,monkeypatch):
     run,_,_=saved(tmp_path);(run/'run_manifest.json').write_text(json.dumps({'device':'fake','app':'Clock'}))
     monkeypatch.syspath_prepend(str(ROOT));import run_task_step as runner
     q={'stage':'action_selection','action_ready':True}
+    if supplement:
+        frame=tmp_path/'supplement.png';Image.new('RGB',(50,80),'white').save(frame)
+        q['screenshots']=[str(frame)]
     class Transport:
         def save(self):self.ledger.write_text(json.dumps(self.account))
         def screenshot(self,path):Image.new('RGB',(50,80)).save(path)
@@ -49,7 +54,7 @@ def test_normal_none_routes_to_discovery_without_gui(tmp_path,monkeypatch):
     monkeypatch.setattr(runner.step_repair,'Runner',lambda *args:SimpleNamespace(perform=lambda *args:accepted))
     out=tmp_path/'round';runner._run_step(ROOT,run,out)
     state=tasks().helper('discovery_step').load(run)[2]
-    assert state['next_action_mode']=='discover' and state['pending_frame']==str(out/'current.png')
+    assert state['next_action_mode']=='discover' and state['pending_frame']==str(frame if supplement else out/'current.png')
     assert json.loads((out/'result.json').read_text())['status']=='ready_next_round'
     assert not (run/'execution_pending.json').exists()
 

@@ -19,6 +19,11 @@ import step_repair
 import visual_backtrack
 
 
+def system_action_changed(action, before, after):
+    # Waiting permits ongoing rendering. Back only needs the same visible surface.
+    return action=='back' and not visual_backtrack.same_surface(before,after)
+
+
 def _run_step(root,run,out):
     root,run,out=Path(root).resolve(),Path(run).resolve(),Path(out).resolve()
     out.mkdir(parents=True,exist_ok=False)
@@ -109,7 +114,7 @@ def _run_step(root,run,out):
     if binding['status']=='no_action':
         def observe_navigation(records,state,*args):
             state.update(next_action_mode='discover',phase='awaiting_discovery',interactive_regions=[],observation=None,
-                         pending_frame=str(out/'current.png'),correction_context='本次动作未执行，需要补充发现：'+proposal['reason'])
+                         pending_frame=(q.get('screenshots') or q.get('image_refs') or [str(out/'current.png')])[0],correction_context='本次动作未执行，需要补充发现：'+proposal['reason'])
         discovery_step.publish(run,'navigation-observe-'+ref,observe_navigation)
         write_json(out/'result.json',{'status':'ready_next_round','calls':calls,'gui_actions':0});return
     if binding['status']!='matched':
@@ -130,12 +135,8 @@ def _run_step(root,run,out):
         check=bind_action_target(fresh,proposal);write_json(folder/'pre_dispatch_binding.json',check)
         if check['status']!='matched' or check['control_ref']!=binding['control_ref']:
             repair.reject_action(fresh,proposal,ref,'投递前目标定位发生变化；动作尚未执行，请核对当前截图')
-    else:
-        # System back has no control crop; reject a changed frame before delivery.
-        from PIL import Image,ImageChops
-        with Image.open(folder/'before.png') as before,Image.open(folder/'pre_dispatch.png') as after:
-            if before.size!=after.size or ImageChops.difference(before.convert('RGB'),after.convert('RGB')).getbbox():
-                repair.reject_action({**q,'screenshots':[str(folder/'pre_dispatch.png')],'image_refs':[str(folder/'pre_dispatch.png')]},proposal,ref,'投递前画面变化；返回动作尚未执行，请重新核对')
+    elif system_action_changed(proposal['action'],folder/'before.png',folder/'pre_dispatch.png'):
+        repair.reject_action({**q,'screenshots':[str(folder/'pre_dispatch.png')],'image_refs':[str(folder/'pre_dispatch.png')]},proposal,ref,'投递前前景画面变化；返回动作尚未执行，请重新核对')
     try:command_list=commands(proposal)  # Validate platform support before charging or tapping.
     except ValueError as error:
         write_json(out/'result.json',{'status':'unsupported_action','reason':str(error),'calls':calls,'gui_actions':0})

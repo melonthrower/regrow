@@ -379,3 +379,8 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 
 - 任务生成与结果核对统一：通用同类枚举任务确认选择方式、代表值反馈和适用条件即可done，保存已见值并说明未穷尽；不默认搜集全部名称。明确数值边界、不同交互类型或尚未取得的选择反馈仍需验证，不能套用提前结束。
 - 验证：tests/test_stepwise_region_tasks.py、tests/test_region_function_inventory.py，33通过；日志artifacts/tmp_tests/clock_goal_20260921/parameter-boundary-tests.log。records/150_parameter_boundary_20260921重用a0090真实选择前后截图调用Luna0435，输出parameter done；框架仅以a0090证据结算所属参数任务，保留当前0434观察和全部实际动作，没有回滚UI位置，1HTTP/0GUI。
+
+## 2026-09-21 设备级设置入口的范围线索
+
+- 151实跑7HTTP/3GUI、3轮后暂停：a0092取消时区选择器，a0093打开Change date & time进入com.android.settings；0439正确external_app且不登记外部区块，0440返回、0441确认恢复Clock Settings、0442发现。旧任务生成漏掉设备级作用范围线索，未能避免这次外跳。
+- 任务提示补充设备级时间/网络/权限/默认应用与应用对象局部配置的区别，按用途与说明判断，不按关键词拦截。records/152_device_scope_20260921使用首次Settings任务请求0352及旧截图，Luna0443将Change date & time=record，同时保留Style/Home time zone/Silence after/Snooze/volume探索，1HTTP/0GUI，不覆写当前图。测试tests/test_stepwise_external_scope.py通过，日志artifacts/tmp_tests/clock_goal_20260921/device-scope-tests.log。

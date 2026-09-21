@@ -423,3 +423,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 163实跑8HTTP/3GUI、3轮后暂停，进程退出：a0122滚动一次同类声音列表即done；a0123滚回Argon准备已有预览任务；a0124点击预览图标后图标消失且选中保留，任务done，音频未确认。0530却把已有任务对象重新可见作为task_review_reason，额外触发0531任务清点；0533又把该任务的完成反馈作为重新清点原因。
 - 更新手册与region_identity输出字段说明明确：本轮已有任务对象重新可见或待反馈不等于缺少任务；仅未覆盖的新操作方式才请求清点。未改校验或按名称忽略模型报告。
 - 验证：164保存帧复核0530→Luna0534，task_review_reason为空且任务pending；0533→0535，review为空且任务done；两例均通过schema和更新路由校验，2HTTP/0GUI。仅移除当前0533这条有复核依据的多余review，独立派生快照保留所有动作、任务和UI观察，Timer sound登记任务完成。9项聚焦通过：`python -m pytest -q tests/test_stepwise_update_visibility.py tests/test_stepwise_region_recall.py --basetemp artifacts/tmp_tests/clock_goal_20260921/task-review-tests`；日志在records/164_task_review_20260921。新提示尚待后续真实连续运行验证，整体遍历未完成。
+
+## 2026-09-21 父任务滚动同步核对来源区块滚动任务
+
+- 165完成Timer sound功能整理后调度Home time zone的未完成滚动任务，a0125先返回Settings；3HTTP/1GUI、1轮后监督暂停。历史a0088/a0089已在该时区列表为父参数任务滚动，但related_task_results原来仅支持有控件的click/tap/input_text，来源区块滚动待办未被披露核对，形成无必要重访。
+- 共用关联任务机制扩展到实际来源区块的scroll候选；更新提交传入真实dispatch动作，校验来源区块、无控件归属、任务类型和动作一致。仍由Luna逐项报告观察证据，不按存在任意滚动自动完成，其他控件任务不受影响。
+- 验证：新增回归先失败（滚动候选为空）后通过；`python -m pytest -q tests/test_stepwise_related_results.py tests/test_stepwise_update_visibility.py tests/test_region_registration.py --basetemp artifacts/tmp_tests/clock_goal_20260921/related-scroll-green`，40通过，日志在records/166_related_scroll_20260921。真实a0088保存帧Luna0539复核确认后续同类结构、无新增入口，schema/路由/关联登记校验通过，1HTTP/0GUI；只发布这项滚动任务的结算，不改当前UI、其他任务或原动作回复。新分支未来现场执行仍待观察。

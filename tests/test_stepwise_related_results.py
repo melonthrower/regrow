@@ -57,3 +57,18 @@ def test_parameter_can_share_observed_result_with_parameter_facts():
     assert t['findings']['可选值']['source']['attempt']=='a'
     assert t['completion_basis']['source_call']=='call'
     assert r['tasks']['刻度反馈']['status']=='pending'
+
+
+def test_region_scroll_can_settle_related_scroll_goal_but_not_other_operations():
+    m=mod('related_task_results');r=region()
+    r['tasks']['列表调查']={'control':None,'handling':'explore','status':'pending','task_type':'scroll','action':'scroll','reason':'确认后续结构','attempts':[]}
+    assert [t['name'] for t in m.candidates(r,None,'scroll',None)]==['列表调查']
+    assert m.candidates(r,None,'scroll','列表调查')==[]
+    assert m.candidates(r,None,'back',None)==[]
+    reply={'action_result':{'exception':'none'},'related_task_results':[{'name':'列表调查','evidence':'滚动后仍为相同选项结构，无新增入口','findings':[]}]}
+    for binding,operation in [({'region_ref':'other','control_ref':None},'scroll'),({'region_ref':'r','control_ref':None},'back')]:
+        with pytest.raises(ValueError):m.apply(r,binding,reply,'a','call',['列表调查'],operation=operation)
+    m.apply(r,{'region_ref':'r','control_ref':None},reply,'a','call',['列表调查'],operation='scroll')
+    assert r['tasks']['列表调查']['status']=='done'
+    assert r['tasks']['列表调查']['attempts']==['a']
+    assert r['tasks']['字段参数']['status']=='pending'

@@ -216,7 +216,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
                 owner['transitions'].append(relation)
                 records[target]['reached_by'].append({'source_region':source,'source_control':control,'attempt':attempt_ref})
     sibling('region_tasks').settle_task(records[binding.get('task_region',source)],binding,reply,attempt_ref)
-    sibling('related_task_results').apply(owner,binding,reply,attempt_ref,call_ref,request.get('related_task_names',[]))
+    sibling('related_task_results').apply(owner,binding,reply,attempt_ref,call_ref,request.get('related_task_names',[]),operation=dispatch.get('action',{}).get('action'))
     flow.index_actions(records)
     attach_execution(records,run)
     for region in records.values():

@@ -18,7 +18,7 @@ def request(root,snapshot,records,state):
     functions=tasks.helper('region_functions')
     if tasks.coverage(region)['complete'] and functions.supported_tasks(region) and not functions.review_current(region):
         return functions.request(root,region,state)
-    if (region.get('task_inventory') and not region['task_inventory'].get('review')) or not region.get('actions') or region.get('registration_gaps'):return None
+    if (region.get('task_inventory') and not region['task_inventory'].get('review')) or region.get('registration_gaps'):return None
     observations=region.get('observations',[])
     if not observations or not observations[-1].get('controls_complete'):return None
     observed=observations[-1];source=observed.get('source_image')

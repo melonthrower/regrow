@@ -429,3 +429,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 165完成Timer sound功能整理后调度Home time zone的未完成滚动任务，a0125先返回Settings；3HTTP/1GUI、1轮后监督暂停。历史a0088/a0089已在该时区列表为父参数任务滚动，但related_task_results原来仅支持有控件的click/tap/input_text，来源区块滚动待办未被披露核对，形成无必要重访。
 - 共用关联任务机制扩展到实际来源区块的scroll候选；更新提交传入真实dispatch动作，校验来源区块、无控件归属、任务类型和动作一致。仍由Luna逐项报告观察证据，不按存在任意滚动自动完成，其他控件任务不受影响。
 - 验证：新增回归先失败（滚动候选为空）后通过；`python -m pytest -q tests/test_stepwise_related_results.py tests/test_stepwise_update_visibility.py tests/test_region_registration.py --basetemp artifacts/tmp_tests/clock_goal_20260921/related-scroll-green`，40通过，日志在records/166_related_scroll_20260921。真实a0088保存帧Luna0539复核确认后续同类结构、无新增入口，schema/路由/关联登记校验通过，1HTTP/0GUI；只发布这项滚动任务的结算，不改当前UI、其他任务或原动作回复。新分支未来现场执行仍待观察。
+
+## 2026-09-21 未操作过的完整历史区块也可先清点
+
+- 167调度无任务清单的Analog Clock小组件提示，a0126从Settings返回Clock后提示不在；视觉回溯未投递，0543/0544重新发现，0545提出滚动找提示但未执行。7HTTP/1GUI、3轮后监督暂停并确认进程退出。historical_inventory错误要求已有actions，排除了完整观察但从未点击的提示区块，导致先导航再判断是否需探索。
+- 删除已有动作这个前提，复用原历史清点机制；仍要求最后观察controls_complete、可用截图、无登记缺口，既有清单沿原规则不重报。历史材料不改变当前定位，部分清单不能冒充完整。
+- 验证：新增无历史动作/不完整观察对照回归，修改前失败；`python -m pytest -q tests/test_stepwise_historical_inventory.py tests/test_stepwise_region_tasks.py --basetemp artifacts/tmp_tests/clock_goal_20260921/unacted-green`，19通过。168调用实际新机制，使用0374真实历史图，Luna0547将Try now按添加Home screen小组件的外跳线索record；1HTTP/0GUI，经原commit_plan登记且保持当前观察。无需新增针对应用名称规则或删除历史区块。新路径完整自动调度效果继续实跑，不宣称全图完成。

@@ -50,3 +50,17 @@ def test_historical_commit_does_not_require_current_observation(tmp_path):
     _,registered,after=d.load(run)
     assert registered[q['source']['region']]['task_inventory']['inventory']=='complete'
     assert after['observation'] is None and after['interactive_regions']==[]
+
+
+def test_complete_saved_region_needs_no_prior_action_to_plan(tmp_path):
+    m=mod('historical_inventory');_,records,state=fixture();rid='menu'
+    frame=tmp_path/'frame.png';frame.write_bytes(b'image')
+    records[rid]['actions']={}
+    records[rid]['observations']=[{'source_image':str(frame),'controls_complete':True,'evidence':{'observation':'old'}}]
+    state['working_region']=rid;state['interactive_regions']=['middle']
+    before=deepcopy(state)
+    q=m.request(ROOT,tmp_path,records,state)
+    assert q is not None and q['stage']=='task_proposal'
+    assert q['screenshots']==[str(frame)] and state==before
+    records[rid]['observations'][0]['controls_complete']=False
+    assert m.request(ROOT,tmp_path,records,state) is None

@@ -524,3 +524,12 @@ visual_backtrack在同一导航入口中，从已有路径末端向前检查后�
 动作动态prompt新增“后续入口参考”：按钮名称、所属区块、外观、已知去向、是否已有当前定位。历史参考不自动进入backend_candidates；Luna可使用当前已有定位入口，不明则none请求发现。当前固定手册同步说明路径并非必做顺序，新来源/新落点仍走普通登记。
 
 验证：37项跳步、原回溯、导航提示、输入衔接、发现和手册测试通过；补充前景区块匹配/失败边不重试后9项跳步测试通过（两轮共39个不同用例）。Broccoli 063真实保存帧中，已打开抽屉的Categories匹配成功，主页被拒；从原图生成两步导航请求，后续Categories的参考行可读，未加入当前候选。0新增模型调用、0GUI；没有宣称实机跳步已验收。证据records/066_navigation_shortcut_20260921_01，测试及初始状态artifacts/tmp_tests/navigation_shortcut_20260921。
+
+
+## 无已知回程留在正常发现流程（2026-09-21）
+
+修正discovery_step.schedule_local_inspection遗漏的旧分支：目标不在当前前景、图无路径且多个区块可交互时，不再设置review_result/no_known_route。沿用单区块局部识别，在已确认可交互清单中选择第一个区块检查控件，清除旧required_control，保留working_region和真实截图。控件识别完成后交原动作导航；新动作效果仍经更新登记。目标已可见或存在已知路线时原优先级不变；没有可见区块则留在重定位，不能凭路径缺失宣称应用异常。
+
+验证覆盖：34项离线测试通过，其中新增缺路径/多区块调度及stage driver→局部发现→正常动作请求衔接用例（修复前失败）。Broccoli 067原断点续接、冻结本轮源码：0026重定位→0027局部观察→0028任务→0029点击Categories菜单→0030/0031更新纠错并登记；后续进入Support、打开菜单，再经0037纠错请求补观察、0038局部定位、0039点击Seasonal calendar、0040更新。共15次HTTP、4次GUI点击、4次成功更新、0次异常恢复调用。原Recipes工作区块保留，当前区块待办优先，因此没有声称已返回Recipes或完成全应用探索。
+
+第三轮生成task_blocked且needs_task_inspection=true属于待补定位，不等同纠错耗尽；追加第四轮已验证可自动补观察并继续。总请求上限仍18次，实际15次后监督停止验证；当前mode=explore，下一请求action_selection，无未结算动作。两次列表代表项纠错和一次补观察转交如实保留，本次未修改它们的策略。证据records/068_no_route_discovery_20260921_01；离线命令和日志artifacts/tmp_tests/no_route_discovery_20260921。原框架未改。

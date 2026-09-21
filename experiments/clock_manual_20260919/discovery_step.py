@@ -218,10 +218,13 @@ def schedule_local_inspection(records,state):
         state['inspection_region']=target;state.pop('required_control',None)
     elif route:
         state['inspection_region']=route[0]['source_region'];state['required_control']=route[0]['source_control']
-    elif len(refs)==1:
+    elif refs:
+        # Missing graph edges are normal exploration. Inspect one current Region
+        # before offering its controls to the ordinary navigation action step.
         state['inspection_region']=refs[0];state.pop('required_control',None)
     else:
-        state.update(next_action_mode='review_result',reason='no_known_route');return
+        state.pop('inspection_region',None);state.pop('required_control',None)
+        state['discovery_mode']='relocate'
     state.update(next_action_mode='discover',reason='locate_local_controls',phase='awaiting_discovery')
 
 

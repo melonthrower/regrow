@@ -506,3 +506,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 任务结算允许来源/控件与任务相符、非准备动作、确已执行的single_action在blocking_popup下done；参数任务/准备动作/其他异常仍不套用。异常保持blocking_popup独立进入恢复，不要求伪写none。任务提示同步澄清“任务目标依赖的异常”和入口直接结果。
 - 恢复提示明确：无必须授予的新权限请求，优先明确拒绝/暂不/取消以继续遍历，不擅自Allow，不撤销已有权限；无法确认拒绝影响时保留stop。
 - 30项相关测试通过（tests/test_stepwise_region_tasks.py、tests/test_stepwise_external_scope.py、tests/test_recovery_discovery.py，basetemp artifacts/tmp_tests/permission_recovery_20260921/green）。原0625截图仅刷新固定提示，0626选择Don’t allow，1HTTP/0GUI。原0623由commit_update重新接受，入口done、异常blocking_popup、mode=recover，区块/动作ID集合不变，旧0624及停止episode保留。证据records/192_permission_recovery_20260921。实际拒绝与恢复效果待下一实跑确认。
+
+## 2026-09-21 导航控件登记与探索任务分开
+- 实跑193的0634将Sleep sounds返回箭头作为“导航”排除；0647正常选择该箭头却不能绑定，0648额外纠错改用系统Back，0649确认回到Bedtime。193已暂停并确认进程退出，共23HTTP/8GUI。
+- 修改发现/更新共同使用的发现手册/交互控件范围.prompt：应用内可见返回、关闭、取消仍登记；是否需要试点交给既有任务清点，纯返回仅record；系统导航不虚构为应用控件。不增加动作或数据字段。
+- 验证：原0634请求保存帧重测0651登记返回箭头，0GUI、不发布图。0650是在确认活动模板前进行的原提示重测，也登记了箭头；因此仅证明新提示本例可用，不能宣称统计改善或旧提示必然失败。两次共2HTTP，证据records/195_navigation_control_registration_20260921。
+- 邻接离线检查：python -m pytest -q tests/test_region_registration.py tests/test_stepwise_region_tasks.py --basetemp artifacts/tmp_tests/navigation_registration_20260921/pytest，41通过。尚未在新现场独立验证返回控件绑定闭环。

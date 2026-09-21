@@ -32,6 +32,7 @@ def update_case(tmp_path):
     dispatch={'source_call':'selection','source_region':'r1','source_control':'c1','action':{'action':'tap'}}
     for n,v in [('binding',binding),('dispatch',dispatch),('receipt',{'exit_code':0})]:(folder/(n+'.json')).write_text(json.dumps(v))
     request=mod('update_step').build_update_request(ROOT,{'目标应用':'Clock'},['action_attempts/a2/before.png','action_attempts/a2/after.png'])
+    source.pop("working_context",None)
     return run,request,source
 
 
@@ -50,7 +51,7 @@ def test_update_resume_repairs_only_result_and_preserves_original_images(tmp_pat
 
 def test_update_supplement_returns_to_update_without_changing_original_frame(tmp_path,monkeypatch):
     run,q,good=update_case(tmp_path);m=repair();bad=deepcopy(good);bad['exploration_update']['entry_name']='wrong'
-    calls=Calls(run,[bad,answer('observe'),strict_reply(),answer('revise',good)])
+    calls=Calls(run,[bad,{**answer('observe'),'blocked_by':'control_not_visible'},strict_reply(),answer('revise',good)])
     runner=m.Runner(ROOT,run,calls,lambda p:shutil.copy2(run/'action_attempts/a2/after.png',p),lambda:6)
     # Pin the visual candidate plan, while retaining real schema/registration/transport artifacts.
     discovery=mod('discovery_step');original_prepare=discovery.prepare
@@ -69,7 +70,7 @@ def test_update_supplement_returns_to_update_without_changing_original_frame(tmp
     assert list(mod('discovery_step').load(run)[1]['r1']['actions'])==['a1','a2']
 
 
-def test_action_binding_failure_revises_without_gui(tmp_path):
+def test_back_label_is_normalized_without_repair(tmp_path):
     from tests.test_stepwise_resume_route import fixture
     flow,records,state=fixture();state['interactive_regions']=['menu']
     q=flow.assemble_context(ROOT,records,state,'menu');q['allow_back']=True
@@ -81,6 +82,7 @@ def test_action_binding_failure_revises_without_gui(tmp_path):
     result=repair().Runner(ROOT,run,calls,None,lambda:6).perform('action',q)
     assert result['result']['binding']['status']=='matched'
     assert result['result']['proposal']['target']=='系统返回'
+    assert len(calls.requests)==1
     assert not (run/'execution_pending.json').exists()
 
 

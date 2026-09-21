@@ -281,26 +281,6 @@
         "additionalProperties": false
       }
     },
-    "working_context": {
-      "type": "object",
-      "properties": {
-        "region_name": {
-          "type": "string"
-        },
-        "preserve_record": {
-          "type": "boolean"
-        },
-        "reason": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "region_name",
-        "preserve_record",
-        "reason"
-      ],
-      "additionalProperties": false
-    },
     "exploration_update": {
       "type": "object",
       "properties": {
@@ -342,7 +322,6 @@
     "uncertainties",
     "action_result",
     "previous_regions",
-    "working_context",
     "exploration_update",
     "handoff_summary"
   ],

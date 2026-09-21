@@ -58,13 +58,13 @@ def test_input_selects_all_before_text(tmp_path,monkeypatch):
     assert sent[2][2]=='text' and receipt['input_mode']=='replace'
 
 
-def test_update_reports_working_and_all_parameter_conflicts_together():
+def test_update_ignores_framework_working_label_and_reports_parameter_conflicts():
     m=mod('registration_diagnostics')
     old={'conditions':['old'],'domain':{'type':'enum'}}
     records={'r':{'name':'原工作区块','controls':{},'tasks':{'搜索':{'findings':{'输入':old,'反馈':old}}}}}
     p={'regions':[],'controls':[],'working_context':{'region_name':'当前区块','preserve_record':True},'task_result':{'findings':[{'name':n,'conditions':['new'],'domain':{'type':'enum'}} for n in ['输入','反馈']]}}
     report=m.collect('update',{},p,records,{'region_ref':'r','working_region':'r','task_name':'搜索'})
-    assert [e['code'] for e in report['errors']]==['working_region','parameter_fact_conflict','parameter_fact_conflict']
+    assert [e['code'] for e in report['errors']]==['parameter_fact_conflict','parameter_fact_conflict']
 
 
 def test_select_all_failure_does_not_type(tmp_path,monkeypatch):

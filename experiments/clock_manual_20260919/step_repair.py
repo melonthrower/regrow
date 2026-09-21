@@ -181,7 +181,6 @@ class Runner:
                     if not reply['reason'].strip():raise ValueError('需要说明修复依据')
                     if (resolution=='revise')!=(reply['proposal'] is not None) or (resolution=='edit_record' and reply['record_edit'] is None) or (resolution not in ('revise','edit_record') and reply['record_edit'] is not None):
                         raise ValueError('修复方式与内容不一致')
-                    if reply['blocked_by']!='none' and resolution not in ('blocked','defer'):raise ValueError('blocked_by仅用于暂挂或阻塞，其他处理填none')
                     if resolution in ('blocked','defer'):
                         job['blocked_by']=reply['blocked_by']
                         self.stop(job,reply['reason'])

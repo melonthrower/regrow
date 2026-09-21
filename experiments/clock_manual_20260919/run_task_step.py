@@ -123,6 +123,10 @@ def _run_step(root,run,out):
     transport.screenshot(folder/'pre_dispatch.png')
     if proposal['action'] in ('tap','click','double_click','long_press','scroll','input_text'):
         fresh={**q,'image_refs':[str(folder/'pre_dispatch.png')],'screenshots':[str(folder/'pre_dispatch.png')]}
+        if binding.get('model_grounded'):
+            from visual_backtrack import same_surface
+            if not same_surface(folder/'before.png',folder/'pre_dispatch.png'):
+                repair.reject_action(fresh,proposal,ref,'投递前画面已变化，需要根据新截图重新选择动作')
         check=bind_action_target(fresh,proposal);write_json(folder/'pre_dispatch_binding.json',check)
         if check['status']!='matched' or check['control_ref']!=binding['control_ref']:
             repair.reject_action(fresh,proposal,ref,'投递前目标定位发生变化；动作尚未执行，请核对当前截图')

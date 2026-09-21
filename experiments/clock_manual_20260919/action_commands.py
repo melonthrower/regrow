@@ -16,17 +16,18 @@ def schema():
 
 
 def normalize(proposal):
-    return {**proposal,'action':{'tap':'click'}.get(proposal['action'],proposal['action'])}
+    p={**proposal,'action':{'tap':'click'}.get(proposal['action'],proposal['action'])}
+    if p['action']=='back':p['target']='系统返回'
+    if p['action']!='input_text':p['text']=None
+    if p['action']!='scroll':p.update(end_x=None,end_y=None)
+    if p['action'] in ('back','wait','none'):p.update(x=None,y=None)
+    return p
 
 
 def validate(proposal):
     import jsonschema
     jsonschema.validate(proposal,schema())
-    kind=proposal['action']
-    if kind in ('none','wait','back') and (proposal['x'] is not None or proposal['y'] is not None):raise ValueError('non-point action coordinates must be null')
-    if kind!='input_text' and proposal['text'] is not None:raise ValueError('text belongs only to input_text')
-    if kind!='scroll' and (proposal['end_x'] is not None or proposal['end_y'] is not None):raise ValueError('endpoints belong only to scroll')
-    commands(proposal)
+    commands(normalize(proposal))
 
 
 def commands(proposal):

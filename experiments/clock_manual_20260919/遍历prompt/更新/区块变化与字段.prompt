@@ -22,7 +22,6 @@ Region是围绕共同功能、共享局部交互上下文的组件。按容器�
 | controls | 增量控件；text为文字，icon_appearance为外观，state为可见状态，possible_operation为功能推测，uncertainty为疑问；bbox和icon_bbox为整体及图标框；previous_name为旧控件名或空字符串 |
 | controls[].region_index | 直接所属区块在本次regions列表中的位置，从0开始，不是持久编号 |
 | previous_regions | 对已有区块逐项填写name、state及evidence，状态见下表 |
-| working_context | region_name保留未结束工作的原区块；preserve_record说明是否保留该记录；reason说明依据，不因暂不可见丢弃记录 |
 | exploration_update | entry_name为本次入口；attempt_status区分executed、not_executed、uncertain，即已执行、未执行、投递情况不明；outcome和evidence记录结果及依据 |
 | excluded | 不纳入清单的对象description及原因reason |
 | uncertainties | 仍待核实的问题列表 |
@@ -31,3 +30,5 @@ Region是围绕共同功能、共享局部交互上下文的组件。按容器�
 previous_regions[].state：retained_interactive表示仍可交互；changed_interactive表示变化后仍可交互；visible_background_blocked表示可见但被接管；not_visible表示本图不可见；uncertain表示无法判断。not_visible不是删除指令。
 
 其他入口进度由程序从记录计算，不另列待探索清单。一次尝试不等于该功能或后续区块全完成。若本轮另提供task_result合同，按下一模块核对指定任务。
+
+工作任务的归属由框架保留，不需要复述working_context；报告实际看到的区块与变化。

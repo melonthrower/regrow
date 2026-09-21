@@ -27,7 +27,7 @@
 
 ## 4. 输出字段
 
-- blocked_by：defer/blocked时说明实际阻塞：blocking_popup（弹窗遮挡）、unexpected_exit（应用异常退出）、external_app（应用之外）、control_not_visible（需重新定位）、review_required（记录冲突待修复）。无阻塞或其他处理填none。前三种进入已有异常恢复流程，不继续操作被遮挡的业务控件。
+- blocked_by：说明本次问题的原因，可与observe、revise等处理方式组合：blocking_popup（弹窗遮挡）、unexpected_exit（应用异常退出）、external_app（应用之外）、control_not_visible（需重新定位）、review_required（记录冲突待修复）。没有这些原因时填none。选择defer/blocked且原因为前三种时，框架进入已有异常恢复。例：control_not_visible与observe表示缺少定位，所以补观察；并不表示截图里一定看不见对象。
   正例：截图出现系统无响应弹窗，暂挂原因填blocking_popup；弹窗解除并重新定位后恢复任务。反例：已看到系统弹窗，却仅写review_required让框架继续点后台控件。
 - reason：具体冲突、证据及选择处理方式的原因。
 - resolution：上表中的一个能力。
@@ -42,7 +42,7 @@
 edit_record的record_edit可以是一个修订对象，也可以是多个同格式对象的数组，框架原子提交整批。字段仍为region/control/field/before/after/evidence。
 - 同一物理对象重复登记：field="merge_into"，control和before为来源控件名称，after为保留的目标名称。完全同名的重复记录可把after也填相同名称，框架保留最早一条并迁移其余引用。不同城市等不同数据实例不能声称为同一个对象而合并。
 - 误登记或不再需要的无历史冗余条目：field="remove"，control和before为控件名称，after为空字符串。带动作或任务引用的记录不允许删除；不能抹掉失败证据。
-- 稳定名称修订仍用field="name"，具体可见数据保留在观察记录中。
+- 稳定名称修订用field="name"；控件说明可用field="description"，before为已提供的控件说明（未登记时为空），不要把区块描述填成控件原值。具体可见数据保留在观察记录中。
 正例：同一个返回箭头被登记三遍，合并后所有历史动作仍保留。反例：把不同城市的真实点击历史合并成一次执行，或删除失败任务伪造完成。
 
 ## 一次处理完整诊断

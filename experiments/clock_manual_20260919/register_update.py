@@ -166,14 +166,12 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     if source not in records or (not ordinary_back and not ordinary_scroll and control not in records[source]['controls']):
         raise ValueError('action source control is missing from its Region')
     owner = records[source]
-    working = unique(records.values(),reply['working_context']['region_name'],lambda r:r['name'])
-    if working['id']!=working_ref or not reply['working_context']['preserve_record']:
-        raise ValueError('working Region changed or was discarded without an accepted mapping')
+    working = records[working_ref]  # Task ownership is framework state, not a model repetition exercise.
     if ordinary_scroll:
         if control is not None or reply['exploration_update']['entry_name']!=owner['name']:
             raise ValueError('invalid Region scroll owner')
     elif ordinary_back:
-        if control is not None or not binding.get('return_to') or reply['exploration_update']['entry_name']!='系统返回':
+        if control is not None or reply['exploration_update']['entry_name']!='系统返回':
             raise ValueError('invalid region-owned return')
     else:
         selected = unique(owner['controls'],reply['exploration_update']['entry_name'],lambda k:label(owner['controls'][k]))

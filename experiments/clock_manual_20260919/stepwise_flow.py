@@ -524,7 +524,7 @@ def _bind_action_target(request, proposal):
     """Conservative linkage to recorded candidates, not a live identity verifier.
 
     Never guess nearest controls or enlarge text boxes into unknown row bounds.
-    Positions must agree with a unique appearance match in the supplied screenshot.
+    Low-confidence image evidence is advisory when it agrees with the model position.
     """
     base = {'region_ref':request['source']['region'],
             'observation_ref':request['source']['observation'], 'control_ref':None,
@@ -532,7 +532,7 @@ def _bind_action_target(request, proposal):
     for key in ('task_name','task_region','task_type','return_to'):
         if key in request['source']:base[key]=request['source'][key]
     if proposal.get('action') == 'back':
-        if request.get('allow_back') and proposal.get('target')=='系统返回' and proposal.get('x') is None and proposal.get('y') is None:
+        if proposal.get('x') is None and proposal.get('y') is None:
             return {**base,'status':'matched','basis':'region-owned return action; verify foreground before delivery'}
         return {**base,'status':'unresolved','reason':'back not allowed for this task'}
     if proposal.get('action') == 'wait':
@@ -540,7 +540,7 @@ def _bind_action_target(request, proposal):
     if proposal.get('action') == 'none':
         return {**base, 'status':'no_action'}
     if proposal.get('action')=='scroll':
-        if not request.get('allow_scroll') or proposal.get('target')!=request.get('region_target'):
+        if not request.get('allow_scroll'):
             return {**base,'status':'unresolved','reason':'scroll is outside the routed task'}
         import importlib.util
         from pathlib import Path
@@ -570,26 +570,38 @@ def _bind_action_target(request, proposal):
     frames=request.get('image_refs',[])
     if len(frames)!=1 or not Path(frames[0]).is_file():
         return {**base,'status':'unresolved','reason':'current screenshot is missing'}
-    hits=[];selected={}
+    from PIL import Image
+    with Image.open(frames[0]) as frame:width,height=frame.size
+    if not (0<=x<width and 0<=y<height):return {**base,'status':'unresolved','reason':'coordinates outside screenshot'}
+    hits=[];selected={};model_grounded=set();diagnostics=[]
     for c in request['backend_candidates']:
         names=[str(c.get(k,'')).strip().casefold() for k in ('name','icon_description')]
         if not target or target not in names:continue
-        if not c.get('image') or not Path(c['image']).is_file():continue
+        if not c.get('image') or not Path(c['image']).is_file():
+            diagnostics.append(c['name']+'：缺少记录图片');continue
         match=matcher.locate(c['image'],frames[0])
+        diagnostics.append(c['name']+'：候选范围'+str(match.get('box'))+'，模型位置'+str((x,y))+'，图片判断'+str(match.get('reason',match.get('accepted'))))
         if not match['accepted']:
             disclosed=request.get('visual_choices',{}).get(c['id'],[])
             alternatives=[v for v in match.get('candidates',[]) if any(v['box']==d['box'] for d in disclosed)
                           and v['box'][0]<=x<v['box'][2] and v['box'][1]<=y<v['box'][3]]
             if len(alternatives)==1 and str(proposal.get('reason','')).strip():
                 hits.append(c);selected[c['id']]=alternatives[0]
+            elif not match.get('candidates') and match.get('box') and str(proposal.get('reason','')).strip():
+                left,top,right,bottom=match['box']
+                if left<=x<right and top<=y<bottom:
+                    hits.append(c);model_grounded.add(c['id'])
             continue
         left,top,right,bottom=match['box']
         if left<=x<right and top<=y<bottom:hits.append(c)
     if len(hits)==1:
         base['region_ref']=hits[0].get('region_ref',base['region_ref'])
+        if hits[0]['id'] in model_grounded:
+            return {**base,'status':'matched','control_ref':hits[0]['id'],'model_grounded':True,
+                    'basis':'model position agrees with low-confidence image candidate; no visual contradiction established'}
         if hits[0]['id'] in selected:
             return {**base,'status':'matched','control_ref':hits[0]['id'],'visual_choice':selected[hits[0]['id']],
                     'basis':'model selected one disclosed appearance candidate; current image reconfirmed its bounds'}
         return {**base,'status':'matched','control_ref':hits[0]['id'],
                 'basis':'exact description and unique crop match in supplied frame; live check still required'}
-    return {**base,'status':'unresolved','reason':'description, image and click position do not uniquely agree'}
+    return {**base,'status':'unresolved','reason':('当前候选表没有目标 '+str(proposal.get('target')) if not diagnostics else '多个登记对象同时符合，需区分身份' if len(hits)>1 else '目标未能对应：'+'；'.join(diagnostics))}

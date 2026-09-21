@@ -15,6 +15,8 @@ def collect(stage,q,p,records,binding=None):
         errors.append(dict(code=code,path=path,object=obj,actual=actual,expected=expected,repair=repair))
     schema=q.get('response_schema')
     if schema:
+        if stage=='update' and 'working_context' not in schema.get('properties',{}):
+            p={k:v for k,v in p.items() if k!='working_context'}
         for e in jsonschema.Draft202012Validator(schema).iter_errors(p):
             add('schema','/'+ '/'.join(map(str,e.absolute_path)),stage,e.instance,e.message,'按该字段格式修订，不修改其他真实证据。')
         if errors:return {'errors':errors,'unchecked':['结构不合格，依赖这些字段的身份、归属和结果校验尚未执行。']}
@@ -91,10 +93,6 @@ def collect(stage,q,p,records,binding=None):
         if p.get('inventory')=='complete' and covered!=set(controls):
             add('inventory_coverage','/operations',region.get('name'),sorted(covered),[c['name'] for k,c in controls.items() if k not in covered],'修订重复记录后覆盖保留控件；未清点完整填写partial并说明缺口。')
     if stage=='update' and binding:
-        rid=binding.get('working_region',binding.get('region_ref'));expected=records.get(rid,{}).get('name')
-        wc=p.get('working_context',{})
-        if wc.get('region_name')!=expected or not wc.get('preserve_record'):
-            add('working_region','/working_context',expected,wc,{'region_name':expected,'preserve_record':True},'保留原工作任务区块；当前可见区块在regions里登记，两者可不同。')
         owner=records.get(binding.get('task_region',binding.get('region_ref')),{});task=owner.get('tasks',{}).get(binding.get('task_name'),{})
         source=records.get(binding.get('region_ref'),{})
         cid=binding.get('control_ref');entry=p.get('exploration_update',{}).get('entry_name')

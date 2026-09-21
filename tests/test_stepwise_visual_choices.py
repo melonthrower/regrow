@@ -34,5 +34,5 @@ def test_correction_envelope_carries_candidates_without_mutating_original(tmp_pa
     corrected=repair.request(ROOT,{'stage':'action','request':q,'history':[],'error':'ambiguous'}, {})
     assert 'visual_choices' not in q
     assert '候选位置' in corrected['user_prompt']
-    assert '不得换成另一个同名对象' in corrected['system_prompt']
+    assert '不能靠同名文字推断功能' in corrected['system_prompt']
     assert len(corrected['original_request']['visual_choices']['c'])==2

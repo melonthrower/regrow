@@ -65,6 +65,7 @@ def accept_candidate(root,run,job):
             raise ValueError('原任务控件缺少已登记的当前定位；请选择observe补定位，提交坐标或改写名称不能代替发现登记')
         q,proposal=helper('step_repair').submission(run,ref)
         jsonschema.validate(proposal,q['response_schema']);helper('action_commands').validate(proposal)
+        proposal=helper('action_commands').normalize(proposal)
         binding=helper('stepwise_flow').bind_action_target(q,proposal)
         if binding['status'] not in ('matched','no_action'):raise ValueError('动作绑定失败：'+binding.get('reason',binding['status']))
         if binding['status']=='matched':
@@ -99,7 +100,7 @@ def related(run,job):
 
 
 def record_capabilities():
-    return ['edit_record：修订区块description或控件name，提供原值、新值和证据。',
+    return ['edit_record：修订区块description或控件name/description，提供原值、新值和证据。',
             'edit_record / merge_into：同一物理控件的重复记录可合并；完全同名可用同名作为来源和目标，迁移历史及任务引用。',
             'edit_record / remove：可删除无动作、任务或跳转引用的误登记控件；已有历史不能直接删除。',
             'revise也可同时填写record_edit和完整proposal；框架在私有快照中检查整批修改，全部通过后一起发布。']
@@ -112,7 +113,7 @@ def context(run,job):
     target=helper('target_observation').describe
     observation=job['request'].get('source',{}).get('observation')
     value={'区块':[{'名称':r['name'],'描述':r['description'],
-                   '控件':[{'名称':c['name'],'视觉描述':c.get('icon_description') or (c.get('observations') or [{}])[-1].get('icon_description',''),'目标观察':target(c,observation),'已登记动作数':len(c.get('action_refs',[]))} for c in r['controls'].values()],
+                   '控件':[{'名称':c['name'],'说明':c.get('description',''),'视觉描述':c.get('icon_description') or (c.get('observations') or [{}])[-1].get('icon_description',''),'目标观察':target(c,observation),'已登记动作数':len(c.get('action_refs',[]))} for c in r['controls'].values()],
                    '任务':[{'名称':n,'入口':r['controls'].get(t.get('control'),{}).get('name',r['name']),
                             '状态':t['status'],'说明':t['reason'],'动作':t.get('action'),'类型':t.get('task_type'),'尝试事实':describe(t,history_records)} for n,t in r.get('tasks',{}).items()]} for r in records.values()],
             '开放能力':['修正本轮完整提案','补充一次观察，之后回原步骤','defer：提议暂挂当前局部问题，框架确认后选择其他已登记独立任务',
@@ -138,7 +139,7 @@ def refresh(root,run,job):
         return helper('region_functions').request(root,records[rid],state)
     if stage=='action':
         q=helper('stepwise_flow').assemble_current_context(root,run)
-        for key in ('region','task_name','task_region','return_to'):
+        for key in ('task_name','task_region'):
             if q.get('source',{}).get(key)!=old.get('source',{}).get(key):raise ValueError('补观察改变了原动作任务；保留原任务等待定位')
         if not q.get('action_ready'):raise ValueError('原动作任务仍未定位')
         frame=state['observation']['image']
@@ -175,13 +176,14 @@ def edit_record(root,run,job,edit):
             else:
                 if not item['after'].strip():raise ValueError('记录修订内容不能为空')
                 if item['control']:
-                    if len(names)!=1 or field!='name':raise ValueError('控件名称修订需要唯一目标')
-                    if any(cid!=names[0] and c['name']==item['after'] for cid,c in r['controls'].items()):raise ValueError('修订会产生重复控件名称')
+                    if len(names)!=1:raise ValueError('控件修订对象不唯一：'+str(names))
+                    if field not in ('name','description'):raise ValueError('控件只支持名称或描述修订')
+                    if field=='name' and any(cid!=names[0] and c['name']==item['after'] for cid,c in r['controls'].items()):raise ValueError('修订会产生重复控件名称')
                     target=r['controls'][names[0]]
                 else:
                     if field!='description':raise ValueError('区块只允许描述修订')
                     target=r
-                if target[field]!=item['before']:raise ValueError('修订原值已变化')
+                if target.get(field,'')!=item['before']:raise ValueError('修订原值已变化')
                 target[field]=item['after']
         helper('register_update').write_json(temp/'record_revision.json',{'source_call':job['call'],'edit':edit})
     helper('discovery_step').publish(run,'record-revision-'+job['call'],mutate)

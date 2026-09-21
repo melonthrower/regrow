@@ -23,3 +23,5 @@
 2026-09-21 续跑072：修正发现→物化边界重复按名称匹配的问题，物化校验复用已验证的内部_matched_id（模型Schema不接受此字段）；同次合并后，保留原请求候选名到保留记录的映射，避免刷新候选表使当前修正提案失效。功能登记对外Schema移除API拒绝的uniqueItems，本地完整Schema与业务去重校验保留。90项聚焦离线通过；命令和日志在artifacts/tmp_tests/stepwise_resolved_identity_20260921/verified2.log。功能流程旧测试回复补齐本已要求的findings字段。真实续跑证据见records/072_four_resume_20260921_01，旧请求/旧失败/执行记录保留，修复续跑另开有来源的新episode。
 
 2026-09-21：目标事实上下文、结构化暂挂恢复与全局未完成区块调度见 [GOAL_CONTEXT_AND_SCHEDULING.md](GOAL_CONTEXT_AND_SCHEDULING.md)。073 保留 Settings 旧证据，按用户要求移除活动任务旧失败关联后续跑；不引入执行版本重试机制。
+
+2026-09-21 约束清理：更新步不再要求模型复述working_context；控件描述允许有依据修订；定位缺口可直接请求observe；低分但与模型坐标一致的视觉候选不再一律拒绝。具体边界与prompt冲突清单见 [PROMPT_CONTRACT_AUDIT.md](PROMPT_CONTRACT_AUDIT.md)。

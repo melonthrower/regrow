@@ -10,6 +10,8 @@ def build_update_request(root, dynamic, screenshots):
     stage = json.loads((pr / '流程/03_结果核对.json').read_text())
     parts = [{'path':p, 'text':(pr / p).read_text()} for p in stage['parts']]
     schema=json.loads((pr / stage['schema']).read_text())
+    schema['properties'].pop('working_context',None)
+    schema['required']=[k for k in schema['required'] if k!='working_context']
     import importlib.util
     spec=importlib.util.spec_from_file_location('control_records',Path(__file__).with_name('control_records.py'));control_records=importlib.util.module_from_spec(spec);spec.loader.exec_module(control_records)
     control_records.extend_schema(schema,required=True)
@@ -40,6 +42,8 @@ def route_update(root, reply, receipt, *, schema=None):
     """
     if schema is None:
         schema = json.loads((Path(root) / '遍历prompt/输出格式/动作后更新.schema').read_text())
+    if 'working_context' not in schema.get('properties',{}):
+        reply={k:v for k,v in reply.items() if k!='working_context'}
     try:
         jsonschema.validate(reply, schema)
     except jsonschema.ValidationError as exc:

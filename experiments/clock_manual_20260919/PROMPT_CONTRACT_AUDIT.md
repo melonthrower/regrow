@@ -321,3 +321,11 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 验证：`python -m pytest -q tests/test_stepwise_related_results.py tests/test_region_registration.py tests/test_stepwise_region_tasks.py --basetemp artifacts/tmp_tests/clock_goal_20260921/related-param-tests-ok`，46通过。测试暴露无关联项、旧区块无tasks时的KeyError，已修为无项目不写任务；失败和通过日志均保留。
 - 0368使用a0073原前后截图复核，明确返回样式菜单选择/切换任务的完成证据及条件事实；通过新快照只补关联任务与原动作a0073，不回滚当前0367观察，不重新点击。records/132_related_parameter_20260921保存请求/回复/指针，0GUI。续跑133另存实跑证据。
 - 实跑133四轮后主动暂停（4HTTP/4GUI）。未重开Style；但“显示秒数”任务仍要求查看Clock主页面反馈。0369/a0075返回Bedtime后，框架两次0HTTP视觉回溯打开菜单、回Settings，0371/a0076又返回Bedtime，0372仍pending。新发现任务归属与验证路径冲突：工作区仍为Settings导致自动回溯抵消模型的跨区块核验意图。此循环尚待修复，不称本轮连续遍历完全成功；records/133_after_related_parameter_20260921保留证据。
+
+## 2026-09-21 进行中的目标不被自动回溯到归属区块
+
+- region_tasks.attach先识别进行中的任务，再决定是否沿视觉回溯返回工作区。已有attempt且pending的单步任务，以及参数/滚动续接任务，可在当前一个或多个交互区块继续选择动作；归属仍留在原区块，结算不转移。未开始的单步任务继续导航到入口，未改真实边与回溯投递校验。
+- 当前候选合并可见区块控件，任务上下文说明归属不是返回指令；保留最近操作及结果，不生成新的目标字段或模型调用。
+- 验证：`python -m pytest -q tests/test_stepwise_goal_context.py tests/test_stepwise_region_tasks.py tests/test_stepwise_resume_route.py tests/test_stepwise_task_loop_handoff.py --basetemp artifacts/tmp_tests/clock_goal_20260921/continuation-tests`，33通过。新增用例修改前失败、修改后通过；未启动任务仍返回原导航请求。
+- 134真实图生成请求：任务仍属于Settings r0024，但实际动作来源为当前Bedtime，候选包含Clock和其他当前入口，navigation_advice/path均不提供自动回原区块指令。保存request.json/user.prompt；尚需后续实跑证明模型导航结果。
+- 实跑135：0373/a0077直接选择当前底部Clock，0374确认进入Clock而非被自动带回Settings；任务仍挂原Settings，Analog页面没有数字秒数，因此结果保留pending，未虚报秒数效果。随后0376拟查看Clock菜单，名称改写导致0377纠错后投递；此名称绑定开销仍待处理。修复已验证跨区块动作路径，不宣称完整核验完成；135仍运行，证据独立保存。

@@ -54,3 +54,20 @@ def test_parameter_continues_across_multiple_visible_regions_instead_of_returnin
     assert q['source']['task_region']=='menu' and q['source']['task_name']=='观察选择结果'
     assert not q.get('navigation_advice') and 'return_to' not in q['source']
     assert {c['region_ref'] for c in q['backend_candidates']}=={'main','middle'}
+
+
+def test_in_flight_goal_overrides_automatic_route_to_its_owner():
+    _,r,s=scenario();task=r['menu']['tasks']['观察选择结果'];task['attempts']=['already_clicked']
+    s.update(active_task={'region':'menu','name':'观察选择结果'},interactive_regions=['main','middle'],visual_navigation=True,deferred_routing_target='menu')
+    r['main']['task_inventory']={'inventory':'complete','controls':list(r['main']['controls'])}
+    q=tasks().attach(ROOT,r,s,'menu',{'navigation_advice':True,'navigation_path':['return to menu']})
+    assert q['source']['task_region']=='menu' and q['source']['task_name']=='观察选择结果'
+    assert not q.get('navigation_advice') and not q.get('navigation_path')
+    assert {c['region_ref'] for c in q['backend_candidates']}=={'main','middle'}
+    assert '已清空内容' in q['user_prompt']
+
+
+def test_unstarted_single_action_still_navigates_to_its_control():
+    _,r,s=scenario();s.update(active_task={'region':'menu','name':'观察选择结果'},interactive_regions=['main'],visual_navigation=True)
+    base={'navigation_advice':True,'navigation_path':['return to menu']}
+    assert tasks().attach(ROOT,r,s,'menu',base)==base

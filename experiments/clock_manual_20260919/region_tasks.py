@@ -144,12 +144,13 @@ def commit_plan(root,run,call):
 def attach(root,records,state,working,base):
     """Route a local obligation or continuation; return to observed entry parent."""
     if state.get('next_action_mode')!='explore':return base
-    if state.get('visual_navigation') and base.get('navigation_advice') and base.get('navigation_path'):return base
     refs=state['interactive_regions']
     rid=refs[0] if len(refs)==1 else (working if working in refs else None)
     active=state.get('active_task')
     continuing=records.get((active or {}).get('region'),{}).get('tasks',{}).get((active or {}).get('name'),{})
-    multi_continuation=rid is None and refs and continuing.get('status')=='pending' and continuing.get('task_type') in ('parameter','scroll')
+    in_progress=continuing.get('status')=='pending' and (bool(continuing.get('attempts')) or continuing.get('task_type') in ('parameter','scroll'))
+    if state.get('visual_navigation') and base.get('navigation_advice') and base.get('navigation_path') and not in_progress:return base
+    multi_continuation=rid is None and refs and in_progress
     if multi_continuation:rid=refs[0]
     if rid is None:return base
     region=records[rid];progress=coverage(region)
@@ -160,7 +161,7 @@ def attach(root,records,state,working,base):
     if active:
         task=records[active['region']].get('tasks',{}).get(active['name'])
         if task and task['status']=='pending':continuation=(active['region'],active['name'],task)
-    if state.get('deferred_routing_target')==working and working not in refs:return base
+    if state.get('deferred_routing_target')==working and working not in refs and not in_progress:return base
     gap=region.get('registration_gaps',{}).get('task_proposal',{})
     if not progress['inventory_complete'] and (not gap or gap.get('recheck_after')):
         q=plan_request(root,records,state,rid);q['progress']=base.get('progress',{});return q
@@ -192,7 +193,7 @@ def attach(root,records,state,working,base):
             name=names[0];task=region['tasks'][name];cid=task['control'];task_region=rid
             if task['handling']=='equivalent':name=task['equivalent_to'];task=region['tasks'][name]
         kind=task.get('task_type','single_action')
-        if rid!=task_region and kind=='single_action':
+        if rid!=task_region and kind=='single_action' and not in_progress:
             q=flow._assemble_action_context(root,records,state,task_region)
             q['pipeline_step']='action'
             return q  # A one-step task cannot silently become another Region's work.
@@ -204,7 +205,7 @@ def attach(root,records,state,working,base):
         images=region.get('observations',[])
         q['region_image']=images[-1].get('image') if images else None
         if rid!=task_region:
-            q['allow_back']=True  # Continuing a parameter goal is not a return-navigation request.
+            q['allow_back']=True  # Task ownership is not a command to return to its Region.
         text,q['context_evidence']=helper('task_action_context').build(records,state,task_region,name,task)
         if rid==task_region and cid in visible:text+='\n当前可见的任务入口：'+region['controls'][cid]['name']
         text+='\n\n'+render(records[task_region],records)

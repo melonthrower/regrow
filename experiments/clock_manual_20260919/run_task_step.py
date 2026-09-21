@@ -27,6 +27,15 @@ def foreground_window(transport):
     return match.group(1) if match else None
 
 
+def window_evidence(window, target):
+    """Expose actual window ownership; system overlays still need visual context."""
+    import re
+    match=re.search(r'\bu\d+\s+([A-Za-z0-9_.]+)/[^\s}]+',window or '')
+    package=match.group(1) if match else None
+    return {'目标应用':target,'前台应用':package,'与目标应用一致':package==target if package else None,
+            '窗口记录':window,'来源':'Android mCurrentFocus；读取失败或不能解析时未知'}
+
+
 def system_action_changed(action, before, after, before_window=None, after_window=None):
     if action!='back':return False
     # Back has no image coordinate. A stable Android window tolerates animations
@@ -183,8 +192,10 @@ def _run_step(root,run,out):
     receipt=flow.execute(lambda p:True)  # Includes the shared 2-second settling wait.
     if receipt['exit_code']!=0:raise ValueError('delivery not confirmed; do not retry')
     transport.screenshot(folder/'after.png')
+    after_window=window_evidence(foreground_window(transport),transport.package)
+    write_json(folder/'after_window.json',after_window)
     owner=records[binding['region_ref']];work=records[binding['working_region']]
-    dynamic={'目标应用':transport.package,'工作区块':work['name'],'实际来源区块':owner['name'],
+    dynamic={'动作后前台应用证据':after_window,'目标应用':transport.package,'工作区块':work['name'],'实际来源区块':owner['name'],
         '实际入口':'系统返回' if proposal['action']=='back' else owner['name'] if proposal['action'] in ('scroll','wait') else owner['controls'][binding['control_ref']]['name'],
         '动作意图':proposal,'实际动作':receipt.get('executed_steps', [proposal]),'回执':receipt,
         '已知区块':[{'name':r['name'],'description':r['description'],'controls':[{'name':c['name']} for c in r['controls'].values()]} for r in records.values()],

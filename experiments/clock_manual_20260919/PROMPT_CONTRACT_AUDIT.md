@@ -291,3 +291,10 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 验证：`python -m pytest -q tests/test_stepwise_external_scope.py tests/test_stepwise_region_tasks.py tests/test_stepwise_historical_inventory.py --basetemp artifacts/tmp_tests/clock_goal_20260921/service-tests`，22通过；日志同目录service-tests.log。服务复核测试先失败后通过。
 - 真实模型0328读取历史提醒弹窗截图，将Cancel待办改为record，0GUI；发布新快照，保留30分钟参数任务完成证据，不更改实际落点。请求、回复、预算和提交指针见records/124_service_scope_20260921。连续实跑125另存证据，不能把此历史复核称为当前屏幕重识别。
 - 实跑125完成2轮、5HTTP/2GUI并暂停，未重开Reminder验证Cancel；0330/a0063点击Bedtime mode，0332/a0064返回Clock。发现新范围缺口：round-0002/selection_window.json明确前台为com.google.android.apps.wellbeing，而0331把它登记成应用内区块；更新请求未披露动作后前台包名。当前已回Clock，外部误登记尚待纠正，此轮不能认定高效遍历整体完成。证据完整保留records/125_after_service_scope_20260921。
+
+## 2026-09-21 更新步披露实际前台应用
+
+- 动作后截图紧接着读取现有mCurrentFocus，保存after_window.json，并向更新步披露窗口、实际包名、与目标一致性；失败保持未知。异常提示解释完整其他应用页面与系统权限/键盘覆盖层的区别，不按包名机械判异常，不硬编码应用名称。
+- 验证：`python -m pytest -q tests/test_stepwise_foreground_evidence.py tests/test_stepwise_review_fixes.py tests/test_region_registration.py --basetemp artifacts/tmp_tests/clock_goal_20260921/foreground-tests-ok`，32通过。最初验证命令误用不存在的test_stepwise_update.py，未执行测试；更正后上述测试通过，日志均保留。新增测试先缺少实现失败，再通过。
+- 历史实图0334模型复核：使用0331原截图和实际返回前保存的Wellbeing窗口证据，正确给出external_app、空regions/controls，0GUI。records/126_foreground_scope_20260921保存完整过程。通过显式新快照纠正a0063结果、单步任务改record_only，移出0331产生的4个外部区块及关联导航边；返回后的0333观察不回滚，a0064原始回执和旧快照保留。此为历史证据复核，不冒称动作后新采样实测。后续实跑127单独验证新采样接线。
+- 实跑127：0335/a0065点击Skip，新增after_window.json实际确认仍为Clock，0336更新正常进入Bedtime主页面；新采样接线已实机验证。共5HTTP/1GUI、3轮后主动暂停，无外部入口重试。另发现task_routing.advance仅len(interactive_regions)==1交接，新内容区+底部导航两区块时仍保留旧工作区，触发一次0GUI失败回溯并重新发现0337/0338、导航功能整理0339；此多区块交接效率缺口待修复，不能宣称遍历已高效完成。

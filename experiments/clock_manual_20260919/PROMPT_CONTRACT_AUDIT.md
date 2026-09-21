@@ -356,3 +356,4 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 140实跑a0082打开菜单后，自动回溯转模型导航丢失visual_navigation标记，任务附加器用菜单未开始的Send feedback任务覆盖前往Settings的目标，a0083误入反馈服务。保留navigation_advice目标；已有执行中的核验任务仍按原连续任务处理，不用路过区块的任务替换导航。
 - 显式旧任务范围复核使用独立提示，要求逐项处理未完成任务；普通增量清点仍允许省略已有项。相同任务所属区块的后续前景观察由运行状态提供，避免仅凭较早权限弹窗结果判断范围。保留旧动作及原始回复，不伪造恢复成功。
 - 验证：guiwalk-android Python运行tests/test_stepwise_goal_context.py、tests/test_stepwise_region_tasks.py、tests/test_stepwise_external_scope.py、tests/test_stepwise_resume_route.py，32通过；日志artifacts/tmp_tests/clock_goal_20260921/nav-scope-tests-final.log。141/0406遗漏复核，142/0407仅排除Help，143/0408结合后续观察排除Send feedback；均保存帧复核、0GUI。新导航行为实跑待144验证。
+- 144实跑完成13HTTP/4GUI、5轮后监督暂停（进程已退出）：0409返回反馈页→0410确认Clock→0411/0412发现，0417/a0084打开菜单，视觉回溯进入Settings，再0420/a0085关闭Automatic home clock，0421登记Home time zone随之禁用及任务done。没有重试Screen saver/反馈入口。仍有开销缺口：0413与0416重复整理Clock功能目录；历史整屏样式变化触发自动回溯转发现。记录在records/144_after_navigation_scope_20260921；本轮验证导航目标和恢复连续性，不代表整体高效遍历完成。

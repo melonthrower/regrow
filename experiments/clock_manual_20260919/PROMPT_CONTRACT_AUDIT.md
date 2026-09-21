@@ -441,3 +441,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 168历史清点完成r0027后，运行状态仍为discover/locate_local_controls。169旧retire_completed_goal只接受explore，继续0548/0549定位已完成的提示；这不是提示任务未结算，而是调度阶段门槛遗漏。
 - 完成目标退休及未完成区块选择允许discover；切目标时清除旧inspection_region/required_control并采用全局重定位，仍保持discover、当前观察未知及待观察帧，不凭旧位置执行动作。恢复/异常阶段不受影响，尚有执行中任务或功能整理未完成仍保留原门槛。
 - 验证：新增真实快照结构回归修改前失败，修改后保留未知位置并切换到未完成区块；`python -m pytest -q tests/test_stepwise_external_scope.py tests/test_stepwise_deferral.py tests/test_stepwise_historical_inventory.py --basetemp artifacts/tmp_tests/clock_goal_20260921/completed-discovery-green`，31通过，日志records/170_completed_discovery_20260921。当前为离线调度验证，加载后的实跑另记。
+
+## 2026-09-21 范围限制先于未知入口探索
+
+- 171实跑5HTTP/2GUI、2轮后监督暂停：a0128打开Wake-up底部面板并交接为r0035，a0129打开唤醒时间选择器；0557正确保留父参数任务pending，尚未取得设置反馈。0555却无证据宣称Bedtime mode settings链接是应用内入口并派发点击，尚未执行该链接。
+- 先补充设备模式/屏幕管理作用范围，172保存帧0558仍以“无执行记录”为由explore，失败记录保留。继而明确范围过滤优先于未知入口探索，不能因入口在应用内就认定目的地也在应用内；未加入名称分支。相同0555材料复测0559将系统模式链接record，同时时间、开关、星期保持explore，未扩大为跳过所有设置。
+- 两次保存帧共2HTTP/0GUI；仅以0559范围依据将原链接任务改record_only，保留scope_history、当前时间选择器观察和其他待办，不宣称链接已执行或实际外跳。`python -m pytest -q tests/test_stepwise_external_scope.py --basetemp artifacts/tmp_tests/clock_goal_20260921/device-mode-scope`，7通过；静态diff检查通过。新范围提示实时泛化仍待继续观察，不将一次成功视为彻底解决。

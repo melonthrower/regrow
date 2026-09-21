@@ -384,3 +384,8 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 
 - 151实跑7HTTP/3GUI、3轮后暂停：a0092取消时区选择器，a0093打开Change date & time进入com.android.settings；0439正确external_app且不登记外部区块，0440返回、0441确认恢复Clock Settings、0442发现。旧任务生成漏掉设备级作用范围线索，未能避免这次外跳。
 - 任务提示补充设备级时间/网络/权限/默认应用与应用对象局部配置的区别，按用途与说明判断，不按关键词拦截。records/152_device_scope_20260921使用首次Settings任务请求0352及旧截图，Luna0443将Change date & time=record，同时保留Style/Home time zone/Silence after/Snooze/volume探索，1HTTP/0GUI，不覆写当前图。测试tests/test_stepwise_external_scope.py通过，日志artifacts/tmp_tests/clock_goal_20260921/device-scope-tests.log。
+
+## 2026-09-21 Settings连续参数实跑
+
+- 153完成19HTTP/8GUI、8轮后监督暂停，进程已退出。a0094/95展开并选择Silence after=15 minutes，0448同时结算父子参数任务；a0096展开Snooze，a0097滚动一次，a0098选30 minutes，0455同时结算父子任务。未重开上述已完成选择器。
+- a0099滚动Settings发现闹钟渐增音量、音量键、周起始日、计时器声音与计时器渐增音量，新增控件仍归r0024并区分两个同名渐增音量用途。a0100调低Alarm volume有明确滑块移动，但0460因缺少数值/范围/步进/音频判pending；a0101调高后0462以同类滑块位移证据判done并保留无数值/音频限制。两次核对完成标准不一致，多一次代表性调整；下一步应在生成/核对提示里明确无数值滑块的观察边界，不虚构数值范围。截图、调用与冻结源码均在records/153_after_device_scope_20260921对应run。

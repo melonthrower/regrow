@@ -106,3 +106,12 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 左图点击区块、右栏查看登记截图和控件；选控件高亮对应边，目标按钮可继续查看关联区块；支持搜索、缩放、原图预览及每10秒读取最新快照。截图接口只按已登记对象解析，限定运行目录内图片，不接受任意文件路径。图操作不执行GUI、模型调用或修改知识。当前启动入口记录在records/082_region_graph_viewer_20260921_01/service.json。
 
 验证：region_graph/progress/launcher三组20项测试通过；真实Chromium对当前Clock图验证区块选择、控件筛选、沿边导航、搜索和图片加载，10节点19关系，0页面异常。证据在artifacts/tmp_tests/region_graph_20260921/browser_result.json与graph.png；未新增遍历动作。
+
+## 2026-09-21 更新步复用区块视觉身份
+
+- `run_task_step` 在动作后截图中调用既有 `image_match`，把区块裁图候选名称、当前位置、分数放入更新动态上下文。位置用于定位，不比较历史整屏或绝对位置。
+- `update_region_matching` 在更新校验与登记前把唯一、像素完全一致的新区块提案改为复用旧区块；同名唯一控件复用旧控件。原始 Luna 回复不改，派生匹配依据及有效提案写入调用目录 `visual_identity.json`。近似匹配仅给 Luna 判断；多个历史身份完全一致时不任意选取。
+- 修复根因：此前更新步只使用名称判断身份，视觉匹配没有接入，导致同一菜单在不同标签页被重复登记。
+- Clock 的 `r0010` 合并回 `r0003`，五项控件引用同步映射、跳转去重；新快照保存修复依据，旧快照和原回复全部保留。证据：`records/083_menu_visual_reuse_20260921/`。本轮没有模型或 GUI 动作；用实际 0166 回复/截图回放登记并检查实时图网页。
+- 不需要重启模拟器、应用或图服务。图读取新快照；当前停止状态下下次启动遍历进程加载新代码。已经运行中的遍历进程需要先暂停再启动，才会加载代码更新。
+- 验证：`python -m pytest -q tests/test_stepwise_update_region_matching.py tests/test_region_registration.py tests/test_stepwise_update_visibility.py tests/test_shared_step_repair.py tests/test_stepwise_pipeline_unblock.py --basetemp artifacts/tmp_tests/update_region_matching_20260921/pytest_final`：59 passed。真实浏览器检查9节点/17条边，控件、跳转、图片加载正常；未启动新一轮 GUI 遍历。

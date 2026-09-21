@@ -47,6 +47,9 @@ def accept_candidate(root,run,job):
     # A record rename changes the task's valid names in this same transaction.
     if job.get('record_edit') and job['stage']=='task_proposal':
         q=deepcopy(q);q['response_schema']=helper('region_tasks').proposal_schema()
+    if job['stage']=='update' and job.get('candidate') is not None:
+        candidate,_=helper('update_region_matching').for_request(run,q,job['candidate'])
+        job={**job,'candidate':candidate}
     if job.get('candidate') is not None:
         helper('registration_diagnostics').check(job['stage'],q,job['candidate'],records,binding)
 

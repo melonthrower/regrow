@@ -84,6 +84,10 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     request_path=run/f'calls/{call_ref}/request.json'
     if request_path.exists():request,reply=sibling('step_repair').submission(run,call_ref)
     else:request={};reply=read(run/f'calls/{call_ref}/response.json')
+    if (run/'knowledge_current.json').exists():
+        reply,identity_audit=sibling('update_region_matching').for_request(run,request,reply)
+        if identity_audit:
+            write_json(run/f'calls/{call_ref}/visual_identity.json',{'matches':identity_audit,'effective_candidate':reply})
     receipt = read(run/f'action_attempts/{attempt_ref}/receipt.json')
     saved_schema=run/f'calls/{call_ref}/response.schema.json'
     branch = sibling('update_step').route_update(root, reply, receipt,

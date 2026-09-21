@@ -178,6 +178,8 @@ def _run_step(root,run,out):
         if binding.get('preparatory_action'):dynamic['准备动作说明']='本动作服务于原单步任务的准备条件；记录实际效果并保留原任务pending，不能把准备完成当作原任务完成。'
         task=records[binding.get('task_region',binding['region_ref'])]['tasks'][binding['task_name']]
         dynamic['任务目标']={'type':task.get('task_type'),'reason':task['reason'],'已有参数发现':task.get('findings',{})}
+    from update_region_matching import candidates
+    dynamic['当前截图视觉匹配到的既有区块']=candidates(records,snapshot,folder/'after.png')
     u=build_update_request(root,dynamic,[str((folder/n).relative_to(run)) for n in ['before.png','after.png']])
     write_json(folder/'update_request.json',u)
     pointer=repair.perform('update',u,attempt)['result']

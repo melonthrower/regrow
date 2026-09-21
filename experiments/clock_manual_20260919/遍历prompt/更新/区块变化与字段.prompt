@@ -39,3 +39,9 @@ previous_regions[].state：retained_interactive表示仍可交互；changed_inte
 为归属引用而需要旧区块行时，可以在regions重列未变化的所属区块或父区块，并用previous_name引用旧名称；这不是创建新区块，无需重报其余控件。仅有一个旧区块且一个控件变化时，regions[0]填写该旧区块，controls[0].region_index填0；若新增子区块，子行parent_index指向重列的旧父区块行。previous_regions仍报告旧区块当前状态。
 字段关系示例（仅展示关联字段，其他必填字段按上表填写）：
 {"regions":[{"name":"搜索区","previous_name":"搜索区","parent_index":null}],"controls":[{"name":"搜索框","previous_name":"搜索框","region_index":0}]}
+
+## 复用视觉相同的区块
+
+动态上下文中的“当前截图视觉匹配到的既有区块”是框架用历史区块裁图在当前整图中寻找的候选。bbox 只表示它现在在哪里，不要求与历史屏幕位置一致。请结合截图确认内容；相同菜单在不同背景、不同位置出现仍可复用原区块名，填写 previous_name。
+
+正例：切换到另一个标签后打开内容相同的溢出菜单，复用“溢出菜单”，不要新建“某标签的溢出菜单”。反例：外框相似但菜单项不同，不能仅凭视觉候选就认定为原区块。登记前框架会自动复用唯一且裁图像素完全相同的旧区块；近似匹配仍需你的判断。

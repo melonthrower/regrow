@@ -245,7 +245,7 @@
         },
         "returns_to_previous": {
           "type": "boolean",
-          "description": "本动作返回进入前的位置，或关闭浮层恢复下方界面；目标依赖打开/进入上下文。固定目标导航或语义未确认时为false"
+          "description": "刚执行的动作是否已返回进入前的位置，或已关闭浮层恢复下方界面。打开菜单/对话框为false，不因之后可关闭而填true；固定目标导航或语义未确认也为false"
         }
       },
       "required": [

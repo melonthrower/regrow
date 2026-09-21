@@ -405,3 +405,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 
 - 0497功能整理回复仅写“时钟样式”，原校验要求完整任务/属性路径，触发0498额外纠错。region_functions.register现在在函数已声明的支持任务内按属性原名称查找；唯一时规范化为完整键，歧义/未知仍拒绝。保留原模型回复，不改变事实来源，不跨无关任务猜测。
 - 验证：tests/test_region_function_inventory.py、tests/test_stepwise_goal_context.py，28通过（含唯一补全及同名歧义拒绝），日志artifacts/tmp_tests/clock_goal_20260921/constraint-name-final.log，新测试修改前失败。records/158_constraint_name_20260921复用0497原回复和0496实际快照，在内存登记成功、约束为完整键，0HTTP/0GUI、不改当前图；新分支尚未实时触发。
+
+## 2026-09-21 返回语义只判断刚执行的动作
+
+- 159实跑13HTTP/4GUI、5轮后监督暂停，进程退出：Settings完成后调度Timer sound，a0117导航进入，a0118打开菜单，a0119关闭；Send feedback/Help未点击。0512把打开菜单误报returns_to_previous=true，导致固定打开边被排除自动导航。原文已有关闭规则，但缺少“以后可关闭不等于本次返回”的方向对照。
+- 更新手册及同字段schema说明统一补充打开false/关闭true的前后图例；不按控件名称硬编码。160保存帧Luna0516/0517分别重放0512打开、0515关闭，返回false/true，schema/路由校验通过，2HTTP/0GUI。独立派生快照只修正a0118返回标记和对应边，保留原0512回复、当前观察和任务。
+- 验证：guiwalk-android Python运行`-m pytest -q tests/test_stepwise_return_semantics.py --basetemp artifacts/tmp_tests/clock_goal_20260921/return-direction-tests`，结果见records/160_return_direction_20260921/tests.log。本轮为真实保存帧复核，不是新GUI打开/关闭验收；连续遍历仍未完成。

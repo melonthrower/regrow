@@ -86,3 +86,26 @@ def test_previously_failed_later_edge_is_not_retried(tmp_path,monkeypatch):
     state['navigation_failed_edges']=['later']
     m.try_step(t,q,run/'current.png')
     assert state['interactive_regions']==['b'] and t.account['gui_started']==1
+
+
+def test_first_edge_reuses_fresh_observation_after_old_surface_changed(tmp_path,monkeypatch):
+    m,run,records,state,t,q=setup(tmp_path,monkeypatch)
+    records['a']['actions']['old'].update(control='c',operation='click',delivery='executed_receipt_zero',result={'status':'observed_effect'})
+    state['observation']['image']=str(run/'current.png')
+    monkeypatch.setattr(m,'same_surface',lambda old,new:'old_before' not in str(old))
+    result=m.try_step(t,q,run/'current.png')
+    assert result['navigation']=='confirmed' and t.account['gui_started']==1
+    saved=json.loads((__import__('pathlib').Path(result['replay'])/'result.json').read_text())
+    assert saved['shortcut_match']['basis']=='current_observed_surface_and_control'
+    assert saved['skipped_attempts']==[]
+
+
+def test_fresh_observation_cannot_authorize_changed_surface_or_unobserved_control(tmp_path,monkeypatch):
+    m,run,records,state,t,q=setup(tmp_path,monkeypatch)
+    records['a']['actions']['old'].update(control='c',operation='click',delivery='executed_receipt_zero',result={'exception':'none'})
+    state['observation']['image']=str(run/'current.png')
+    monkeypatch.setattr(m,'same_surface',lambda old,new:False)
+    assert m.shortcut_match(run,records,state,q['navigation_path'][0],run/'current.png') is None
+    monkeypatch.setattr(m,'same_surface',lambda old,new:'old_before' not in str(old))
+    state['observation']['control_refs']=[]
+    assert m.shortcut_match(run,records,state,q['navigation_path'][0],run/'current.png') is None

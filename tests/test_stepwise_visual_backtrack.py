@@ -87,7 +87,7 @@ def test_known_route_keeps_automatic_priority(monkeypatch):
     module(monkeypatch)
     from region_tasks import attach
     base={'navigation_advice':True,'navigation_path':[{'attempt':'old'}]}
-    assert attach(ROOT,{}, {'next_action_mode':'explore','visual_navigation':{'replay':'active'}},'goal',base) is base
+    assert attach(ROOT,{}, {'next_action_mode':'explore','interactive_regions':['a'],'visual_navigation':{'replay':'active'}},'goal',base) is base
 
 
 def test_runner_auto_route_makes_no_model_call(tmp_path,monkeypatch):

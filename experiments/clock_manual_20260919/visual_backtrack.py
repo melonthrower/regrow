@@ -63,9 +63,12 @@ def shortcut_match(snapshot,records,state,edge,frame):
     source=edge['source_region'];cid=edge.get('source_control')
     if edge.get('operation') not in ('tap','click') or edge['attempt'] in state.get('navigation_failed_edges',[]):return None
     r=records.get(source,{});a=r.get('actions',{}).get(edge['attempt'],{})
+    result=a.get('result',{})
     if (a.get('control')!=cid or a.get('operation') not in ('tap','click')
             or a.get('delivery')!='executed_receipt_zero' or len(a.get('executed_steps',[]))>1
-            or a.get('result',{}).get('exception')!='none' or cid not in r.get('controls',{})):return None
+            or result.get('exception','none')!='none'
+            or not (result.get('exception')=='none' or result.get('status')=='observed_effect')
+            or cid not in r.get('controls',{})):return None
     evidence=a.get('evidence',{});before=evidence.get('before_image')
     if not before or not evidence.get('after_image') or edge['target_region'] not in a.get('interactive_regions',[]):return None
     def path(value):return (snapshot/'regions'/source/value).resolve()
@@ -78,6 +81,10 @@ def shortcut_match(snapshot,records,state,edge,frame):
     if same_surface(before,frame):return {'box':box,'basis':'historical_source_surface','image':str(path(row['image']))}
     # A region seen behind a modal cannot become actionable from one matching icon.
     if source not in state.get('interactive_regions',[]):return None
+    observed=state.get('observation') or {}
+    if (cid in observed.get('control_refs',[]) and observed.get('image')
+            and same_surface(observed['image'],frame)):
+        return {'box':box,'basis':'current_observed_surface_and_control','image':str(path(row['image']))}
     region=next((v for v in reversed(r.get('observations',[]))
                  if v.get('image') and v.get('evidence',{}).get('observation')==evidence.get('before_observation')),None)
     if not region:return None
@@ -103,7 +110,7 @@ def try_step(transport, request, frame):
     folder=run/'navigation_replays'/uuid.uuid4().hex;folder.mkdir(parents=True)
     transport.screenshot(folder/'before.png');frame=folder/'before.png'
     shortcut=None;skipped=[]
-    for index in range(len(path)-1,0,-1):
+    for index in range(len(path)-1,-1,-1):
         match=shortcut_match(snapshot,records,state,path[index],frame)
         if match:
             edge=path[index];shortcut=match;skipped=[e['attempt'] for e in path[:index]];break

@@ -30,11 +30,18 @@ def build_update_request(root, dynamic, screenshots):
         schema['properties']['task_result']['properties']['findings']={'type':'array','items':json.loads((pr/'输出格式/参数发现.schema').read_text())}
         schema['properties']['task_result']['required'].append('findings')
         parts.append({'path':'任务/任务结果核对.prompt','text':(pr/'任务/任务结果核对.prompt').read_text()})
+    related=dynamic.get('同次动作可核对的单步任务',[])
+    if related:
+        names=[t['name'] for t in related]
+        schema['properties']['related_task_results']={'type':'array','items':{'type':'object','properties':{
+            'name':{'type':'string','enum':names},'evidence':{'type':'string'}},'required':['name','evidence'],'additionalProperties':False}}
+        schema['required'].append('related_task_results')
+        parts.append({'path':'任务/同次动作关联结果.prompt','text':(pr/'任务/同次动作关联结果.prompt').read_text()})
     return {'pipeline_step':'update','role':'observation_update', 'stage':stage['stage'],
             'system_prompt':'\n\n'.join(p['text'] for p in parts),
             'user_prompt':json.dumps(dynamic, ensure_ascii=False, indent=2),
             'screenshots':list(screenshots),
-            'response_schema':schema,
+            'response_schema':schema,'related_task_names':[t['name'] for t in related],
             'fixed_parts':parts}
 
 

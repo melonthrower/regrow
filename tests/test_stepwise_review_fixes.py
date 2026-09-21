@@ -55,3 +55,11 @@ def test_back_tolerates_small_clock_change_but_not_replaced_surface(tmp_path,mon
     assert not m.system_action_changed('back',before,after)
     Image.new('RGB',(320,640),'black').save(after)
     assert m.system_action_changed('back',before,after)
+
+
+def test_back_uses_window_identity_despite_dynamic_pixels(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT));import run_task_step as m
+    monkeypatch.setattr(m.visual_backtrack,'same_surface',lambda *args:False)
+    assert not m.system_action_changed('back','before','after','clock-window','clock-window')
+    assert m.system_action_changed('back','before','after','clock-window','dialog-window')
+    assert m.system_action_changed('back','before','after','clock-window',None)

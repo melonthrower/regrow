@@ -19,9 +19,20 @@ import step_repair
 import visual_backtrack
 
 
-def system_action_changed(action, before, after):
-    # Waiting permits ongoing rendering. Back only needs the same visible surface.
-    return action=='back' and not visual_backtrack.same_surface(before,after)
+def foreground_window(transport):
+    import re
+    result=transport.adb(['shell','dumpsys','window'])
+    if result.returncode!=0:return None
+    match=re.search(r'mCurrentFocus=Window\{([^}]+)\}',result.stdout.decode(errors='replace'))
+    return match.group(1) if match else None
+
+
+def system_action_changed(action, before, after, before_window=None, after_window=None):
+    if action!='back':return False
+    # Back has no image coordinate. A stable Android window tolerates animations
+    # and live clocks; changed/unknown windows retain the visual check.
+    if before_window and after_window:return before_window!=after_window
+    return not visual_backtrack.same_surface(before,after)
 
 
 def _run_step(root,run,out):
@@ -32,6 +43,8 @@ def _run_step(root,run,out):
     manifest=read(run/'run_manifest.json');transport.device=manifest['device'];transport.package=manifest['app']
     transport.account={'max_http':6,'max_gui_commands':6,'http_started':0,'gui_started':0,'status':'running'};transport.save()
     write_json(out/'knowledge_before.json',read(run/'knowledge_current.json'))
+    selection_window=foreground_window(transport)
+    write_json(out/'selection_window.json',{'window':selection_window})
     transport.screenshot(out/'current.png')
     calls=[]
     def call(q):
@@ -141,7 +154,7 @@ def _run_step(root,run,out):
         check=bind_action_target(fresh,proposal);write_json(folder/'pre_dispatch_binding.json',check)
         if check['status']!='matched' or check['control_ref']!=binding['control_ref']:
             repair.reject_action(fresh,proposal,ref,'投递前目标定位发生变化；动作尚未执行，请核对当前截图')
-    elif system_action_changed(proposal['action'],folder/'before.png',folder/'pre_dispatch.png'):
+    elif proposal['action']=='back' and system_action_changed(proposal['action'],folder/'before.png',folder/'pre_dispatch.png',selection_window,foreground_window(transport)):
         repair.reject_action({**q,'screenshots':[str(folder/'pre_dispatch.png')],'image_refs':[str(folder/'pre_dispatch.png')]},proposal,ref,'投递前前景画面变化；返回动作尚未执行，请重新核对')
     try:command_list=commands(proposal)  # Validate platform support before charging or tapping.
     except ValueError as error:

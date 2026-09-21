@@ -189,3 +189,8 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 复用083菜单修复的结构化引用迁移方式，新增region_records模块；更新登记解析被合并工作区块引用，已执行来源仍保留。不是基于名称自动认定相同区块。
 - 验证：`python -m pytest -q tests/test_stepwise_region_merge.py tests/test_stepwise_task_correction.py tests/test_region_registration.py`，33通过；日志 `artifacts/tmp_tests/clock_goal_20260921/merge-final.log`。
 - 应用0203已提供的合并编辑，真实库5个Screen saver变为1个，working_region与interactive_regions一致；0模型、0GUI，原回复保留。证据 `records/093_region_merge_20260921/result.json`。旧wait更新仍pending，未声称恢复连续遍历。
+
+## 2026-09-21 动态画面中的系统返回
+- 0204使用原a0029前后图和执行器核查说明完成旧wait登记；未重做动作。093/settled.json保留结算结果。094实跑0205正确选择back，却被屏保时间/位置变化的整屏检查拒绝。
+- 返回无点坐标：动作轮开始读取Android前景窗口身份，投递前同一窗口时允许动态像素变化；窗口变化拒绝，无法获取窗口身份沿原视觉检查。普通坐标动作定位核验、历史视觉回溯均不改变。
+- 验证：`python -m pytest -q tests/test_stepwise_review_fixes.py tests/test_stepwise_task_loop_handoff.py`，10通过，日志 `artifacts/tmp_tests/clock_goal_20260921/back-window.log`。095正在单步实机验证，尚未声称退出成功。

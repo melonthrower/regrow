@@ -55,7 +55,9 @@ def prepare(root,records,state,frame):
         for item in plan['controls']:
             cid=item['control'];c=records[focus]['controls'][cid];label=c['name']
             if sum(x['name']==label for x in records[focus]['controls'].values())>1:label+=f'（候选{len(cnames)+1}）'
-            cnames[label]=cid;controls.append({'名称':label,'视觉匹配':item['match']})
+            cnames[label]=cid;controls.append({'名称':label,
+                '历史外观':next((v['icon_description'] for v in reversed(c.get('observations',[])) if v.get('icon_description')),''),
+                '视觉匹配':item['match']})
     pr=Path(root)/'遍历prompt'
     files=['通用/证据边界.prompt','区块识别/当前表面识别.prompt','区块识别/功能区块划分.prompt',
            '视觉记录/坐标与裁剪.prompt','异常处理/异常识别.prompt','任务/工作区块定位.prompt' if plan['mode']=='local' else '任务/当前区块重定位.prompt']

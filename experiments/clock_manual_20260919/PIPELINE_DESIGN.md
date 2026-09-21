@@ -422,3 +422,11 @@ region_tasks.render 与 repair_stages.context 共用 task_attempt_context.descri
 任务/区块探索任务.prompt明确input_text已包含聚焦点击：可编辑文本框直接提出parameter/input_text任务，观察输入反馈，不额外新建仅聚焦、激活或等键盘的click任务。独立打开输入界面或选择器的按钮仍可探索点击效果。既有点击历史保留，本次不迁移或结算旧任务。
 
 验证：任务提案及输入正例的聚焦离线测试通过；实际plan_request组装包含该固定规则，动作翻译仍为tap后输入。未调用Luna或操作设备，不声明模型遵循效果已实测。证据：artifacts/tmp_tests/input_focus_rule_20260921/。
+
+### 13.13 发现候选统一整屏坐标与身份/功能分离（2026-09-21）
+
+visual_region_locator.matcher在内部裁剪匹配出口一次性将主框及所有候选框映射到整屏；后续发现/动作/纠错直接使用整屏坐标，不再次加减区块偏移。原实现仅转换主框，导致候选保留局部坐标；合成非零横纵偏移、多候选测试已复现并修复。
+
+发现输入为当前局部控件补充已有observations中的最近历史外观，明确其不是当前功能结论。工作区块定位prompt区分可见对象身份和未验证操作效果；多个匹配候选是同一对象的备选位置，不要求全数登记；同一previous_name不重复绑定。位置/身份仍不确定时如实报告，未放宽准入。
+
+21项聚焦离线测试通过，命令及日志见artifacts/tmp_tests/screen_coordinates_20260921。保存城市搜索截图的3次真实Luna调用0078–0080，0GUI：首次重复报uncertain候选，第二次漏目标，第三次补充历史外观后将顶部目标识别same，功能仍未确认。第三次回复在隔离副本通过完整发现登记，目标c0015可见且进入explore；未提交正式图、解除旧pending或验证输入搜索。源与请求证据见records/056_screen_coordinates_20260921_01。

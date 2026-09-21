@@ -17,7 +17,9 @@ def matcher():
   with Image.open(template) as im:reference=np.asarray(im.convert('RGB'))
   with Image.open(path) as im:surface=np.asarray(im.convert('RGB').crop(box))
   result=m._search(reference,surface)
-  if result.get('box'):result['box']=[v+box[i%2] for i,v in enumerate(result['box'])]
+  # One boundary: every outward box uses the full screenshot, including alternatives.
+  for item in [result,*result.get('candidates',[])]:
+   if item.get('box'):item['box']=[v+box[i%2] for i,v in enumerate(item['box'])]
   return result
  return locate
 

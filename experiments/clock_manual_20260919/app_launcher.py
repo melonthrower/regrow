@@ -90,7 +90,7 @@ class ApplicationHub:
             evidence=self.parent/'launcher_events'/uuid.uuid4().hex;evidence.mkdir(parents=True)
             write(evidence/'selection.json',{'app':package,'mode':mode,'run_id':run_id,'app_data_reset':False})
             retained=self.parent/run_id if mode=='resume' else None
-            pending=retained is not None and any((retained/name).exists() for name in ('pending_step.json','execution_pending.json'))
+            pending=retained is not None and any((retained/name).exists() for name in ('pending_step.json','execution_pending.json','visual_navigation_pending.json'))
             if pending:
                 run=retained  # Settle the old step before activation changes the foreground.
             else:

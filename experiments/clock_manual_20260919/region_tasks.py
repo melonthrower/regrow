@@ -121,6 +121,7 @@ def commit_plan(root,run,call):
 def attach(root,records,state,working,base):
     """Route a local obligation or continuation; return to observed entry parent."""
     if state.get('next_action_mode')!='explore':return base
+    if state.get('visual_navigation') and base.get('navigation_advice') and base.get('navigation_path'):return base
     refs=state['interactive_regions']
     rid=refs[0] if len(refs)==1 else (working if working in refs else None)
     if rid is None:return base

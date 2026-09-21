@@ -481,12 +481,18 @@ def assemble_current_context(root, run, region_ref=None):
                 if v['image']:v['image']=str((snapshot/f'regions/{ref}'/v['image']).resolve())
     if state['observation'].get('image'):
         state['observation']['image']=str((run/state['observation']['image']).resolve())
+    import importlib.util
+    nav_spec=importlib.util.spec_from_file_location('visual_backtrack',Path(__file__).with_name('visual_backtrack.py'))
+    navigation=importlib.util.module_from_spec(nav_spec);nav_spec.loader.exec_module(navigation)
+    navigation.project(records,state)
     result=assemble_context(root,records,state,region_ref)
     import importlib.util
     spec=importlib.util.spec_from_file_location('region_tasks',Path(__file__).with_name('region_tasks.py'))
     tasks=importlib.util.module_from_spec(spec);spec.loader.exec_module(tasks)
     result=tasks.attach(root,records,state,region_ref,result)
     tasks.helper('target_observation').attach(result,records)
+    if state.get('navigation_handoff') and result.get('action_ready'):
+        result['user_prompt']=result['dynamic_prompt']=result['user_prompt']+'\n\n自动回溯交接：'+json.dumps(state['navigation_handoff'],ensure_ascii=False)
     result['source']['snapshot']=pointer['snapshot']
     return result
 

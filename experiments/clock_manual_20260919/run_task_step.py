@@ -16,6 +16,7 @@ import region_functions
 import recover_loop
 import progress
 import step_repair
+import visual_backtrack
 
 
 def _run_step(root,run,out):
@@ -55,6 +56,9 @@ def _run_step(root,run,out):
             write_json(out/'result.json',{'status':'updated','calls':calls,'attempt':attempt,'gui_actions':0})
             transport.account['status']='paused_after_update';transport.save();return
         else:raise step_repair.Paused('execution_unconfirmed','已有动作投递记录，但结算证据尚不齐全；禁止重复执行')
+    navigation=visual_backtrack.resume_pending(transport,out/'current.png')
+    if navigation:
+        write_json(out/'result.json',{**navigation,'calls':calls});return
     def route_recovery():
         if discovery_step.load(run)[2].get('next_action_mode') not in ('recover','recover_scope','review_result'):
             return False
@@ -88,6 +92,10 @@ def _run_step(root,run,out):
     if transport.account['max_http']-transport.account['http_started']<2:
         write_json(out/'result.json',{'status':'ready_next_round','calls':calls,'gui_actions':0})
         transport.account['status']='ready_next_round';transport.save();return
+    navigation=visual_backtrack.try_step(transport,q,out/'current.png') if resumed is None else None
+    if navigation:
+        write_json(out/'result.json',{**navigation,'calls':calls})
+        transport.account['status']=navigation['status'];transport.save();return
     q['role']='action_selection'
     accepted=resumed if resumed and resumed['stage']=='action' else repair.perform('action',q)
     result=accepted['result'];q=result['request'];ref=result['call'];proposal=result['proposal'];binding=result['binding']
@@ -95,6 +103,12 @@ def _run_step(root,run,out):
     # Repairs can consume the reserve; never deliver without result-call capacity.
     if transport.account['http_started']>=transport.account['max_http']:
         raise step_repair.Paused('ready_next_round','动作尚未执行，下一轮重新核对目标后继续')
+    if binding['status']=='no_action' and q.get('navigation_advice'):
+        def observe_navigation(records,state,*args):
+            state.update(next_action_mode='discover',phase='awaiting_discovery',interactive_regions=[],observation=None,
+                         pending_frame=str(out/'current.png'),correction_context='导航接管需要补充发现：'+proposal['reason'])
+        discovery_step.publish(run,'navigation-observe-'+ref,observe_navigation)
+        write_json(out/'result.json',{'status':'ready_next_round','calls':calls,'gui_actions':0});return
     if binding['status']!='matched':
         write_json(out/'result.json',{'status':binding['status'],'calls':calls,'gui_actions':0})
         transport.account['status']='paused_'+binding['status'];transport.save();return

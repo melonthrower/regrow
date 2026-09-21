@@ -411,3 +411,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 159实跑13HTTP/4GUI、5轮后监督暂停，进程退出：Settings完成后调度Timer sound，a0117导航进入，a0118打开菜单，a0119关闭；Send feedback/Help未点击。0512把打开菜单误报returns_to_previous=true，导致固定打开边被排除自动导航。原文已有关闭规则，但缺少“以后可关闭不等于本次返回”的方向对照。
 - 更新手册及同字段schema说明统一补充打开false/关闭true的前后图例；不按控件名称硬编码。160保存帧Luna0516/0517分别重放0512打开、0515关闭，返回false/true，schema/路由校验通过，2HTTP/0GUI。独立派生快照只修正a0118返回标记和对应边，保留原0512回复、当前观察和任务。
 - 验证：guiwalk-android Python运行`-m pytest -q tests/test_stepwise_return_semantics.py --basetemp artifacts/tmp_tests/clock_goal_20260921/return-direction-tests`，结果见records/160_return_direction_20260921/tests.log。本轮为真实保存帧复核，不是新GUI打开/关闭验收；连续遍历仍未完成。
+
+## 2026-09-21 自有媒体导入的外跳线索
+
+- 161实跑7HTTP/3GUI、3轮后暂停并确认进程退出：旧0482任务令a0120点击Add new进入DocumentsUI；0519记录external_app，0520/0521返回Clock并确认，0522重新发现，a0121仅选择一个Argon，0524以勾选变化结算代表性选择。没有探索文件列表。外跳真实事实及旧任务均保留。
+- 任务手册补充从设备导入自有媒体可能使用系统选择器，因此无应用内流程证据时record；与应用内新建对象、选择已列出声音区分，不按Add new字样硬编码。
+- 验证：162使用首次0482任务请求及原图，Luna0525将添加新声音record，同时设备声音代表性选择及滚动保持explore，1HTTP/0GUI且不提交历史回复到当前图。`python -m pytest -q tests/test_stepwise_external_scope.py --basetemp artifacts/tmp_tests/clock_goal_20260921/import-scope-tests`，6通过；日志及复核结果在records/162_import_scope_20260921。仅保存帧范围复测，新提示未来实跑效果继续观察。

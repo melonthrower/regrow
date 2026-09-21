@@ -175,10 +175,10 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     binding=sibling('region_records').rewrite(binding,aliases)
     working = records[working_ref]  # Task ownership is framework state, not a model repetition exercise.
     if ordinary_scroll:
-        if control is not None or reply['exploration_update']['entry_name']!=owner['name']:
+        if control is not None:
             raise ValueError('invalid Region scroll owner')
     elif ordinary_back:
-        if control is not None or reply['exploration_update']['entry_name']!='系统返回':
+        if control is not None:
             raise ValueError('invalid region-owned return')
     else:
         selected = unique(owner['controls'],reply['exploration_update']['entry_name'],lambda k:label(owner['controls'][k]))

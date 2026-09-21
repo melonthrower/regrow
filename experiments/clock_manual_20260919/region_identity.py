@@ -82,7 +82,9 @@ def for_request(run,request,reply):
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     snapshot,records,_=module.load(run)
     images=request.get('screenshots',[])
-    return normalize(records,snapshot,Path(run)/images[-1] if images else None,reply)
+    normalized,audit=normalize(records,snapshot,Path(run)/images[-1] if images else None,reply)
+    audit.extend(reuse_list_roles(records,normalized))
+    return normalized,audit
 
 
 def extend_schema(schema):
@@ -161,3 +163,20 @@ def prepare(run,request,reply):
                 ids=[cid for cid,c in region['controls'].items() if c['name']==control['previous_name']]
                 if len(ids)==1:ctx['control_names'][control['previous_name']]=ids[0]
     return request,normalized,audit
+
+
+def reuse_list_roles(records,reply):
+    """A named representative is a list role, not the current row's data value."""
+    audit=[]
+    for c in reply.get('controls',[]):
+        if c.get('previous_name') or not c.get('list_group') or 'identity' in c:continue
+        i=c.get('region_index')
+        if not isinstance(i,int) or not 0<=i<len(reply.get('regions',[])):continue
+        p=reply['regions'][i]
+        owners=[(rid,r) for rid,r in records.items() if p.get('previous_name')==r['name']]
+        if len(owners)!=1:continue
+        rid,r=owners[0];matches=[(cid,old) for cid,old in r['controls'].items() if old['name']==c.get('name')]
+        if len(matches)!=1:continue
+        cid,old=matches[0];c['previous_name']=old['name']
+        audit.append({'proposal':i,'status':'list_role_reused','region':rid,'control':cid,'evidence':'same_named_list_role_in_confirmed_region'})
+    return audit

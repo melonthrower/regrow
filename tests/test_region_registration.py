@@ -348,3 +348,28 @@ def test_parameter_update_keeps_task_owner_separate_from_action_owner(tmp_path):
     assert owner['tasks']['了解标签']['status']=='done'
     assert 'a2' not in owner['actions'] and child['actions']['a2']['control']=='c0003'
     assert owner['tasks']['了解标签']['findings']['标签']['source']['region']=='r0002'
+
+
+def test_region_owned_scroll_uses_binding_not_result_label(tmp_path):
+    m=module();run,g,r=fixture(tmp_path)
+    r['action_result']['exception']='none'
+    r['previous_regions'][0]['state']='retained_interactive'
+    r['regions']=[{'name':'Menu','previous_name':'Menu','parent_index':None,'description':'menu','reason':'visible','bbox':None}]
+    (run/'calls/0001/response.json').write_text(json.dumps(r));invoke(m,run)
+    a=run/'action_attempts/a2';a.mkdir()
+    for n in ('before.png','after.png'):(a/n).write_bytes(b'no crop')
+    (a/'binding.json').write_text(json.dumps({'status':'matched','region_ref':'r1','control_ref':None,'working_region':'r1','return_to':'r1','observation_ref':'o2'}))
+    (a/'dispatch.json').write_text(json.dumps({'source_region':'r1','source_control':None,'source_call':'choice','action':{'action':'scroll','reason':'return'}}))
+    (a/'receipt.json').write_text('{"exit_code":0}')
+    call=run/'calls/0002';call.mkdir()
+    r['regions']=[{'name':'Main','previous_name':'','parent_index':None,'description':'main','reason':'returned','bbox':None}]
+    r['previous_regions'][0]['state']='not_visible'
+    r['exploration_update']['entry_name']='描述性的列表名称'
+    (call/'response.json').write_text(json.dumps(r));(call/'request.json').write_text(json.dumps({'screenshots':['action_attempts/a2/before.png','action_attempts/a2/after.png']}))
+    pointer=m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')
+    owner=read_region(run,pointer)
+    assert owner['actions']['a2']['control'] is None
+    assert owner['actions']['a2']['operation']=='scroll'
+    assert all('a2' not in c['action_refs'] for c in owner['controls'].values())
+    assert any(e['attempt']=='a2' and e['source_control'] is None for e in owner['transitions'])
+    assert m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')==pointer

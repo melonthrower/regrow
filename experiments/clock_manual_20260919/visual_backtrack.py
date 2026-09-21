@@ -58,6 +58,35 @@ def resume_pending(transport, frame):
     return handoff(transport,frame,read(path),'上轮回溯已开始投递但落点未提交，先观察现场，禁止自动重放')
 
 
+def shortcut_match(snapshot,records,state,edge,frame):
+    """A future click needs its historical source surface or an observed foreground owner."""
+    source=edge['source_region'];cid=edge.get('source_control')
+    if edge.get('operation') not in ('tap','click') or edge['attempt'] in state.get('navigation_failed_edges',[]):return None
+    r=records.get(source,{});a=r.get('actions',{}).get(edge['attempt'],{})
+    if (a.get('control')!=cid or a.get('operation') not in ('tap','click')
+            or a.get('delivery')!='executed_receipt_zero' or len(a.get('executed_steps',[]))>1
+            or a.get('result',{}).get('exception')!='none' or cid not in r.get('controls',{})):return None
+    evidence=a.get('evidence',{});before=evidence.get('before_image')
+    if not before or not evidence.get('after_image') or edge['target_region'] not in a.get('interactive_regions',[]):return None
+    def path(value):return (snapshot/'regions'/source/value).resolve()
+    before=path(before)
+    row=next((v for v in reversed(r['controls'][cid]['observations'])
+              if v.get('image') and v.get('evidence',{}).get('observation')==evidence.get('before_observation')),None)
+    if not row:return None
+    box=locate_control(path(row['image']),before,frame)
+    if box is None:return None
+    if same_surface(before,frame):return {'box':box,'basis':'historical_source_surface','image':str(path(row['image']))}
+    # A region seen behind a modal cannot become actionable from one matching icon.
+    if source not in state.get('interactive_regions',[]):return None
+    region=next((v for v in reversed(r.get('observations',[]))
+                 if v.get('image') and v.get('evidence',{}).get('observation')==evidence.get('before_observation')),None)
+    if not region:return None
+    region_box=locate_control(path(region['image']),before,frame)
+    if region_box and region_box[0]<=box[0]<box[2]<=region_box[2] and region_box[1]<=box[1]<box[3]<=region_box[3]:
+        return {'box':box,'basis':'observed_foreground_region_and_control','image':str(path(row['image']))}
+    return None
+
+
 def try_step(transport, request, frame):
     if not request.get('navigation_advice') and not (request.get('allow_back') and request.get('source',{}).get('return_to')):return None
     run=transport.run;snapshot,records,state=discovery.load(run)
@@ -65,32 +94,39 @@ def try_step(transport, request, frame):
     path=request.get('navigation_path') or shortest_known_path(records,state,request['source'].get('return_to') or request['source']['working_region'],require_control=False)
     if not path:return None
     edge=path[0]
-    if edge['attempt'] in state.get('navigation_failed_edges',[]):return None
     if state.get('next_action_mode')!='explore':return None
     if transport.account['gui_started']>=transport.account['max_gui_commands']:
         return {'status':'ready_next_round','navigation':'budget_pause','gui_actions':0}
     progress.detail('自动视觉回溯：复用已登记跳转，失败后交给Luna')
     folder=run/'navigation_replays'/uuid.uuid4().hex;folder.mkdir(parents=True)
+    transport.screenshot(folder/'before.png');frame=folder/'before.png'
+    shortcut=None;skipped=[]
+    for index in range(len(path)-1,0,-1):
+        match=shortcut_match(snapshot,records,state,path[index],frame)
+        if match:
+            edge=path[index];shortcut=match;skipped=[e['attempt'] for e in path[:index]];break
+    if edge['attempt'] in state.get('navigation_failed_edges',[]):return None
     source=edge['source_region'];action=records[source]['actions'][edge['attempt']]
     def resolve(path):return (snapshot/'regions'/source/path).resolve() if path else None
     before=resolve(action.get('evidence',{}).get('before_image'));after=resolve(action.get('evidence',{}).get('after_image'))
-    event={'edge':edge,'status':'not_executed','goal':request['source'].get('return_to') or request['source']['working_region'],'folder':str(folder)}
+    event={'edge':edge,'status':'not_executed','goal':request['source'].get('return_to') or request['source']['working_region'],'folder':str(folder),'skipped_attempts':skipped,'shortcut_match':shortcut}
     def fail(reason):
         write_json(folder/'result.json',{**event,'reason':reason})
         return handoff(transport,frame,event,reason)
-    transport.screenshot(folder/'before.png');frame=folder/'before.png'
-    if not before or not after or not same_surface(before,frame):return fail('当前画面与历史动作来源不匹配，动作未执行')
+    if not before or not after or (not shortcut and not same_surface(before,frame)):return fail('当前画面与历史动作来源不匹配，动作未执行')
     proposal={'action':'back' if edge['operation']=='back' else 'click','target':'系统返回','x':None,'y':None,
               'text':None,'end_x':None,'end_y':None,'reason':'复用图中已验证导航边'}
     if proposal['action']=='click':
         control=records[source]['controls'][edge['source_control']]
-        row=next((v for v in reversed(control['observations']) if v.get('image')),None)
+        row={'image':shortcut['image']} if shortcut else next((v for v in reversed(control['observations']) if v.get('image')),None)
         box=locate_control(resolve(row['image']),before,frame) if row else None
         if box is None:return fail('历史入口无法按外观和相对位置唯一定位，动作未执行')
         proposal.update(target=control['name'],x=(box[0]+box[2])//2,y=(box[1]+box[3])//2)
     write_json(folder/'proposal.json',proposal)
     transport.screenshot(folder/'pre_dispatch.png');frame=folder/'pre_dispatch.png'
-    if not same_surface(before,frame):return fail('投递前画面变化，动作未执行')
+    if shortcut:
+        if not shortcut_match(snapshot,records,state,edge,frame):return fail('投递前后续入口依据发生变化，动作未执行')
+    elif not same_surface(before,frame):return fail('投递前画面变化，动作未执行')
     if proposal['action']=='click':
         box=locate_control(resolve(row['image']),before,frame)
         if box is None or not(box[0]<=proposal['x']<box[2] and box[1]<=proposal['y']<box[3]):return fail('投递前入口位置变化，动作未执行')

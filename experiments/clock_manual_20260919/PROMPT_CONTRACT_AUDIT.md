@@ -84,3 +84,5 @@
 
 实跑078进一步定位：retained_interactive图片匹配后只加入control_refs，未向动作绑定披露对应观察证据，造成“已定位但候选为空”。现将已匹配证据交给同一运行期视觉投影；目标补匹配也以实际backend候选为准。补观察自身的登记失败改走发现步纠错，使用原发现schema，接受后返回原任务，避免用动作schema修复发现错误。子步骤有独立持久指针但共享HTTP预算，暂停可续接；不重发GUI。目标调度同时清理过期导航交接。
 追加验证112项通过，日志 `artifacts/tmp_tests/pipeline_unblock_20260921/final3.log`；含补观察错误归属与保留区块匹配证据传递测试。
+
+079实跑：补观察可在发现格式下纠正，Broccoli已探索Demo recipe并完成外部恢复。Clock/Markor的更新纠错提出正确list_group字段修改，却被误送已入库记录接口；现将对象、原值与被拒提案唯一匹配的name/description/list_group修订先应用于待接受提案，保存effective_candidate及effective_request，原始回复不改。完整提案仍走原登记校验；不能据此改写动作历史。已blocked且上一回复为这种可解析修订时，无新增模型调用直接恢复accept，保留原计数。提示明确区分待接受提案与已入库记录。114项聚焦检查通过；Clock0145、Markor0078实际回复离线回放后完整诊断errors/unchecked均为空（`artifacts/tmp_tests/pipeline_unblock_20260921/replay_real_edits.py`），真实续跑另记080。

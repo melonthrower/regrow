@@ -262,3 +262,29 @@ def observe_registered(runner,job):
     job['request']=refresh(runner.root,runner.run,job)
     job.pop('requires_observation',None)
     job['error']='补充定位已登记；使用刷新后的候选继续原任务。'
+
+
+def edit_proposal(run,job,edits):
+    """Apply matching field edits to an uncommitted proposal before publishing it."""
+    if job['stage'] not in ('discovery','update'):return False
+    candidate=deepcopy(job.get('candidate') or {})
+    if not candidate.get('regions'):return False
+    for edit in edits if isinstance(edits,list) else [edits]:
+        if not edit or edit['field'] not in ('name','description','list_group') or not edit['evidence'].strip():return False
+        matches=[(i,r) for i,r in enumerate(candidate['regions']) if r['name']==edit['region']]
+        if len(matches)!=1:return False
+        index,region=matches[0]
+        if edit['control']:
+            targets=[c for c in candidate.get('controls',[]) if c['region_index']==index and c.get('name',c.get('text'))==edit['control']]
+        else:
+            if edit['field']=='list_group':return False
+            targets=[region]
+        if len(targets)!=1 or targets[0].get(edit['field'],'')!=edit['before']:return False
+        if edit['field']!='list_group' and not edit['after'].strip():return False
+        targets[0][edit['field']]=edit['after']
+    folder=Path(run)/'calls'/job['call']
+    helper('register_update').write_json(folder/'effective_candidate.json',candidate)
+    helper('register_update').write_json(folder/'effective_request.json',job['request'])
+    job.update(candidate=candidate,status='accept',record_edit=None)
+    job['history'].append({'call':job['call'],'framework':'修订对象尚未入库，将字段修订应用到待接受提案；原回复保留'})
+    return True

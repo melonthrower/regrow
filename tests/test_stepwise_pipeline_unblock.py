@@ -131,3 +131,21 @@ def test_retained_match_is_exposed_to_action_binding(tmp_path,monkeypatch):
     assert state['observation']['control_refs']==['c1']
     assert state['visual_navigation']['controls']=={'c1':'r1'}
     assert state['visual_navigation']['observation']==state['observation']['id']
+
+
+@pytest.mark.parametrize('stored_name',['New region','Menu'])
+def test_field_edit_of_rejected_proposal_is_normalized_without_model_retry(tmp_path,stored_name):
+    run,q,good=saved(tmp_path);m=repair();stages=mod('repair_stages')
+    candidate={'regions':[{'name':stored_name}], 'controls':[{'region_index':0,'name':'Policy','list_group':'bad'}]}
+    edits={'region':stored_name,'control':'Policy','field':'list_group','before':'bad','after':'','evidence':'different functions'}
+    cq=m.request(ROOT,{'request':q,'stage':'update','candidate':candidate,'history':[]}, {})
+    cq['response_schema']['properties']['proposal']={'type':'null'}
+    folder=run/'calls/0999';folder.mkdir();(folder/'request.json').write_text(json.dumps(cq))
+    raw=answer('edit_record',edit=edits);(folder/'response.json').write_text(json.dumps(raw))
+    job={'stage':'update','request':q,'candidate':deepcopy(candidate),'call':'0999','history':[]}
+    pointer=(run/'knowledge_current.json').read_bytes()
+    assert stages.edit_proposal(run,job,edits)
+    assert job['candidate']['controls'][0]['list_group']==''
+    assert (run/'knowledge_current.json').read_bytes()==pointer
+    assert json.loads((folder/'response.json').read_text())==raw
+    assert m.submission(run,'0999')[1]==job['candidate']

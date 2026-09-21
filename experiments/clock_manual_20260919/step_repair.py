@@ -36,6 +36,9 @@ def submission(run,ref):
     folder=Path(run)/'calls'/ref;q=read(folder/'request.json');reply=read(folder/'response.json')
     if q.get('role')=='step_correction':
         jsonschema.validate(reply,q['response_schema'])
+        normalized=folder/'effective_candidate.json'
+        if reply['resolution']=='edit_record' and normalized.exists():
+            return read(folder/'effective_request.json'),read(normalized)
         if reply['resolution']!='revise' or reply['proposal'] is None:raise ValueError('not a revised candidate')
         effective=folder/'effective_request.json'
         return (read(effective) if effective.exists() else deepcopy(q['original_request'])),deepcopy(reply['proposal'])
@@ -146,7 +149,11 @@ class Runner:
                  'status':'initial','repairs':0,'observations':0,'history':[],'seen':[],'supplements':[]}
             self.save(job);atomic(self.run/self.pointer_name,{'episode':job['path']})
         elif stage!=job['stage']:raise Paused('correction_blocked','必须先处理尚未完成的步骤：'+job['stage'])
-        if job['status']=='blocked':self.stop(job,job['error'])
+        if job['status']=='blocked':
+            last=read(self.run/'calls'/job['call']/'response.json') if job.get('call') else {}
+            if last.get('resolution')=='edit_record' and self.adapters.edit_proposal(self.run,job,last.get('record_edit')):
+                self.save(job)
+            else:self.stop(job,job['error'])
         if job['status']=='deferred':
             (self.run/self.pointer_name).unlink(missing_ok=True)
             raise Paused('task_deferred' if job['deferral']['next'] else 'task_blocked',job['error'])
@@ -199,6 +206,8 @@ class Runner:
                         if job['observations']>=1:self.stop(job,'本次纠错已补观察，仍缺少依据')
                         job.update(status='observe',observation_question=reply['reason']);self.save(job);continue
                     if resolution=='edit_record':
+                        if self.adapters.edit_proposal(self.run,job,reply['record_edit']):
+                            self.save(job);continue
                         self.adapters.edit_record(self.root,self.run,job,reply['record_edit'])
                         job['request']=self.adapters.refresh(self.root,self.run,job)
                         job['error']='记录修订已保存；请依据新记录修正原步骤提案'

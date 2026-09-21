@@ -9,10 +9,10 @@ def region():
         '另一入口':{'control':'other','handling':'explore','status':'pending','task_type':'single_action','action':'click','reason':'其他','attempts':[]}}}
 
 
-def test_candidates_are_actual_control_single_action_only():
+def test_candidates_are_actual_control_goals():
     m=mod('related_task_results');r=region()
     assert [t['name'] for t in m.candidates(r,'dial','click','字段参数')]==['刻度反馈']
-    assert m.candidates(r,'field','click',None)==[]
+    assert [t['name'] for t in m.candidates(r,'field','click',None)]==['字段参数']
 
 
 def test_same_evidence_completes_only_reported_related_task():
@@ -45,3 +45,15 @@ def test_parameter_target_cannot_be_completed_as_related_single_action():
     reply={'action_result':{'exception':'none'},'related_task_results':[{'name':'字段参数','evidence':'点击已投递'}]}
     with pytest.raises(ValueError):m.apply(r,{'control_ref':'field'},reply,'a','call',['字段参数'])
     assert r['tasks']['字段参数']['status']=='pending'
+
+
+def test_parameter_can_share_observed_result_with_parameter_facts():
+    m=mod('related_task_results');r=region()
+    fact={'name':'可选值','description':'显示两项','domain':{'type':'enum','values':['Digital','Analog'],'min':None,'max':None},'conditions':[],'evidence':'菜单显示两项'}
+    reply={'action_result':{'exception':'none'},'related_task_results':[{'name':'字段参数','evidence':'选择Analog后菜单关闭且父界面显示Analog','findings':[fact]}]}
+    m.apply(r,{'control_ref':'field'},reply,'a','call',['字段参数'])
+    t=r['tasks']['字段参数']
+    assert t['status']=='done' and t['attempts']==['a']
+    assert t['findings']['可选值']['source']['attempt']=='a'
+    assert t['completion_basis']['source_call']=='call'
+    assert r['tasks']['刻度反馈']['status']=='pending'

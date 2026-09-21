@@ -211,7 +211,7 @@ def _run_step(root,run,out):
         'status':'done' if n in progress_now['done'] else 'record_only' if n in progress_now['record_only'] else t.get('status')}
         for n,t in owner.get('tasks',{}).items()]
     import related_task_results
-    dynamic['同次动作可核对的单步任务']=related_task_results.candidates(owner,binding.get('control_ref'),proposal['action'],binding.get('task_name') if binding.get('task_region',binding['region_ref'])==binding['region_ref'] else None)
+    dynamic['同次动作可核对的其他任务']=related_task_results.candidates(owner,binding.get('control_ref'),proposal['action'],binding.get('task_name') if binding.get('task_region',binding['region_ref'])==binding['region_ref'] else None)
     from region_identity import candidates
     dynamic['当前截图视觉匹配到的既有区块']=candidates(records,snapshot,folder/'after.png')
     u=build_update_request(root,dynamic,[str((folder/n).relative_to(run)) for n in ['before.png','after.png']])

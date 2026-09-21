@@ -313,3 +313,11 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 验证：`python -m pytest -q tests/test_stepwise_entry_evidence.py tests/test_stepwise_region_tasks.py --basetemp artifacts/tmp_tests/clock_goal_20260921/cross-entry-tests`，19通过；新增用例修改前缺少实现失败，修改后通过。历史菜单0344输入使用点击前快照重建为0347，0GUI、未发布当前图；完整请求与校验后记录见records/130_cross_entry_history_20260921。
 - 0347返回Screen saver=record，明确参考旧菜单真实结果；Settings及三个Hide入口仍explore。未把历史重放替换到当前已执行过a0067的任务，避免抹掉真实重复动作。当前屏保完成状态保留，续跑131独立保存。
 - 131实跑前三轮：0348/a0068返回Bedtime；视觉回溯0HTTP重新打开已知菜单；0350/a0069进入Clock Settings，0351确认前台SettingsActivity并结算入口。已结算4HTTP/3GUI（含视觉导航），尚在运行；没有再次点击Screen saver。新的同名跨区块跳过结论来自0347历史快照实验，不能把本次已完成Screen saver任务的跳过算作独立验证。后续Settings局部清点0352起另在同一run留证。
+
+## 2026-09-21 同次动作结算关联参数目标
+
+- 复用related_task_results，候选扩展为实际控件上同动作的单步/参数任务，披露任务类型和已有参数事实；点击/tap与输入按动作类别匹配，不把其他控件或当前主任务加入候选。更新输出每项附findings，历史单步回复仍可读取。
+- 参数目标仅在模型明确报告完成证据、已有或新增参数事实充分且无异常时结算。沿用store_findings保留来源；所有项目先在副本校验后更新，失败不部分结算。关联记录引用原attempt，不新增GUI执行。
+- 验证：`python -m pytest -q tests/test_stepwise_related_results.py tests/test_region_registration.py tests/test_stepwise_region_tasks.py --basetemp artifacts/tmp_tests/clock_goal_20260921/related-param-tests-ok`，46通过。测试暴露无关联项、旧区块无tasks时的KeyError，已修为无项目不写任务；失败和通过日志均保留。
+- 0368使用a0073原前后截图复核，明确返回样式菜单选择/切换任务的完成证据及条件事实；通过新快照只补关联任务与原动作a0073，不回滚当前0367观察，不重新点击。records/132_related_parameter_20260921保存请求/回复/指针，0GUI。续跑133另存实跑证据。
+- 实跑133四轮后主动暂停（4HTTP/4GUI）。未重开Style；但“显示秒数”任务仍要求查看Clock主页面反馈。0369/a0075返回Bedtime后，框架两次0HTTP视觉回溯打开菜单、回Settings，0371/a0076又返回Bedtime，0372仍pending。新发现任务归属与验证路径冲突：工作区仍为Settings导致自动回溯抵消模型的跨区块核验意图。此循环尚待修复，不称本轮连续遍历完全成功；records/133_after_related_parameter_20260921保留证据。

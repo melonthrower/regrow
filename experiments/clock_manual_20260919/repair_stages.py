@@ -11,13 +11,28 @@ def helper(name):
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 
 
+def preserve_repair_aliases(original,refreshed,records):
+    """Names in the submitted proposal belong to its pre-edit request."""
+    old=original.get('discovery_context',{});new=refreshed['discovery_context']
+    for label,rid in old.get('region_names',{}).items():
+        if rid in records:new['region_names'][label]=rid
+    allowed=set(old.get('region_names',{}).values())
+    for label,cid in old.get('control_names',{}).items():
+        matches=[key for rid,r in records.items() if rid in allowed for key,c in r['controls'].items()
+                 if key==cid or any(item['id']==cid for item in c.get('merged_records',[]))]
+        if len(matches)==1:new['control_names'][label]=matches[0]
+
+
 def accept(root,run,job):
     reg=helper('register_update')
     if job.get('record_edit'):
         with reg.sibling('knowledge_transaction').transaction(run):
             edit_record(root,run,job,job['record_edit'])
             if job['stage']=='discovery':
-                job={**job,'request':refresh(root,run,job)}
+                refreshed=refresh(root,run,job)
+                _,records,_=helper('discovery_step').load(run)
+                preserve_repair_aliases(job['request'],refreshed,records)
+                job={**job,'request':refreshed}
                 reg.write_json(Path(run)/'calls'/job['call']/'effective_request.json',job['request'])
             return accept_candidate(root,run,job)
     return accept_candidate(root,run,job)

@@ -92,3 +92,27 @@ def test_same_proposal_with_different_record_repair_is_not_repetition(tmp_path):
     calls=Calls(run,[proposal,{**answer('revise',proposal),'record_edit':wrong},{**answer('revise',proposal),'record_edit':right}])
     result=m.Runner(ROOT,run,calls,None,lambda:6).perform('task_proposal',q)
     assert result['status']=='complete' and result['repairs']==2
+
+
+def test_materialization_preserves_backend_resolved_identity():
+    # Discovery resolved a display alias; downstream registration must retain that ID.
+    records={'r':{'id':'r','name':'工具栏','controls':{'a':{'name':'搜索'},'b':{'name':'搜索'}}}}
+    p={'regions':[{'name':'工具栏','previous_name':'工具栏','_matched_id':'r'}],
+       'controls':[{'region_index':0,'name':'顶部搜索','previous_name':'搜索','_matched_id':'b'}]}
+    report=mod('registration_diagnostics').collect('update',{},p,records)
+    assert not report['errors']
+
+
+def test_combined_merge_retains_original_request_aliases():
+    old={'discovery_context':{'region_names':{'菜单':'r'},'control_names':{'按钮（候选1）':'old','按钮（候选2）':'keep'}}}
+    new={'discovery_context':{'region_names':{'菜单':'r'},'control_names':{'按钮':'keep'}}}
+    records={'r':{'controls':{'keep':{'merged_records':[{'id':'old'}]}}}}
+    mod('repair_stages').preserve_repair_aliases(old,new,records)
+    assert new['discovery_context']['control_names']=={'按钮':'keep','按钮（候选1）':'keep','按钮（候选2）':'keep'}
+
+
+def test_function_wire_schema_omits_unsupported_unique_items():
+    m=mod('region_functions')
+    wire=m.wire_schema(ROOT)
+    assert 'uniqueItems' not in json.dumps(wire)
+    assert 'uniqueItems' in json.dumps(m.schema(ROOT))

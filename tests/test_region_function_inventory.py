@@ -109,7 +109,7 @@ def test_runner_routes_registration_before_exit_without_gui_or_instruction_gener
         def call(self,q):
             stages.append(q['stage']);ref='call_'+str(len(stages));folder=run/'calls'/ref;folder.mkdir()
             if q['stage']=='task_proposal':
-                response=proposal([row(name=n,control=n,handling='record') for n in ['Policy','Settings']])
+                response=proposal([{**row(name=n,control=n,handling='record'),'findings':[]} for n in ['Policy','Settings']])
             else:
                 assert q['stage']=='function_registration' and q['screenshots']==[]
                 response={'region_role':'navigation','role_evidence':'仅切换目的地','functions':[],'evidence':'仅导航，无业务功能依据'}

@@ -11,6 +11,15 @@ def task_module():
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
 
 
+def wire_schema(root):
+    # The API rejects uniqueItems; keep it in the local registration schema.
+    def strip(value):
+        if isinstance(value,dict):return {k:strip(v) for k,v in value.items() if k!='uniqueItems'}
+        if isinstance(value,list):return [strip(v) for v in value]
+        return value
+    return strip(schema(root))
+
+
 def supported_tasks(region):
     # An explicit visible capability need not be executed to enter the catalog.
     return {name:t for name,t in region.get('tasks',{}).items() if t['status'] in ('done','record_only')}
@@ -95,7 +104,7 @@ def request(root,region,state):
     dynamic=json.dumps(user,ensure_ascii=False,indent=2)
     return {'pipeline_step':'discovery','stage':'function_registration','role':'function_registration','action_ready':False,
         'system_prompt':text,'user_prompt':dynamic,'dynamic_prompt':dynamic,'screenshots':[],'image_refs':[],
-        'fixed_parts':parts,'response_schema':schema(root),
+        'fixed_parts':parts,'response_schema':wire_schema(root),
         'source':{'region':region['id'],'observation':state['observation']['id'],'evidence_digest':signature(region)}}
 
 

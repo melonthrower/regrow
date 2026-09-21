@@ -29,6 +29,8 @@ def collect(stage,q,p,records,binding=None):
                 if r.get('identity')=='same':rid=ctx.get('region_names',{}).get(previous)
                 if r.get('identity')=='uncertain' or (r.get('identity')=='same')!=bool(previous):
                     add('region_identity',f'/regions/{i}/identity',r['name'],r.get('identity'),'same需有效候选；new需新对象证据','依据截图确认身份，证据不足时补观察。')
+            elif r.get('_matched_id') in records:
+                rid=r['_matched_id']
             elif previous:
                 ids=[k for k,v in records.items() if v['name']==previous]
                 if len(ids)==1:rid=ids[0]
@@ -67,6 +69,8 @@ def collect(stage,q,p,records,binding=None):
                 identity=c.get('identity')
                 if identity=='uncertain' or (identity=='same')!=bool(previous):add('control_identity',path+'/identity',obj,identity,'same需有效对应；new需新对象证据','核对身份，不把未知编辑能力当作身份不明。')
                 if identity=='same':cid=ctx.get('control_names',{}).get(previous)
+            elif c.get('_matched_id') in controls:
+                cid=c['_matched_id']
             elif previous:
                 ids=[k for k,v in controls.items() if v['name']==previous]
                 if len(ids)==1:cid=ids[0]

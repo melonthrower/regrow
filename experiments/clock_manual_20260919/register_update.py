@@ -170,6 +170,9 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     if source not in records or (not ordinary_back and not ordinary_scroll and control not in records[source]['controls']):
         raise ValueError('action source control is missing from its Region')
     owner = records[source]
+    aliases={old['id']:rid for rid,r in records.items() for old in r.get('merged_records',[])}
+    working_ref=aliases.get(working_ref,working_ref)
+    binding=sibling('region_records').rewrite(binding,aliases)
     working = records[working_ref]  # Task ownership is framework state, not a model repetition exercise.
     if ordinary_scroll:
         if control is not None or reply['exploration_update']['entry_name']!=owner['name']:

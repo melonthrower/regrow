@@ -90,6 +90,9 @@ def related(run,job):
         source=q.get('source',{})
         selected={source.get('region'),source.get('task_region')}
         if any(r in records for r in selected):refs=selected
+    if job['stage'] in ('discovery','update'):
+        names={records[r]['name'] for r in refs if r in records}
+        refs.update(r for r,item in records.items() if item['name'] in names)
     result={r:deepcopy(records[r]) for r in refs if r in records}
     if job['stage']=='action':
         source=q.get('source',{});owner=source.get('task_region') or source.get('region');name=source.get('task_name')
@@ -107,6 +110,7 @@ def related(run,job):
 def record_capabilities():
     return ['edit_record：修订区块description或控件name/description/list_group（可清空错误分组），提供原值、新值和证据。',
             'edit_record / merge_into：同一物理控件的重复记录可合并；完全同名可用同名作为来源和目标，迁移历史及任务引用。',
+            'edit_record / merge_into（区块）：control留空，region与before写重复区块名称，after写保留区块名称，提供同一物理区块的证据；合并本轮披露的对应区块并迁移引用。',
             'edit_record / remove：可删除无动作、任务或跳转引用的误登记控件；已有历史不能直接删除。',
             'revise也可同时填写record_edit和完整proposal；框架在私有快照中检查整批修改，全部通过后一起发布。']
 
@@ -170,6 +174,17 @@ def edit_record(root,run,job,edit):
         for item in edits:
             if not item['evidence'].strip():raise ValueError('记录修订需要证据')
             matches=[rid for rid,r in allowed.items() if r['name']==item['region']]
+            if item['field']=='merge_into' and not item['control']:
+                targets=[rid for rid,r in allowed.items() if r['name']==item['after']]
+                if not matches or not targets or item['before']!=item['region']:
+                    raise ValueError('区块合并来源或目标不在本轮范围')
+                if item['region']!=item['after'] and len(targets)!=1:raise ValueError('区块合并目标不唯一')
+                # Retain current execution source, so immutable dispatch remains valid.
+                binding=helper('register_update').read(Path(run)/'action_attempts'/job['attempt']/'binding.json') if job.get('attempt') else {}
+                target=binding.get('region_ref') if binding.get('region_ref') in targets else sorted(targets)[0]
+                helper('region_records').merge(records,state,matches,target,snapshot=snapshot,
+                    rebase=helper('register_update').rebase,evidence=item['evidence'])
+                continue
             if len(matches)!=1:raise ValueError('修订区块不在本轮范围或名称有歧义')
             rid=matches[0];r=records[rid];field=item['field']
             names=[cid for cid,c in r['controls'].items() if c['name']==item['control']]

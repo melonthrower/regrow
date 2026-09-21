@@ -183,3 +183,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 092实跑0201–0203把wait视为未执行：执行器实际sleep(2)，但executed_steps为空。现在sleep成功后保存wait/seconds=2，仍不宣称界面产生预期效果；不计为ADB输入，等待中断不写成功回执。旧回执不改写。
 - 验证：`python -m pytest -q tests/test_stepwise_wait_receipt.py tests/test_stepwise_input_target.py tests/test_stepwise_list_input.py`，结果见 `artifacts/tmp_tests/clock_goal_20260921/wait-adjacent.log`。当前运行已停止，新的wait回执尚未实跑。
 - 未解决：0203纠错请求区块merge_into，而现有修订能力仅支持控件合并；重复区块尚未合并，原pending结果必须先处理，不能重执行已发生动作。
+
+## 2026-09-21 纠错区块合并
+- merge_into的control为空时按区块处理；同名重复区块在纠错上下文完整披露，由Luna给出同物理区块证据。保留当前动作来源，迁移观察、动作、任务、功能、结构化区块引用及图片路径；旧快照和原始调用不改。不同的同键任务/功能不能静默覆盖，整批修改失败不发布。
+- 复用083菜单修复的结构化引用迁移方式，新增region_records模块；更新登记解析被合并工作区块引用，已执行来源仍保留。不是基于名称自动认定相同区块。
+- 验证：`python -m pytest -q tests/test_stepwise_region_merge.py tests/test_stepwise_task_correction.py tests/test_region_registration.py`，33通过；日志 `artifacts/tmp_tests/clock_goal_20260921/merge-final.log`。
+- 应用0203已提供的合并编辑，真实库5个Screen saver变为1个，working_region与interactive_regions一致；0模型、0GUI，原回复保留。证据 `records/093_region_merge_20260921/result.json`。旧wait更新仍pending，未声称恢复连续遍历。

@@ -178,3 +178,8 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 实跑092的0198正确使用1080×2340；0199清点为空。0200却被调度从当前Screen saver前往另一个同名Screen saver，选择wait；0201更新又遭遇同名身份冲突。尺寸修正有效，但整体遍历未通过。
 - 原全局定位过滤所有未达定位阈值的图片，动态内容变化时旧身份不向模型披露。现保留按图片分数排序最多3个弱候选，总上限仍8；它们保持未确认，不构成本地定位、自动合并或控件操作依据。无图片证据仍不补造位置。
 - 验证：`python -m pytest -q tests/test_stepwise_region_recall.py tests/test_local_region_discovery.py tests/test_stepwise_screen_coordinates.py tests/test_recovery_discovery.py`，16通过，日志 `artifacts/tmp_tests/clock_goal_20260921/recall-adjacent.log`。新召回策略尚待后续实跑；既有重复区块与wait回执歧义待处理。
+
+## 2026-09-21 wait执行事实回执
+- 092实跑0201–0203把wait视为未执行：执行器实际sleep(2)，但executed_steps为空。现在sleep成功后保存wait/seconds=2，仍不宣称界面产生预期效果；不计为ADB输入，等待中断不写成功回执。旧回执不改写。
+- 验证：`python -m pytest -q tests/test_stepwise_wait_receipt.py tests/test_stepwise_input_target.py tests/test_stepwise_list_input.py`，结果见 `artifacts/tmp_tests/clock_goal_20260921/wait-adjacent.log`。当前运行已停止，新的wait回执尚未实跑。
+- 未解决：0203纠错请求区块merge_into，而现有修订能力仅支持控件合并；重复区块尚未合并，原pending结果必须先处理，不能重执行已发生动作。

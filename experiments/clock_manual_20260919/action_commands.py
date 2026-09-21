@@ -82,7 +82,10 @@ def execute(transport,proposal,folder,*,input_context=None):
         if target:receipt['input_target']=target
         save('receipt.json',receipt);return receipt
     if proposal['action']!='input_text':
-        if proposal['action']=='wait':time.sleep(2)
+        if proposal['action']=='wait':
+            time.sleep(2)
+            steps.append({'action':'wait','seconds':2})
+            save('executed_steps.json',steps)
         for command in argv:
             if send(command,dict(proposal))['exit_code']!=0:break
         return finish()

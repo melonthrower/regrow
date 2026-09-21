@@ -181,4 +181,4 @@ def test_discovery_bad_owner_index_enters_repair_not_python_crash(tmp_path):
     q=d.request_from_run(ROOT,run);good=strict_reply();bad=deepcopy(good);bad['controls'][0]['region_index']=99
     calls=Calls(run,[bad,answer('revise',good)])
     done=repair().Runner(ROOT,run,calls,None,lambda:6).perform('discovery',q)
-    assert done['repairs']==1 and 'invalid control owner index' in calls.requests[1]['user_prompt']
+    assert done['repairs']==1 and '/controls/0/region_index' in calls.requests[1]['user_prompt']

@@ -17,6 +17,7 @@ def helper(name):
 def read(path):return json.loads(Path(path).read_text())
 
 def diagnostic(error):
+    if hasattr(error,'report'):return error.report
     if isinstance(error,jsonschema.ValidationError):return '/'.join(map(str,error.absolute_path))+': '+error.message
     return str(error)
 
@@ -36,7 +37,8 @@ def submission(run,ref):
     if q.get('role')=='step_correction':
         jsonschema.validate(reply,q['response_schema'])
         if reply['resolution']!='revise' or reply['proposal'] is None:raise ValueError('not a revised candidate')
-        return deepcopy(q['original_request']),deepcopy(reply['proposal'])
+        effective=folder/'effective_request.json'
+        return (read(effective) if effective.exists() else deepcopy(q['original_request'])),deepcopy(reply['proposal'])
     return q,reply
 
 
@@ -59,6 +61,7 @@ def request(root,job,context):
     fields={'reason':{'type':'string'},'resolution':{'type':'string','enum':['revise','observe','edit_record','defer','blocked']},
             'proposal':{'anyOf':[deepcopy(original['response_schema']),{'type':'null'}]},
             'record_edit':{'anyOf':[edit,{'type':'array','items':edit},{'type':'null'}]}}
+    if job['stage']=='task_proposal':fields['proposal']['anyOf'][0]['properties']['operations']['items']['properties']['control'].pop('enum',None)
     schema={'type':'object','properties':fields,'required':list(fields),'additionalProperties':False}
     dynamic={'失败步骤':job['stage'],'原任务要求':original['system_prompt'],'原动态上下文':original['user_prompt'],
              '相关记录与可用能力':context,'被拒绝回复':job.get('candidate'),'具体校验错误':job.get('error'),
@@ -98,6 +101,7 @@ class Runner:
     def save(self,job):atomic(self.run/job['path'],job)
 
     def stop(self,job,reason):
+        if not isinstance(reason,str):reason=json.dumps(reason,ensure_ascii=False)
         decision=self.adapters.helper('task_deferral').defer(self.run,job,reason)
         if decision is not None:
             job.update(status='deferred',deferral=decision,error=reason);self.save(job)
@@ -170,12 +174,12 @@ class Runner:
                 if repairing:
                     repeated=reply.get('proposal') if isinstance(reply,dict) else None
                     if repeated is not None:
-                        check=hashlib.sha256(json.dumps([repeated,job['request'],job.get('supplements')],sort_keys=True).encode()).hexdigest()
+                        check=hashlib.sha256(json.dumps([repeated,job['request'],job.get('supplements'),reply.get('record_edit')],sort_keys=True).encode()).hexdigest()
                         if check in job['seen']:self.stop(job,'重复提交同一证据下已拒绝的提案')
-                    jsonschema.validate(reply,q['response_schema'])
+                    helper('registration_diagnostics').check('correction',{'response_schema':q['response_schema']},reply,{})
                     resolution=reply['resolution']
                     if not reply['reason'].strip():raise ValueError('需要说明修复依据')
-                    if (resolution=='revise')!=(reply['proposal'] is not None) or (resolution=='edit_record')!=(reply['record_edit'] is not None):
+                    if (resolution=='revise')!=(reply['proposal'] is not None) or (resolution=='edit_record' and reply['record_edit'] is None) or (resolution not in ('revise','edit_record') and reply['record_edit'] is not None):
                         raise ValueError('修复方式与内容不一致')
                     if resolution in ('blocked','defer'):self.stop(job,reply['reason'])
                     if resolution=='observe':
@@ -186,9 +190,10 @@ class Runner:
                         job['request']=self.adapters.refresh(self.root,self.run,job)
                         job['error']='记录修订已保存；请依据新记录修正原步骤提案'
                         job['status']='repair';self.save(job);continue
+                    job['record_edit']=reply['record_edit']
                     candidate=reply['proposal']
                 else:candidate=reply
-                fingerprint=hashlib.sha256(json.dumps([candidate,job['request'],job.get('supplements')],sort_keys=True).encode()).hexdigest()
+                fingerprint=hashlib.sha256(json.dumps([candidate,job['request'],job.get('supplements'),job.get('record_edit')],sort_keys=True).encode()).hexdigest()
                 if fingerprint in job['seen']:self.stop(job,'重复提交同一证据下已拒绝的提案')
                 job['seen'].append(fingerprint);job.update(candidate=candidate,status='accept');self.save(job)
             except (ValueError,jsonschema.ValidationError) as error:

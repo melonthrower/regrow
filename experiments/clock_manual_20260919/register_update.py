@@ -13,17 +13,21 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import sys
 
 
 def sibling(name):
+    key='stepwise_transaction_'+str(Path(__file__).parent.resolve())
+    if name=='knowledge_transaction' and key in sys.modules:return sys.modules[key]
     spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name+'.py'))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    if name=='knowledge_transaction':sys.modules[key]=module
     return module
 
 
 def read(path):
-    return json.loads(path.read_text())
+    return json.loads(sibling('knowledge_transaction').pointer(path).read_text())
 
 
 def write_json(path, value):
@@ -144,7 +148,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
         if parent_snapshot == saved_parent:
             tmp_pointer=run/'knowledge_current.pending.json'
             write_json(tmp_pointer,pointer)
-            os.replace(tmp_pointer,current)
+            os.replace(tmp_pointer,sibling('knowledge_transaction').pointer(current))
         return pointer  # Never roll back a newer current pointer on old replays.
 
     flow=sibling('stepwise_flow')
@@ -230,7 +234,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
         os.replace(temp,snapshot)
         tmp_pointer=run/'knowledge_current.pending.json'
         write_json(tmp_pointer,pointer)
-        os.replace(tmp_pointer,current)
+        os.replace(tmp_pointer,sibling('knowledge_transaction').pointer(current))
     except BaseException:
         if temp.exists():shutil.rmtree(temp)  # Only this invocation's unpublished staging directory.
         raise
@@ -238,6 +242,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
 
 
 def materialize_regions(records, reply, call_ref, observation):
+    sibling('registration_diagnostics').check('update',{},reply,records)
     flow=sibling('stepwise_flow')
     # Materialize new/changed model candidates; exact previous names only.
     # Unknown or ambiguous identities stop publication instead of guessing.

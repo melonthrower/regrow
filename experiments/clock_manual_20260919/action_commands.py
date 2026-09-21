@@ -47,7 +47,7 @@ def commands(proposal):
     text=p.get('text')
     if not isinstance(text,str) or not text or any(ord(c)>127 or ord(c)<32 for c in text):
         raise ValueError('Android adapter supports printable ASCII input only; do not deliver partial text')
-    return [tap,['shell','input','text',shlex.quote(text.replace(' ','%s'))]]
+    return [tap,['shell','input','keycombination','113','29'],['shell','input','text',shlex.quote(text.replace(' ','%s'))]]
 
 
 def execute(transport,proposal,folder,*,input_context=None):
@@ -76,6 +76,7 @@ def execute(transport,proposal,folder,*,input_context=None):
         receipt={**(receipts[-1] if receipts else {'exit_code':0}),'semantic_result':'unverified','executed_steps':steps}
         if delivered is not None:
             receipt['text_delivered']=delivered
+            receipt['input_mode']='replace'
             if not delivered and receipt['exit_code']==0:receipt.update(semantic_result='focus_changed_surface',description=description)
         if target:receipt['input_target']=target
         save('receipt.json',receipt);return receipt
@@ -96,7 +97,7 @@ def execute(transport,proposal,folder,*,input_context=None):
         decision=resolve(input_context,folder/'before_focus.png',folder/'after_focus.png')
     save('focus_check.json',decision)
     if decision['status']=='known_target':
-        if transport.account['gui_started']+2>transport.account['max_gui_commands']:
+        if transport.account['gui_started']+3>transport.account['max_gui_commands']:
             return finish(False,'已匹配输入目标，但剩余GUI额度不足以重新聚焦并输入')
         target=decision['target'];x,y=decision['x'],decision['y']
         if send(['shell','input','tap',str(x),str(y)],{'action':'click','x':x,'y':y,**target,'route_attempt':decision['route_attempt']})['exit_code']!=0:return finish(False)
@@ -106,5 +107,6 @@ def execute(transport,proposal,folder,*,input_context=None):
         save('retarget_check.json',decision)
     if decision['status']!='same_target':return finish(False,'实际点击已保存；输入对象未可靠确认，尚未发送文字，交回发现与更新流程')
     target=decision.get('target',target)
-    result=send(argv[1],{'action':'input_text','text':proposal['text'],**(target or {})})
+    if send(argv[1],{'action':'select_all','method':'CTRL+A'})['exit_code']!=0:return finish(False,'全选命令失败，未发送文字')
+    result=send(argv[2],{'action':'input_text','text':proposal['text'],**(target or {})})
     return finish(result['exit_code']==0)

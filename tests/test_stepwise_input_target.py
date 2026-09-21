@@ -24,8 +24,8 @@ def test_local_target_continues_without_whole_frame_match(modules,tmp_path,monke
     a,m=modules;t,sent=transport()
     monkeypatch.setattr(m,'resolve',lambda *args:{'status':'same_target','target':{'region':'r','control':'c'}})
     result=a.execute(t,{'action':'input_text','x':20,'y':30,'text':'wifi'},tmp_path,input_context={'source':{}})
-    assert len(sent)==2 and result['text_delivered']
-    assert [s['action'] for s in result['executed_steps']]==['click','input_text']
+    assert len(sent)==3 and result['text_delivered']
+    assert [s['action'] for s in result['executed_steps']]==['click','select_all','input_text']
 
 
 def test_known_entry_relocates_and_rechecks_before_typing(modules,tmp_path,monkeypatch):
@@ -35,7 +35,7 @@ def test_known_entry_relocates_and_rechecks_before_typing(modules,tmp_path,monke
         return {'status':'known_target','target':{'region':'r2','control':'c2'},'x':80,'y':90,'route_attempt':'old-click'} if len(seen)==1 else {'status':'same_target','target':{'region':'r2','control':'c2'}}
     monkeypatch.setattr(m,'resolve',resolve)
     result=a.execute(t,{'action':'input_text','x':20,'y':30,'text':'wifi'},tmp_path,input_context={'source':{},'targets':[{'region':'r2','control':'c2'}]})
-    assert sent[1]==['shell','input','tap','80','90'] and len(sent)==3
+    assert sent[1]==['shell','input','tap','80','90'] and len(sent)==4
     assert result['text_delivered'] and result['input_target']=={'region':'r2','control':'c2'}
     assert len(seen)==2 and (tmp_path/'after_retarget.png').exists()
 
@@ -76,7 +76,7 @@ def test_lost_target_after_automatic_focus_does_not_type(modules,tmp_path,monkey
 
 
 def test_auto_retarget_obeys_remaining_command_budget(modules,tmp_path,monkeypatch):
-    a,m=modules;t,sent=transport();t.account['max_gui_commands']=2
+    a,m=modules;t,sent=transport();t.account['max_gui_commands']=3
     monkeypatch.setattr(m,'resolve',lambda *args:{'status':'known_target','target':{'region':'r','control':'c'},'x':10,'y':20,'route_attempt':'old'})
     result=a.execute(t,{'action':'input_text','x':1,'y':2,'text':'wifi'},tmp_path,input_context={'source':{}})
     assert len(sent)==1 and not result['text_delivered']

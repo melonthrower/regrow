@@ -533,3 +533,7 @@ visual_backtrack在同一导航入口中，从已有路径末端向前检查后�
 验证覆盖：34项离线测试通过，其中新增缺路径/多区块调度及stage driver→局部发现→正常动作请求衔接用例（修复前失败）。Broccoli 067原断点续接、冻结本轮源码：0026重定位→0027局部观察→0028任务→0029点击Categories菜单→0030/0031更新纠错并登记；后续进入Support、打开菜单，再经0037纠错请求补观察、0038局部定位、0039点击Seasonal calendar、0040更新。共15次HTTP、4次GUI点击、4次成功更新、0次异常恢复调用。原Recipes工作区块保留，当前区块待办优先，因此没有声称已返回Recipes或完成全应用探索。
 
 第三轮生成task_blocked且needs_task_inspection=true属于待补定位，不等同纠错耗尽；追加第四轮已验证可自动补观察并继续。总请求上限仍18次，实际15次后监督停止验证；当前mode=explore，下一请求action_selection，无未结算动作。两次列表代表项纠错和一次补观察转交如实保留，本次未修改它们的策略。证据records/068_no_route_discovery_20260921_01；离线命令和日志artifacts/tmp_tests/no_route_discovery_20260921。原框架未改。
+
+## 2026-09-21 登记诊断、组合纠错与替换输入
+
+当前合同见 [REGISTRATION_DIAGNOSTICS.md](REGISTRATION_DIAGNOSTICS.md)：提交前批量诊断身份/重复/归属/更新事实；纠错可原子提交记录修订和提案；input_text核对目标后Ctrl+A替换原文。原三步与预算保留，不改原框架。实测和离线证据边界见该文档及records/070_diagnostics_replace_20260921_01。

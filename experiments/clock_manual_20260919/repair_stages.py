@@ -12,6 +12,29 @@ def helper(name):
 
 
 def accept(root,run,job):
+    reg=helper('register_update')
+    if job.get('record_edit'):
+        with reg.sibling('knowledge_transaction').transaction(run):
+            edit_record(root,run,job,job['record_edit'])
+            if job['stage']=='discovery':
+                job={**job,'request':refresh(root,run,job)}
+                reg.write_json(Path(run)/'calls'/job['call']/'effective_request.json',job['request'])
+            return accept_candidate(root,run,job)
+    return accept_candidate(root,run,job)
+
+
+def accept_candidate(root,run,job):
+    _,records,_=helper('discovery_step').load(run)
+    binding=None
+    if job.get('attempt'):
+        binding=helper('register_update').read(Path(run)/'action_attempts'/job['attempt']/'binding.json')
+    q=job['request']
+    # A record rename changes the task's valid names in this same transaction.
+    if job.get('record_edit') and job['stage']=='task_proposal':
+        q=deepcopy(q);q['response_schema']=helper('region_tasks').proposal_schema()
+    if job.get('candidate') is not None:
+        helper('registration_diagnostics').check(job['stage'],q,job['candidate'],records,binding)
+
     stage=job['stage'];ref=job['call']
     if stage in ('discovery','task_proposal','function_registration'):
         snapshot,_,_=helper('discovery_step').load(run)
@@ -60,6 +83,13 @@ def related(run,job):
     return result
 
 
+def record_capabilities():
+    return ['edit_record：修订区块description或控件name，提供原值、新值和证据。',
+            'edit_record / merge_into：同一物理控件的重复记录可合并；完全同名可用同名作为来源和目标，迁移历史及任务引用。',
+            'edit_record / remove：可删除无动作、任务或跳转引用的误登记控件；已有历史不能直接删除。',
+            'revise也可同时填写record_edit和完整proposal；框架在私有快照中检查整批修改，全部通过后一起发布。']
+
+
 def context(run,job):
     records=related(run,job)
     _,history_records,_=helper("discovery_step").load(run)
@@ -71,7 +101,7 @@ def context(run,job):
                    '任务':[{'名称':n,'入口':r['controls'].get(t.get('control'),{}).get('name',r['name']),
                             '状态':t['status'],'说明':t['reason'],'动作':t.get('action'),'类型':t.get('task_type'),'尝试事实':describe(t,history_records)} for n,t in r.get('tasks',{}).items()]} for r in records.values()],
             '开放能力':['修正本轮完整提案','补充一次观察，之后回原步骤','defer：提议暂挂当前局部问题，框架确认后选择其他已登记独立任务',
-                     '修订相关区块 description 或其控件 name，提供原值、新值、证据；不移动或合并对象']}
+                     *record_capabilities()]}
 
     source=job['request'].get('source',{});owner=source.get('task_region') or source.get('region');name=source.get('task_name')
     region=records.get(owner,{})

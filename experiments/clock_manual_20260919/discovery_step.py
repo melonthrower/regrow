@@ -69,6 +69,13 @@ def prepare(root,records,state,frame):
             cnames[label]=cid;controls.append({'名称':label,
                 '历史外观':next((v['icon_description'] for v in reversed(c.get('observations',[])) if v.get('icon_description')),''),
                 '视觉匹配':match_context(item['match'])})
+    if plan['mode']=='local':
+        for cid,c in records[focus]['controls'].items():
+            if cid in cnames.values():continue
+            label=c['name']
+            if sum(x['name']==label for x in records[focus]['controls'].values())>1:label+=f'（候选{len(cnames)+1}）'
+            cnames[label]=cid
+            controls.append({'名称':label,'历史外观':next((v.get('icon_description','') for v in reversed(c.get('observations',[])) if v.get('icon_description')),''),'视觉匹配':{'匹配说明':'未运行本轮图片匹配；仅为本工作区块历史身份候选，必须看图核对','候选位置':[]}})
     pr=Path(root)/'遍历prompt'
     files=['任务/工作区块定位.prompt' if plan['mode']=='local' else '任务/当前区块重定位.prompt',
            '发现手册/前景与区块.prompt','发现手册/列表代表项.prompt','发现手册/身份核对.prompt',
@@ -130,7 +137,7 @@ def publish(run, tag, mutate):
         reg.write_json(temp/'source.json',{'record_format':'region_image_knowledge','parent_snapshot':str(prior.relative_to(run)),'digest':digest,'stage':tag})
         os.replace(temp,snapshot)
         pointer={'snapshot':relative,'sha256':digest};reg.write_json(run/'knowledge_current.pending.json',pointer)
-        os.replace(run/'knowledge_current.pending.json',run/'knowledge_current.json');return pointer
+        os.replace(run/'knowledge_current.pending.json',reg.sibling('knowledge_transaction').pointer(run/'knowledge_current.json'));return pointer
     except BaseException:
         if temp.exists():shutil.rmtree(temp)
         raise
@@ -167,6 +174,7 @@ def commit(root, run, call_ref):
         def expand(records,state,snapshot,temp):
             state.update(discovery_mode='relocate',reason='local_position_unconfirmed',interactive_regions=[],observation=None)
         return publish(run,'expand-discovery-'+call_ref,expand)
+    reg.sibling('registration_diagnostics').check('discovery',{**request,'response_schema':schema(root,ctx['mode'])},reply,known)
     validate_identity(reply)
     for r in reply['regions']:
         if r['identity']=='same':

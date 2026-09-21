@@ -48,7 +48,9 @@ def pending(run):
 
 
 def request(root,job,context):
-    original=job['request'];prompt=Path(root)/'遍历prompt/纠错/步骤纠正.prompt'
+    original=job['request']
+    if job['stage']=='action' and not original.get('needs_task_inspection'):original=helper('visual_choices').prepare(original)
+    prompt=Path(root)/'遍历prompt/纠错/步骤纠正.prompt'
     edit={'type':'object','properties':{n:{'type':'string'} for n in ('region','control','field','before','after','evidence')},
           'required':['region','control','field','before','after','evidence'],'additionalProperties':False}
     fields={'reason':{'type':'string'},'resolution':{'type':'string','enum':['revise','observe','edit_record','defer','blocked']},
@@ -63,12 +65,19 @@ def request(root,job,context):
     if original.get('needs_task_inspection'):
         dynamic['当前前置缺口']='原任务控件缺少已登记的当前定位，点击坐标或改写名称不能补齐登记。请选择observe定向观察原任务控件，或defer保留缺口；补定位成功后回正常动作选择。'
         dynamic['原任务']=original.get('source',{}).get('task_name')
+    if original.get('visual_choices'):
+        dynamic['待消歧控件']=helper('visual_choices').describe(original)
+
+    parts=[{'path':'纠错/步骤纠正.prompt','text':prompt.read_text()}]
+    if original.get('visual_choices'):
+        choice_prompt=Path(root)/'遍历prompt/纠错/控件候选消歧.prompt'
+        parts.append({'path':'纠错/控件候选消歧.prompt','text':choice_prompt.read_text()})
     text=json.dumps(dynamic,ensure_ascii=False,indent=2)
     frames=list(original.get('screenshots',[]))+[s['image'] for s in job.get('supplements',[])]
     return {**original,'role':'step_correction','stage':'step_correction','original_request':deepcopy(original),
-            'system_prompt':prompt.read_text(),'user_prompt':text,'dynamic_prompt':text,
+            'system_prompt':'\n\n'.join(p['text'] for p in parts),'user_prompt':text,'dynamic_prompt':text,
             'screenshots':frames,'image_refs':frames,'response_schema':schema,
-            'fixed_parts':[{'path':'纠错/步骤纠正.prompt','text':prompt.read_text()}]}
+            'fixed_parts':parts}
 
 
 class Runner:

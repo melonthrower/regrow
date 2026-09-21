@@ -537,16 +537,25 @@ def bind_action_target(request, proposal):
     frames=request.get('image_refs',[])
     if len(frames)!=1 or not Path(frames[0]).is_file():
         return {**base,'status':'unresolved','reason':'current screenshot is missing'}
-    hits=[]
+    hits=[];selected={}
     for c in request['backend_candidates']:
         names=[str(c.get(k,'')).strip().casefold() for k in ('name','icon_description')]
         if not target or target not in names:continue
         if not c.get('image') or not Path(c['image']).is_file():continue
         match=matcher.locate(c['image'],frames[0])
-        if not match['accepted']:continue
+        if not match['accepted']:
+            disclosed=request.get('visual_choices',{}).get(c['id'],[])
+            alternatives=[v for v in match.get('candidates',[]) if any(v['box']==d['box'] for d in disclosed)
+                          and v['box'][0]<=x<v['box'][2] and v['box'][1]<=y<v['box'][3]]
+            if len(alternatives)==1 and str(proposal.get('reason','')).strip():
+                hits.append(c);selected[c['id']]=alternatives[0]
+            continue
         left,top,right,bottom=match['box']
         if left<=x<right and top<=y<bottom:hits.append(c)
     if len(hits)==1:
+        if hits[0]['id'] in selected:
+            return {**base,'status':'matched','control_ref':hits[0]['id'],'visual_choice':selected[hits[0]['id']],
+                    'basis':'model selected one disclosed appearance candidate; current image reconfirmed its bounds'}
         return {**base,'status':'matched','control_ref':hits[0]['id'],
                 'basis':'exact description and unique crop match in supplied frame; live check still required'}
     return {**base,'status':'unresolved','reason':'description, image and click position do not uniquely agree'}

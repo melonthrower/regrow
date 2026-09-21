@@ -42,7 +42,14 @@ def _search(template,scene):
     gap=best['score']-max(alternatives,default=0)
     candidate=cv2.resize(crop(scene,best['box']),(template.shape[1],template.shape[0]));halves=_agreement(template,candidate)
     accepted=gap>=.05 and (best['score']>=.80 or (best['score']>=.55 and min(halves)>=.50 and max(halves)>=.85))
-    return dict(best,gap=gap,halves=halves,accepted=accepted,reason='matched' if accepted else 'ambiguous_or_changed')
+    candidates=[]
+    for p in proposals:
+        l,t,r,b=p['box'];px,py=(l+r)/2,(t+b)/2
+        if any(abs(px-(v['box'][0]+v['box'][2])/2)<(r-l)/2 and abs(py-(v['box'][1]+v['box'][3])/2)<(b-t)/2 for v in candidates):continue
+        agreement=_agreement(template,cv2.resize(crop(scene,p['box']),(template.shape[1],template.shape[0])))
+        if p['score']>=.80 or (p['score']>=.55 and min(agreement)>=.50 and max(agreement)>=.85):
+            candidates.append({**p,'halves':agreement})
+    return dict(best,gap=gap,halves=halves,accepted=accepted,candidates=candidates,reason='matched' if accepted else 'ambiguous_or_changed')
 
 
 

@@ -88,3 +88,13 @@
 079实跑：补观察可在发现格式下纠正，Broccoli已探索Demo recipe并完成外部恢复。Clock/Markor的更新纠错提出正确list_group字段修改，却被误送已入库记录接口；现将对象、原值与被拒提案唯一匹配的name/description/list_group修订先应用于待接受提案，保存effective_candidate及effective_request，原始回复不改。完整提案仍走原登记校验；不能据此改写动作历史。已blocked且上一回复为这种可解析修订时，无新增模型调用直接恢复accept，保留原计数。提示明确区分待接受提案与已入库记录。114项聚焦检查通过；Clock0145、Markor0078实际回复离线回放后完整诊断errors/unchecked均为空（`artifacts/tmp_tests/pipeline_unblock_20260921/replay_real_edits.py`），真实续跑另记080。
 
 080现场检查（2026-09-21T15:37:31.051232+00:00）：四路均已越过上一段阻塞并继续自动运行，Clock原a0015与Markor原a0008均由既有纠错回复补结算，无重发GUI；Clock继续Timer/Stopwatch，Settings继续热点配置，Markor进入文件搜索，Broccoli继续Legal入口并完成外部恢复。仍在运行中的动作按原结算链处理，不宣称全应用完成或没有后续未知问题。每路本段30HTTP/30GUI上限。实时证据与截图见 `records/080_pipeline_unblock_20260921_03/REPORT.md`，交接时状态另存handoff_status.json；078/079失败现场均保留。
+
+## 2026-09-21：用户限定应用内探索，完成区块继续调度
+
+有具体可见或历史线索表明可能打开外部应用的入口只记录、不试探。任务清点prompt提供正反例；动作共享原则同步范围。普通未知应用内功能仍可探索，意外外跳仍按恢复→发现处理。
+
+新增traversal_scope：有实际external_app结果的未完成任务自动转record_only，保留attempts/findings与原处理方式scope_history，删除活动待办引用；不伪造done。旧任务首次来到本区块时用原任务清点格式复核范围，只允许带依据将原对象/动作/类型不变的未完成任务改为record；其他旧任务仍不得任意重分类。新清点记external_entry_policy，避免逐轮重复复核。
+
+Clock调度：工作区块完成后即使当前仍可见，也可选择其他未完成区块；return_blocked同样先调度其他区块。消除“已完成底部导航必须先退出”的停止条件，保留无路可走时的真实缺口。清理current()中重复组装调用。
+
+验证：73项聚焦测试通过，命令与日志在artifacts/tmp_tests/external_entry_policy_20260921。实机records/081_external_entry_policy_20260921_01：Clock第一轮复核/导航交接，第二轮发现Bedtime内容→任务清点→点击溢出菜单→a0020结果登记成功，共5HTTP/1GUI；Broccoli将Privacy policy三条历史外跳对应待办改为record_only，未再次点击该入口，2HTTP/1GUI通过已有导航返回应用内许可区。两路已按step模式暂停，0待结算投递。未续跑Settings/Markor，也不宣称全应用探索完成。

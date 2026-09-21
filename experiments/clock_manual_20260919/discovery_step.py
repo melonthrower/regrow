@@ -285,7 +285,7 @@ def retire_completed_goal(run):
     _,records,state=load(run)
     if state.get('next_action_mode')!='explore':return False
     rid=state.get('working_region')
-    if rid not in records or rid in state.get('interactive_regions',[]):return False
+    if rid not in records:return False
     tasks=registration().sibling('region_tasks')
     active=state.get('active_task') or {}
     task=records.get(active.get('region'),{}).get('tasks',{}).get(active.get('name'),{})

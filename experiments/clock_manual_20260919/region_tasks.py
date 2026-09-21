@@ -61,7 +61,7 @@ def plan_request(root,records,state,rid):
         'source':{'region':rid,'observation':state['observation']['id']}}
 
 
-def apply_plan(region,reply,call):
+def apply_plan(region,reply,call,scope_review=False):
     import jsonschema
     jsonschema.validate(reply,proposal_schema())
     if not reply['evidence'].strip():raise ValueError('inventory needs evidence')
@@ -84,6 +84,10 @@ def apply_plan(region,reply,call):
         if row['handling']=='defer':t.update(status='blocked',blocker={'condition':'review_required','source_call':call})
         if name in old:
             prior=old[name]
+            if scope_review and prior.get('status') in ('pending','blocked') and t['handling']=='record' and prior['handling']!='record':
+                if normalize(prior)['action']!=t['action'] or any(prior[k]!=t[k] for k in ('control','task_type')):
+                    raise ValueError('范围复核不能更换任务对象或动作')
+                prior=helper('traversal_scope').record_only(prior,row['reason'],{'source_call':call})
             if normalize(prior)['action']!=t['action'] or any(prior[k]!=t[k] for k in ('control','handling','equivalent_to','task_type')):
                 raise ValueError('cannot erase or reclassify existing task')
             t=prior
@@ -99,6 +103,7 @@ def apply_plan(region,reply,call):
     if reply['inventory']=='complete' and covered!=set(region['controls']):
         raise ValueError('complete inventory omitted registered controls')
     region['tasks']=tasks
+    region['external_entry_policy']='record_only'
     for cid,control in region['controls'].items():
         control['task_refs']=[n for n,t in tasks.items() if t['control']==cid]
     region['task_inventory']={'inventory':reply['inventory'],'evidence':reply['evidence'],
@@ -113,7 +118,10 @@ def commit_plan(root,run,call):
     def mutate(records,state,snapshot,temp):
         if state['observation']['id']!=q['source']['observation'] or rid not in state['interactive_regions']:
             raise ValueError('task inventory belongs to an old observation')
-        apply_plan(records[rid],reply,call)
+        apply_plan(records[rid],reply,call,scope_review=q.get('external_scope_review',False))
+        active=state.get('active_task') or {}
+        if active.get('region')==rid and records[rid].get('tasks',{}).get(active.get('name'),{}).get('handling')=='record':
+            state.pop('active_task',None)
         exception=state.get('observation',{}).get('foreground',{}).get('exception','none')
         if exception in ('blocking_popup','unexpected_exit','external_app','unclassified'):
             for task in records[rid]['tasks'].values():
@@ -139,6 +147,8 @@ def attach(root,records,state,working,base):
     if multi_continuation:rid=refs[0]
     if rid is None:return base
     region=records[rid];progress=coverage(region)
+    if region.get('tasks') and region.get('external_entry_policy')!='record_only':
+        return helper('traversal_scope').review_request(root,records,state,rid)
     flow=helper('stepwise_flow');routing=helper('task_routing')
     active=state.get('active_task');continuation=None
     if active:

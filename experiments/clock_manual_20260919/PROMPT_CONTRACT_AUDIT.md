@@ -417,3 +417,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 161实跑7HTTP/3GUI、3轮后暂停并确认进程退出：旧0482任务令a0120点击Add new进入DocumentsUI；0519记录external_app，0520/0521返回Clock并确认，0522重新发现，a0121仅选择一个Argon，0524以勾选变化结算代表性选择。没有探索文件列表。外跳真实事实及旧任务均保留。
 - 任务手册补充从设备导入自有媒体可能使用系统选择器，因此无应用内流程证据时record；与应用内新建对象、选择已列出声音区分，不按Add new字样硬编码。
 - 验证：162使用首次0482任务请求及原图，Luna0525将添加新声音record，同时设备声音代表性选择及滚动保持explore，1HTTP/0GUI且不提交历史回复到当前图。`python -m pytest -q tests/test_stepwise_external_scope.py --basetemp artifacts/tmp_tests/clock_goal_20260921/import-scope-tests`，6通过；日志及复核结果在records/162_import_scope_20260921。仅保存帧范围复测，新提示未来实跑效果继续观察。
+
+## 2026-09-21 已有任务重定位不重复清点
+
+- 163实跑8HTTP/3GUI、3轮后暂停，进程退出：a0122滚动一次同类声音列表即done；a0123滚回Argon准备已有预览任务；a0124点击预览图标后图标消失且选中保留，任务done，音频未确认。0530却把已有任务对象重新可见作为task_review_reason，额外触发0531任务清点；0533又把该任务的完成反馈作为重新清点原因。
+- 更新手册与region_identity输出字段说明明确：本轮已有任务对象重新可见或待反馈不等于缺少任务；仅未覆盖的新操作方式才请求清点。未改校验或按名称忽略模型报告。
+- 验证：164保存帧复核0530→Luna0534，task_review_reason为空且任务pending；0533→0535，review为空且任务done；两例均通过schema和更新路由校验，2HTTP/0GUI。仅移除当前0533这条有复核依据的多余review，独立派生快照保留所有动作、任务和UI观察，Timer sound登记任务完成。9项聚焦通过：`python -m pytest -q tests/test_stepwise_update_visibility.py tests/test_stepwise_region_recall.py --basetemp artifacts/tmp_tests/clock_goal_20260921/task-review-tests`；日志在records/164_task_review_20260921。新提示尚待后续真实连续运行验证，整体遍历未完成。

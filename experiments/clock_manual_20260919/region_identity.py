@@ -92,7 +92,7 @@ def for_request(run,request,reply):
 
 
 def extend_schema(schema,required=False):
-    schema['properties']['regions']['items']['properties']['task_review_reason']={'type':'string','description':'出现旧任务未覆盖的新操作方式时说明具体变化，否则空字符串'}
+    schema['properties']['regions']['items']['properties']['task_review_reason']={'type':'string','description':'仅出现已有任务未覆盖的新操作方式时说明变化；本轮任务对象重新可见、尚未执行或尚待反馈不需要重提任务，填空字符串'}
     if required:
         item=schema['properties']['regions']['items']
         item['required']=list(dict.fromkeys(item['required']+['task_review_reason']))

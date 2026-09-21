@@ -156,6 +156,9 @@ def try_step(transport, request, frame):
         state.update(interactive_regions=refs,next_action_mode='explore',phase='ready_for_next_action',
                      observation={'id':observation,'image':str(frame),'control_refs':list(controls)},
                      visual_navigation={'observation':observation,'controls':controls,'replay':str(folder)})
+        if request.get('source',{}).get('return_to') in refs:
+            state['working_region']=request['source']['return_to']
+            state.pop('active_task',None)
         state.pop('navigation_handoff',None);state.pop('correction_context',None)
     discovery.publish(run,'navigation-'+folder.name,arrive)
     write_json(folder/'result.json',{**event,'status':'confirmed','observed_regions':refs})

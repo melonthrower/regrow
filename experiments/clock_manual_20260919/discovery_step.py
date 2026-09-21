@@ -278,3 +278,44 @@ def rediscover(run, q, reason):
         focus_task(records,state,q)
     publish(run,'task-inspection-'+key[:12],mutate)
     return True
+
+
+def retire_completed_goal(run):
+    """Do not navigate back to finished work after leaving its surface."""
+    _,records,state=load(run)
+    if state.get('next_action_mode')!='explore':return False
+    rid=state.get('working_region')
+    if rid not in records or rid in state.get('interactive_regions',[]):return False
+    tasks=registration().sibling('region_tasks')
+    active=state.get('active_task') or {}
+    task=records.get(active.get('region'),{}).get('tasks',{}).get(active.get('name'),{})
+    if task.get('status')=='pending' or not tasks.coverage(records[rid])['complete']:return False
+    functions=registration().sibling('region_functions')
+    if functions.supported_tasks(records[rid]) and not functions.review_current(records[rid]):return False
+    return bool(registration().sibling('task_deferral').advance_unfinished(run))
+
+
+def locate_task_control(run,q,frame):
+    """Refresh only the chosen task's missing control, using current visual evidence."""
+    source=q.get('source',{});cid=source.get('task_control');rid=source.get('task_region')
+    if not cid or not rid:return False
+    snapshot,records,state=load(run);obs=state.get('observation') or {}
+    if rid not in state.get('interactive_regions',[]) or cid in obs.get('control_refs',[]):return False
+    control=records.get(rid,{}).get('controls',{}).get(cid,{})
+    row=next((x for x in reversed(control.get('observations',[])) if x.get('image')),None)
+    if not row:return False
+    path=(snapshot/'regions'/rid/row['image']).resolve()
+    if not path.is_file():return False
+    match=registration().sibling('image_match').locate(str(path),str(frame))
+    if not match['accepted']:return False
+    import uuid
+    def mutate(records,state,*args):
+        state['observation']['control_refs']=list(dict.fromkeys([*obs.get('control_refs',[]),cid]))
+        # Existing runtime projection presents only a newly verified current crop.
+        proof=state.setdefault('visual_navigation',{'observation':obs['id'],'controls':{}})
+        if proof.get('observation')!=obs['id']:
+            proof={'observation':obs['id'],'controls':{}};state['visual_navigation']=proof
+        proof.setdefault('controls',{})[cid]=rid
+        proof.setdefault('task_matches',{})[cid]={'frame':str(frame),'match':match}
+    publish(run,'task-location-'+uuid.uuid4().hex,mutate)
+    return True

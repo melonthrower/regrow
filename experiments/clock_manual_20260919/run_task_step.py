@@ -37,14 +37,21 @@ def _run_step(root,run,out):
     def call(q):
         ref,reply=transport.call(q);calls.append(ref);return ref,reply
     def current():
+        discovery_step.retire_completed_goal(run)
         q=assemble_current_context(root,run)
+        if discovery_step.locate_task_control(run,q,out/'current.png'):
+            q=assemble_current_context(root,run)
         if q['stage'] in ('region_complete','task_blocked') and not q.get('needs_task_inspection'):
             if discovery_step.registration().sibling('task_deferral').advance_unfinished(run):
-                q=assemble_current_context(root,run)
+                discovery_step.retire_completed_goal(run)
+        q=assemble_current_context(root,run)
+        if discovery_step.locate_task_control(run,q,out/'current.png'):
+            q=assemble_current_context(root,run)
         if q['stage']!='function_registration':q.update(screenshots=[str(out/'current.png')],image_refs=[str(out/'current.png')])
         return q
     repair=step_repair.Runner(root,run,call,transport.screenshot,lambda:transport.account['max_http']-transport.account['http_started'])
     resumed=None
+    step_repair.reopen_blocked(run,out/'current.png')
     pending=step_repair.pending(run)
     if pending:
         resumed=repair.perform(pending['stage'])

@@ -54,3 +54,5 @@ observe的观察对象与要解决的问题写在reason，不增加额外字段�
 {"blocked_by":"control_not_visible","reason":"需要重新观察顶部搜索框，确认其与中央提示的区别","resolution":"observe","proposal":null,"record_edit":null}
 完整描述修订示例（仅在相关记录确实提供该对象与原值时适用）：
 {"blocked_by":"review_required","reason":"原控件说明与图中形状不符","resolution":"edit_record","proposal":null,"record_edit":{"region":"工具栏","control":"排序入口","field":"description","before":"圆点图标","after":"三条横线图标","evidence":"截图右上角为三条横线"}}
+
+列表分组纠正：先判断是同类数据成员还是不同功能入口。不同功能被误放同一list_group时，修正提案中的分组为空并保留各入口；已登记控件可用field="list_group"、before为原分组、after=""清除错误分组，保留历史。不要为通过校验而删掉不同功能。

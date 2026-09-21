@@ -71,3 +71,13 @@
 冻结c22cbadb及既有工作区修改，原5690/5692/5694/5696实例与账本继续；每路30HTTP/30GUI上限，监督器在小段后请求轮次结束暂停。实际39HTTP/10GUI，8个新动作均已登记，另2GUI为已知导航回放；全部停止，无已投递待结算动作。Settings进入Wi-Fi hotspot详情，Markor进入设备文件选择器但未导入；后者搜索任务缺候选暂挂后确能继续其他入口。Settings一次参数事实条件冲突由纠错修复。
 
 仍有问题：Clock旧耗尽纠错直接阻断，0新调用；Broccoli已完成About顶部栏仍作为工作目标导致抽屉/页面往返；0097/0098将不同功能导航项当同类数据代表，后续重发现不抹去中间错误。不能声称prompt全面修复后已无阻塞。报告、逐步真实截图、请求/回复引用、冻结源码与用量见records/077_prompt_fixes_live_20260921_01/REPORT.md。本轮无框架代码修改或历史清理。
+
+## 2026-09-21：阻塞后的流程衔接
+
+- 新一轮启动时，未投递的 blocked 提案保留原 episode/计数/错误，转为当前截图发现；有投递未结算的步骤仍先结算，不重做动作。
+- 动作纠错的补观察刷新请求后，允许一次正常动作提案；不重置纠错计数、观察次数或预算。blocked_by 对 observe 同样保存。
+- 动作任务选定后，只匹配该任务缺失的控件图片；匹配成功才补当前候选。匹配失败仍允许普通准备动作，不要求未知编辑能力先被证明。
+- 已完成区块退出后不再作为未完成目标导航返回；已知回溯到 return_to 后工作目标切换到来源区块。未完成参数任务保持归属。
+- 同类列表校验明确区分数据成员与不同功能入口；允许依据证据清空错误 list_group，保留控件与历史。
+
+验证：`tests/test_stepwise_pipeline_unblock.py` 与 shared_step_repair、visual_backtrack、task_correction、deferral、prompt_audit_fixes、region_tasks、resume_route，共79项通过；日志 `artifacts/tmp_tests/pipeline_unblock_20260921/final.log`。四路实机验证另存 records/078_pipeline_unblock_20260921_01，不以这些离线测试宣称实机已恢复。

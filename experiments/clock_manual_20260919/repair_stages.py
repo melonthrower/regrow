@@ -102,7 +102,7 @@ def related(run,job):
 
 
 def record_capabilities():
-    return ['edit_record：修订区块description或控件name/description，提供原值、新值和证据。',
+    return ['edit_record：修订区块description或控件name/description/list_group（可清空错误分组），提供原值、新值和证据。',
             'edit_record / merge_into：同一物理控件的重复记录可合并；完全同名可用同名作为来源和目标，迁移历史及任务引用。',
             'edit_record / remove：可删除无动作、任务或跳转引用的误登记控件；已有历史不能直接删除。',
             'revise也可同时填写record_edit和完整proposal；框架在私有快照中检查整批修改，全部通过后一起发布。']
@@ -115,7 +115,7 @@ def context(run,job):
     target=helper('target_observation').describe
     observation=job['request'].get('source',{}).get('observation')
     value={'区块':[{'名称':r['name'],'描述':r['description'],
-                   '控件':[{'名称':c['name'],'说明':c.get('description',''),'视觉描述':c.get('icon_description') or (c.get('observations') or [{}])[-1].get('icon_description',''),'目标观察':target(c,observation),'已登记动作数':len(c.get('action_refs',[]))} for c in r['controls'].values()],
+                   '控件':[{'名称':c['name'],'说明':c.get('description',''),'列表分组':c.get('list_group',''),'视觉描述':c.get('icon_description') or (c.get('observations') or [{}])[-1].get('icon_description',''),'目标观察':target(c,observation),'已登记动作数':len(c.get('action_refs',[]))} for c in r['controls'].values()],
                    '任务':[{'名称':n,'入口':r['controls'].get(t.get('control'),{}).get('name',r['name']),
                             '状态':t['status'],'说明':t['reason'],'动作':t.get('action'),'类型':t.get('task_type'),'尝试事实':describe(t,history_records)} for n,t in r.get('tasks',{}).items()]} for r in records.values()],
             '开放能力':['修正本轮完整提案','补充一次观察，之后回原步骤','defer：提议暂挂当前局部问题，框架确认后选择其他已登记独立任务',
@@ -181,10 +181,10 @@ def edit_record(root,run,job,edit):
                 if len(names)!=1 or item['before']!=item['control']:raise ValueError('remove source ambiguous')
                 helper('control_records').remove(records,state,rid,names[0])
             else:
-                if not item['after'].strip():raise ValueError('记录修订内容不能为空')
+                if field!='list_group' and not item['after'].strip():raise ValueError('记录修订内容不能为空')
                 if item['control']:
                     if len(names)!=1:raise ValueError('控件修订对象不唯一：'+str(names))
-                    if field not in ('name','description'):raise ValueError('控件只支持名称或描述修订')
+                    if field not in ('name','description','list_group'):raise ValueError('控件只支持名称、描述或列表分组修订')
                     if field=='name' and any(cid!=names[0] and c['name']==item['after'] for cid,c in r['controls'].items()):raise ValueError('修订会产生重复控件名称')
                     target=r['controls'][names[0]]
                 else:

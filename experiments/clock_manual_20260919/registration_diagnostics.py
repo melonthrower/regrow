@@ -64,7 +64,7 @@ def collect(stage,q,p,records,binding=None):
             group=c.get('list_group','')
             if group:
                 key=(idx,group)
-                if key in groups:add('list_representative',path+'/list_group',obj,group,groups[key],'同类数据只选一个代表，其余写excluded，不表示其他项已经执行。')
+                if key in groups:add('list_representative',path+'/list_group',obj,group,groups[key],'先核对分组：不同功能入口不能归为同类数据，应清空错误的list_group并保留各入口；仅数据内容不同的同类成员才选一个代表，其余写excluded，不表示其他项已经执行。')
                 groups[key]=path
             cid=None
             if stage=='discovery':

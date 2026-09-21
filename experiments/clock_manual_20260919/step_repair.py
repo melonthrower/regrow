@@ -49,6 +49,19 @@ def pending(run):
     return job
 
 
+def reopen_blocked(run,frame):
+    """A new run may reobserve an unexecuted blocked proposal, keeping its audit."""
+    job=pending(run)
+    if not job or job['status']!='blocked' or job.get('attempt'):return False
+    if job['stage'] not in ('action','discovery','task_proposal','function_registration'):return False
+    if any((Path(run)/p).exists() for p in ('execution_pending.json','visual_navigation_pending.json')):return False
+    helper('discovery_step').await_discovery(run,str(Path(frame).resolve()),'blocked-'+Path(job['path']).parent.name)
+    job.update(status='superseded_by_observation',resume_frame=str(Path(frame).resolve()))
+    atomic(Path(run)/job['path'],job)
+    (Path(run)/'pending_step.json').unlink()
+    return True
+
+
 def request(root,job,context):
     original=deepcopy(job['request'])
     if job['stage']=='action' and not original.get('needs_task_inspection'):original=helper('visual_choices').prepare(original)
@@ -142,10 +155,9 @@ class Runner:
                 return job
             if job['status']=='observe':
                 if self.available()<1:raise Paused('repair_pending','等待下一轮额度补观察')
-                localization=job['request'].get('needs_task_inspection',False)
                 try:
                     self.adapters.observe(self,job)
-                    if localization and job['request'].get('action_ready'):
+                    if job['stage']=='action' and job['request'].get('action_ready'):
                         job['status']='initial';self.save(job);continue
                 except (ValueError,jsonschema.ValidationError) as error:
                     job['error']=diagnostic(error);job['history'].append({'observation_error':diagnostic(error)})
@@ -175,6 +187,7 @@ class Runner:
                         if check in job['seen']:self.stop(job,'重复提交同一证据下已拒绝的提案')
                     helper('registration_diagnostics').check('correction',{'response_schema':q['response_schema']},reply,{})
                     resolution=reply['resolution']
+                    job['blocked_by']=reply['blocked_by']
                     if not reply['reason'].strip():raise ValueError('需要说明修复依据')
                     if (resolution=='revise')!=(reply['proposal'] is not None) or (resolution=='edit_record' and reply['record_edit'] is None) or (resolution not in ('revise','edit_record') and reply['record_edit'] is not None):
                         raise ValueError('修复方式与内容不一致')

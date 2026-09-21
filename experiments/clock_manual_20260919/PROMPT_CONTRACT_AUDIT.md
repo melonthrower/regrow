@@ -236,3 +236,10 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 105实跑0261将等价任务的原始pending误当独立待办，a0043重复选择Carbon。repair_stages此前未披露handling/equivalent_to，也未继承代表任务结果；现按所属区块完整记录披露代表状态、覆盖任务与对应尝试事实，不改写原记录。
 - 验证：`python -m pytest -q tests/test_stepwise_equivalent_context.py tests/test_stepwise_task_correction.py tests/test_stepwise_diagnostics.py`，16通过；日志artifacts/tmp_tests/clock_goal_20260921/equivalent-tests.log。真实0260请求离线组装结果equivalent-real-context.json显示done及Silent已选中的证据。尚未进行新Luna或GUI验证。
 - 未解决：旧音乐推荐弹窗无任务清单，被全局前沿重新选为目的区块；105已确认进程退出，轮末暂停。不能据此宣称整体重复探索已解决。
+
+## 2026-09-21 先补已访问区块清单，再决定是否回访
+- 参数任务跨入新区块时也先清点该区块任务，避免关闭后留下无清单区块，再被当作未知目标回访。保留父任务，不将子区块任务混入父入口。
+- 新模块historical_inventory：工作目标已离开、没有清单但有已执行动作和完整区块观察时，复用保存帧调用原任务清点；明确为历史材料。登记核验区块证据摘要，不改当前落点；partial保留缺口，不反复历史清点或把旧帧冒充新观察。补齐后可直接进行已有功能整理，再按正常完成逻辑调度。
+- 106实跑0263用历史截图补清单，Dismiss复用已观察关闭结果，无GUI。但模型仍把带下载图标的推荐行列为探索；提示补充整行安装线索的正反例。107保存帧范围复核0265改为record并发布新快照（无GUI）；原回复未修改。修复历史登记时当前observation为None的访问错误，复用0265提交，未重发模型。
+- 108实跑0266/0267重新发现当前声音页面，0268整理旧提示区块，无GUI；工作目标已从r0017切到r0016，清除回访目标。新增可见“设备声音预览”尚待清点，不声称遍历完成。历史清点是任务生成，不证明当前可见或执行成功。
+- 验证：历史清点、任务、交接、纠错28测试通过；日志artifacts/tmp_tests/clock_goal_20260921/history-tests.log；三个修改模块py_compile通过。现场调用/截图/冻结源分别在records/106_historical_inventory_20260921、107_popup_scope_review_20260921、108_after_inventory_20260921。

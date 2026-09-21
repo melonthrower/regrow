@@ -53,6 +53,9 @@ def _run_step(root,run,out):
         _,known,state=discovery_step.load(run)
         discovery_step.registration().sibling('traversal_scope').exclude_known_external(run,known,state)
         discovery_step.retire_completed_goal(run)
+        snapshot,known,state=discovery_step.load(run)
+        historical=discovery_step.registration().sibling('historical_inventory').request(root,snapshot,known,state)
+        if historical:return historical
         q=assemble_current_context(root,run)
         if q['stage'] in ('region_complete','task_blocked','return_blocked') and not q.get('needs_task_inspection'):
             if discovery_step.registration().sibling('task_deferral').advance_unfinished(run):

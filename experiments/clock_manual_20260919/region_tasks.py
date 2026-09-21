@@ -118,19 +118,21 @@ def commit_plan(root,run,call):
     rid=q['source']['region']
     if q.get('role')=='task_correction':reply=reply['proposal']
     def mutate(records,state,snapshot,temp):
-        if state['observation']['id']!=q['source']['observation'] or rid not in state['interactive_regions']:
+        if q.get('historical_inventory'):
+            helper('historical_inventory').validate(records[rid],q)
+        elif state['observation']['id']!=q['source']['observation'] or rid not in state['interactive_regions']:
             raise ValueError('task inventory belongs to an old observation')
         apply_plan(records[rid],reply,call,scope_review=q.get('external_scope_review',False))
         active=state.get('active_task') or {}
         if active.get('region')==rid and (records[rid].get('tasks',{}).get(active.get('name'),{}).get('handling')=='record' or records[rid].get('tasks',{}).get(active.get('name'),{}).get('status')=='done'):
             state.pop('active_task',None)
-        exception=state.get('observation',{}).get('foreground',{}).get('exception','none')
+        exception='none' if q.get('historical_inventory') else (state.get('observation') or {}).get('foreground',{}).get('exception','none')
         if exception in ('blocking_popup','unexpected_exit','external_app','unclassified'):
             for task in records[rid]['tasks'].values():
                 if task.get('source_call')==call and task['status']=='blocked':
                     task['blocker']={'condition':'foreground_exception','exception':exception,'source_call':call}
         records[rid].get('registration_gaps',{}).pop('task_proposal',None)
-        if reply['inventory']!='complete':
+        if reply['inventory']!='complete' and not q.get('historical_inventory'):
             state.update(next_action_mode='discover',phase='awaiting_discovery',interactive_regions=[],observation=None,
                 pending_frame=q['screenshots'][0],discovery_mode='local',inspection_region=rid,reason='task_inventory_incomplete')
             state.pop('required_control',None)
@@ -158,7 +160,7 @@ def attach(root,records,state,working,base):
         if task and task['status']=='pending':continuation=(active['region'],active['name'],task)
     if state.get('deferred_routing_target')==working and working not in refs:return base
     gap=region.get('registration_gaps',{}).get('task_proposal',{})
-    if not continuation and not progress['inventory_complete'] and (not gap or gap.get('recheck_after')):
+    if not progress['inventory_complete'] and (not gap or gap.get('recheck_after')):
         q=plan_request(root,records,state,rid);q['progress']=base.get('progress',{});return q
     q=flow._assemble_local_context(root,records,state,rid)
     if multi_continuation:

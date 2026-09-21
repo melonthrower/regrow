@@ -53,12 +53,15 @@ class RecoveryRun:
         request=deepcopy(request)
         # Pending requests may predate required-field declarations. Keep original
         # evidence immutable and make the newly sent schema strict-compatible.
-        schema=request['response_schema']
-        regions=schema.get('properties',{}).get('regions',{}).get('items',{})
-        result=schema.get('properties',{}).get('action_result',{})
-        for item,key in ((regions,'controls_complete'),(result,'returns_to_previous')):
-            if key in item.get('properties',{}) and key not in item.get('required',[]):
-                item.setdefault('required',[]).append(key)
+        def strict_fields(schema):
+            if isinstance(schema,list):
+                for child in schema:strict_fields(child)
+            elif isinstance(schema,dict):
+                for key in ('controls_complete','returns_to_previous'):
+                    if key in schema.get('properties',{}) and key not in schema.get('required',[]):
+                        schema.setdefault('required',[]).append(key)
+                for child in schema.values():strict_fields(child)
+        strict_fields(request['response_schema'])
         progress.request(request)
         if self.account['http_started']>=self.account['max_http']:raise ValueError('HTTP budget exhausted')
         number=max([int(p.name) for p in (self.run/'calls').iterdir() if p.name.isdigit()]+[0])+1

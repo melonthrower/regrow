@@ -147,3 +147,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 085四路续跑已请求轮次边界暂停，原冻结源及调用证据保留；新提示用于后续新进程，不改写已发送请求。
 - 实跑暴露严格输出Schema要求新字段列入required：085四路HTTP 400，属于本次接线遗漏，不是Luna识别错误。发送层对新请求副本补齐controls_complete/returns_to_previous的required，保留旧请求及接受合同，续接未结算动作不重发GUI；086冻结源执行补结算。
 - 验证：56项聚焦通过，日志 `artifacts/tmp_tests/dismiss_semantics_20260921/verified.log`；086真实续接6HTTP/0GUI，三路结果补结算、Markor纠错后ready_next_round，四路均暂停且0待结算动作。Clock真实a0021为系统返回关闭菜单，0169已登记history_dependent。点外部关闭尚未实机验收。报告 `records/086_dismiss_and_schema_resume_20260921/REPORT.md`。
+
+## 2026-09-21 纠错嵌套输出格式与实跑087/088
+
+- 085格式修复遗漏纠错proposal.anyOf内嵌的发现/更新Schema，087 Markor0121及Broccoli0160再次HTTP 400。发送层现递归处理这两个新增字段的required，覆盖普通与嵌套请求副本，原始请求不改。没有放宽登记校验或重置纠错次数。
+- 验证：`python -m pytest -q tests/test_stepwise_transport_new_fields.py tests/test_shared_step_repair.py --basetemp artifacts/tmp_tests/nested_strict_20260921/pytest`，14 passed。088两路真实纠错各1HTTP、0GUI成功补结算；087/088合计38HTTP、11GUI，四路暂停、0待结算。实际截图及结果 `records/087_four_continue_20260921/REPORT.md`。
+- 遍历仍有重复无进展：Clock开关同一菜单，Settings重复点击共享对象卡片未变化。本轮未修改任务去重/无进展调度，不宣称遍历已无阻塞或已完成应用。

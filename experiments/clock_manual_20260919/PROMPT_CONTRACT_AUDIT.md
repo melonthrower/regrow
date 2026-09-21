@@ -367,3 +367,4 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 
 - 已识别当前可交互来源区块及控件，且最新观察整屏仍与投递前帧一致时，复用当前观察作为来源依据；控件仍须按历史图像及相对位置唯一匹配。该检查复用于路径第一步及后续捷径，投递前再次核验；不放宽落点确认、不自动操作未识别背景入口。路径来源旧结果沿用现有路由认可的observed_effect语义，不伪补exception字段。
 - 验证：tests/test_stepwise_navigation_shortcut.py、tests/test_stepwise_visual_backtrack.py、tests/test_stepwise_resume_route.py，25通过；日志artifacts/tmp_tests/clock_goal_20260921/fresh-nav-final2.log。新增首步测试修改前失败，覆盖缺少控件观察/画面变化拒绝。旧导航测试补齐interactive_regions状态。records/147_observed_navigation_20260921以144实际失败帧和当时0413快照匹配成功，依据current_observed_surface_and_control，0HTTP/0GUI，不改图；尚未实机投递该新分支。
+- 146实跑9HTTP/4GUI、4轮后监督暂停，进程退出：a0086开启Automatic home clock用于解除Home time zone禁用，a0087打开时区列表，0426将同类选项登记为一个代表性选择任务及滚动任务（非逐项探索）。a0088向后滚动后，0429/a0089反向滚回，理由是补全GMT−5之前范围；0429上下文仅有最近范围及动作概述，未披露0426已登记GMT−11至GMT−5枚举。此处是新的任务事实披露缺口，待修复；完整记录在records/146_after_function_dedup_20260921。

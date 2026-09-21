@@ -117,7 +117,7 @@ def request(root,region,state):
     text='\n\n'.join(part['text'] for part in parts)
     tasks=supported_tasks(region)
     user={'区块':region['name'],'描述':region['description'],
-        '已登记操作':[{'任务':n,'说明':t['reason'],'依据':t.get('result_evidence',t['reason']),
+        '已登记操作':[{'任务':n,'依据':t.get('result_evidence',t['reason']),
                      '登记方式':'本任务以直接观察登记；不否认其他历史动作' if t['status']=='record_only' else '依据本任务探索结果登记'} for n,t in tasks.items()],
         '已记录属性（待甄别）':{name:{k:v for k,v in fact.items() if k not in ('source','sources')} for name,fact in catalog(region).items()},
         '同区块已执行动作结果':action_results(region),

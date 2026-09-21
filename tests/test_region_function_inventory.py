@@ -232,3 +232,20 @@ def test_function_context_includes_later_same_control_results():
     assert '虚构结果' not in m.request(ROOT,region,{'observation':{'id':'current'}})['user_prompt']
     region['tasks']['时间'].setdefault('attempts',[]).append('later')
     assert m.action_results(region)==[]
+
+
+def test_function_context_separates_completed_evidence_from_initial_motivation():
+    _,region,_=alarm_region();m=module()
+    task=region['tasks']['时间'];task['reason']='入口尚未打开，需要验证'
+    task['result_evidence']='已打开编辑器并确认修改后的时间'
+    before=deepcopy(region)
+    data=json.loads(m.request(ROOT,region,{'observation':{'id':'now'}})['user_prompt'])
+    row=next(r for r in data['已登记操作'] if r['任务']=='时间')
+    assert row['依据']=='已打开编辑器并确认修改后的时间'
+    assert '入口尚未打开' not in json.dumps(row,ensure_ascii=False)
+    assert region==before
+    task['status']='record_only';task['handling']='record';task['reason']='外部选择器入口，仅记录用途，未点击'
+    task.pop('result_evidence')
+    data=json.loads(m.request(ROOT,region,{'observation':{'id':'now'}})['user_prompt'])
+    row=next(r for r in data['已登记操作'] if r['任务']=='时间')
+    assert '未点击' in row['依据']

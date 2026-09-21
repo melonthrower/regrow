@@ -512,3 +512,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 修改发现/更新共同使用的发现手册/交互控件范围.prompt：应用内可见返回、关闭、取消仍登记；是否需要试点交给既有任务清点，纯返回仅record；系统导航不虚构为应用控件。不增加动作或数据字段。
 - 验证：原0634请求保存帧重测0651登记返回箭头，0GUI、不发布图。0650是在确认活动模板前进行的原提示重测，也登记了箭头；因此仅证明新提示本例可用，不能宣称统计改善或旧提示必然失败。两次共2HTTP，证据records/195_navigation_control_registration_20260921。
 - 邻接离线检查：python -m pytest -q tests/test_region_registration.py tests/test_stepwise_region_tasks.py --basetemp artifacts/tmp_tests/navigation_registration_20260921/pytest，41通过。尚未在新现场独立验证返回控件绑定闭环。
+
+## 2026-09-21 功能摘要不再混入已完成任务的最初动机
+- 196实跑0666将任务最初“菜单尚未观察”的reason误写进最新功能角色说明，虽然同条已有完成证据。region_functions.request删除重复的“说明”投影，继续提供result_evidence；record_only无完成结果时保留其限制理由。底层任务及历史不改写。
+- 新测试先复现旧动机泄漏，再验证结果依据优先、记录用途的限制不丢及输入记录不变。首次绿轮测试夹具把status改为record_only但漏改handling，修正夹具后运行 tests/test_region_function_inventory.py tests/test_stepwise_diagnostics.py，32通过；日志artifacts/tmp_tests/function_completed_evidence_20260921/confirmed.log。
+- 从原0666前task-plan-0665快照由框架重建请求，0669未再声称菜单未观察；1HTTP/0GUI、未发布目录，证据records/197_function_result_evidence_20260921。仍缺重新进入区块的相关历史披露；0669仍将离开后保留选择写作未确认，不能宣称这部分已解决。
+- 196已暂停、进程退出：17HTTP/6GUI。0664复用声音选择区并补返回箭头，0665仅为新增箭头record，0667/a0163直接绑定执行返回播放器，0668登记成功，无纠错；实际导航控件修正闭环见同run导航监视记录。

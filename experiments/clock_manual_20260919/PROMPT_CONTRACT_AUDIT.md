@@ -459,3 +459,10 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 175实跑6HTTP/5个设备命令、3轮后监督暂停，进程退出。a0131重新打开时间选择器；a0132点击/全选/输入08，0568完成小时输入关联任务；a0133确认后0570观察面板8:15 AM，父参数done，验证实际修改反馈。尚未穷尽分钟、AM/PM及输入模式任务。
 - 0569动作上下文在时间选择器内仍渲染父Wake-up面板任务树，遗漏当前可见编辑器的剩余任务，促使过早关闭再重访。region_tasks.attach现渲染当前interactive_regions的树，父目标/事实与任务归属保留；后台引用不进模型。动作提示允许先做同一编辑目标兼容且无额外导航的待办再提交，不强制绕做无关任务。
 - 验证：新增上下文回归修改前失败，`python -m pytest -q tests/test_stepwise_goal_context.py tests/test_stepwise_region_tasks.py tests/test_stepwise_related_results.py --basetemp artifacts/tmp_tests/clock_goal_20260921/current-tree-green`，30通过。176用0568真实快照经同一render_current生成树替换0569原请求的父树，固定提示同步更新，Luna0571选择分钟input_text=30而非立即OK，1HTTP/0GUI、不登记假设动作；原框架直接attach的行为由回归覆盖。新选择策略尚待现场后续验证，旧a0133已实际确认不回滚。
+
+## 2026-09-21 重复列表身份纠错
+
+- 177实跑17HTTP/7GUI、7轮后监督暂停并退出：唤醒开关、星期、Sunrise Alarm、Sound选择Argon及返回、Vibrate均取得新反馈；0581纠错虽确认两个旧控件覆盖同一声音选择列表，却仅清空第二项list_group，留下重复身份。
+- 纠错手册补充：同一列表同一操作的旧身份用已有merge_into迁移历史，同时修订提案只保留一个代表；不同操作误分组才清空list_group。用搜索结果列表举例，没有编码Clock名称或新接口。
+- 原0581输入仅刷新固定提示，Luna0589提出合并“设备声音列表项”到“设备声音选项”且提交单一代表提案，1HTTP/0GUI。以已有control_records.merge发布独立快照，所有动作ID及当前观察保持；未重新登记旧0580动作后画面。证据records/179_duplicate_list_repair_20260921。
+- 验证：`python -m pytest -q tests/test_stepwise_list_input.py tests/test_stepwise_diagnostics.py tests/test_stepwise_repair_scope.py --basetemp artifacts/tmp_tests/duplicate_list_20260921/merge`，21通过。额外shared_step_repair+repair_scope为11通过5失败；恢复原HEAD提示复验同样5失败，属于现有测试/实现不一致，未声称广泛回归通过。首次测试因临时父目录未创建而失败，随后创建目录再跑，原失败日志保留；后续运行前先建立basetemp父目录。

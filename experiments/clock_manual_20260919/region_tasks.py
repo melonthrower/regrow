@@ -212,7 +212,7 @@ def attach(root,records,state,working,base):
             q['allow_back']=True  # Task ownership is not a command to return to its Region.
         text,q['context_evidence']=helper('task_action_context').build(records,state,task_region,name,task)
         if rid==task_region and cid in visible:text+='\n当前可见的任务入口：'+region['controls'][cid]['name']
-        text+='\n\n'+render(records[task_region],records)
+        text+='\n\n'+render_current(records,state)
     elif progress['complete'] and not region.get('registration_gaps'):
         functions=helper('region_functions')
         if functions.supported_tasks(region) and not functions.review_current(region) and not region.get('registration_gaps',{}).get('function_registration'):
@@ -234,6 +234,10 @@ def attach(root,records,state,working,base):
         q.update(action_ready=False,stage='task_blocked');return q
     q['user_prompt']=q['dynamic_prompt']=text;q['task_progress']=progress
     return q
+
+
+def render_current(records,state):
+    return '\n\n'.join(render(records[rid],records) for rid in dict.fromkeys(state.get('interactive_regions',[])) if rid in records)
 
 
 def render(region,records=None):

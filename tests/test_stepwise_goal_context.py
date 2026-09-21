@@ -96,3 +96,16 @@ def test_navigation_handoff_is_not_replaced_by_local_unrelated_task():
     q=m.attach(ROOT,r,s,'menu',base)
     assert q['navigation_advice'] and q['source'].get('task_name') is None
     assert q['source']['return_to']=='menu'
+
+
+def test_continuing_parent_task_discloses_current_region_work():
+    _,r,s=scenario();m=tasks();r['menu']['tasks']['观察选择结果']['task_type']='parameter'
+    s.update(active_task={'region':'menu','name':'观察选择结果'},interactive_regions=['main'])
+    current=r['main'];current['tasks']={'编辑当前字段':{'control':next(iter(current['controls'])),'name':'编辑当前字段','action':'input_text','handling':'explore','status':'pending','task_type':'parameter','reason':'测试输入','attempts':[]}}
+    current['external_entry_policy']='record_only';current['task_inventory']={'inventory':'complete','controls':list(current['controls'])}
+    s['observation']['control_refs']=list(current['controls'])
+    q=m.attach(ROOT,r,s,'menu',{})
+    assert '当前目标：观察选择结果' in q['user_prompt']
+    assert '编辑当前字段' in q['user_prompt']
+    assert '准备入口：仅记录' not in q['user_prompt']
+    assert q['source']['task_region']=='menu'

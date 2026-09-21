@@ -453,3 +453,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 173完成0560时间选择器任务清点后，0561/a0130未修改07:15即点击OK；0562将父“时间选择与设置反馈”参数任务done，实际仅确认对话框关闭、原值保留。3HTTP/1GUI后暂停并确认进程退出；输入子任务仍待办，后续会产生重开。
 - 动作目标手册与任务结果核对统一：需要验证修改且无对应历史证据时，先改一个有效代表值再按需确认；原值确认可以完成确认按钮单步任务，但不能证明参数修改生效。仅查看选项/取消任务不被强制修改。
 - 174保存帧复核：0563对原0561请求选择input_text=08；0564对原0562前后图判父参数pending，并保留关联确认按钮完成。2HTTP/0GUI，更新schema/路由通过；仅派生修正父任务结算、恢复该待办，当前观察及真实确认动作保持。21项测试通过：`python -m pytest -q tests/test_stepwise_related_results.py tests/test_stepwise_region_tasks.py --basetemp artifacts/tmp_tests/clock_goal_20260921/parameter-change`。日志与原始回复均保留，修正版实机输入待后续续跑。
+
+## 2026-09-21 跨区块参数任务披露当前区块探索树
+
+- 175实跑6HTTP/5个设备命令、3轮后监督暂停，进程退出。a0131重新打开时间选择器；a0132点击/全选/输入08，0568完成小时输入关联任务；a0133确认后0570观察面板8:15 AM，父参数done，验证实际修改反馈。尚未穷尽分钟、AM/PM及输入模式任务。
+- 0569动作上下文在时间选择器内仍渲染父Wake-up面板任务树，遗漏当前可见编辑器的剩余任务，促使过早关闭再重访。region_tasks.attach现渲染当前interactive_regions的树，父目标/事实与任务归属保留；后台引用不进模型。动作提示允许先做同一编辑目标兼容且无额外导航的待办再提交，不强制绕做无关任务。
+- 验证：新增上下文回归修改前失败，`python -m pytest -q tests/test_stepwise_goal_context.py tests/test_stepwise_region_tasks.py tests/test_stepwise_related_results.py --basetemp artifacts/tmp_tests/clock_goal_20260921/current-tree-green`，30通过。176用0568真实快照经同一render_current生成树替换0569原请求的父树，固定提示同步更新，Luna0571选择分钟input_text=30而非立即OK，1HTTP/0GUI、不登记假设动作；原框架直接attach的行为由回归覆盖。新选择策略尚待现场后续验证，旧a0133已实际确认不回滚。

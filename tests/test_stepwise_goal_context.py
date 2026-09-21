@@ -1,0 +1,54 @@
+from copy import deepcopy
+import pytest
+from tests.test_stepwise_resume_route import fixture,ROOT
+from tests.test_stepwise_region_tasks import tasks,proposal,row
+
+
+def scenario():
+    flow,records,state=fixture();state.update(working_region='menu',interactive_regions=['menu'])
+    region=records['menu'];region['controls']['missing']={'name':'候选条目','observations':[],'action_refs':[]}
+    plan=[row('观察选择结果','missing'),row('准备入口','open',handling='record')]
+    plan[0]['control']='候选条目';plan[1]['control']=region['controls']['open']['name']
+    tasks().apply_plan(region,proposal(plan),'plan')
+    region['actions']['clear']={'control':'open','operation':'click','delivery':'executed_receipt_zero','result':{'description':'已清空内容，候选列表消失。','exception':'none'}}
+    state['last_action_result']={'region':'menu','action':'clear'}
+    return flow,records,state
+
+
+def test_missing_target_uses_normal_action_and_program_history():
+    flow,r,s=scenario();before=deepcopy((r,s));q=tasks().attach(ROOT,r,s,'menu',{})
+    assert q['stage']=='action_selection' and q['action_ready']
+    assert not q.get('needs_task_inspection') and q['allow_input']
+    assert [c['id'] for c in q['backend_candidates']]==['open']
+    assert '当前目标：观察选择结果' in q['user_prompt']
+    assert '已清空内容，候选列表消失。' in q['user_prompt']
+    assert '尚未完成：观察选择结果' in q['user_prompt']
+    assert (r,s)==before
+    r['menu']['actions']['clear']['result']['description']='另一条真实观察'
+    assert '另一条真实观察' in tasks().attach(ROOT,r,s,'menu',{})['user_prompt']
+
+
+def test_preparation_does_not_complete_original_single_action_task():
+    _,r,s=scenario();region=r['menu'];before=deepcopy(region)
+    reply={'action_result':{'exception':'none'},'task_result':{'name':'观察选择结果','status':'done','evidence':'准备动作发生','findings':[]}}
+    binding={'task_name':'观察选择结果','preparatory_action':True,'region_ref':'menu','control_ref':'open'}
+    with pytest.raises(ValueError,match='准备'):tasks().settle_task(region,binding,reply,'prep')
+    assert region==before
+    reply['task_result']['status']='pending';tasks().settle_task(region,binding,reply,'prep')
+    assert region['tasks']['观察选择结果']['attempts']==['prep']
+
+
+def test_visible_goal_does_not_hide_other_current_controls():
+    flow,r,s=scenario();r['menu']['controls']['missing']['observations']=[{'image':'other.png','icon_description':'row','evidence':{'observation':'now'}}];s['observation']['control_refs'].append('missing')
+    q=tasks().attach(ROOT,r,s,'menu',{})
+    assert {c['id'] for c in q['backend_candidates']}=={'open','missing'}
+
+
+def test_parameter_continues_across_multiple_visible_regions_instead_of_returning():
+    _,r,s=scenario();task=r['menu']['tasks']['观察选择结果'];task['task_type']='parameter'
+    s.update(active_task={'region':'menu','name':'观察选择结果'},interactive_regions=['main','middle'])
+    s['observation']['control_refs']=[cid for rid in s['interactive_regions'] for cid in r[rid]['controls']]
+    q=tasks().attach(ROOT,r,s,'menu',{'navigation_advice':True,'navigation_path':['old route']})
+    assert q['source']['task_region']=='menu' and q['source']['task_name']=='观察选择结果'
+    assert not q.get('navigation_advice') and 'return_to' not in q['source']
+    assert {c['region_ref'] for c in q['backend_candidates']}=={'main','middle'}

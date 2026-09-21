@@ -27,6 +27,8 @@
 
 ## 4. 输出字段
 
+- blocked_by：defer/blocked时说明实际阻塞：blocking_popup（弹窗遮挡）、unexpected_exit（应用异常退出）、external_app（应用之外）、control_not_visible（需重新定位）、review_required（记录冲突待修复）。无阻塞或其他处理填none。前三种进入已有异常恢复流程，不继续操作被遮挡的业务控件。
+  正例：截图出现系统无响应弹窗，暂挂原因填blocking_popup；弹窗解除并重新定位后恢复任务。反例：已看到系统弹窗，却仅写review_required让框架继续点后台控件。
 - reason：具体冲突、证据及选择处理方式的原因。
 - resolution：上表中的一个能力。
 - proposal：仅revise填写完整原格式提案，其他情况null。revise可同时提交record_edit修复相关记录。

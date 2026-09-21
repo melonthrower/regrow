@@ -194,7 +194,7 @@ def commit(root, run, call_ref):
         obs='discovery:'+call_ref
         refs=reg.materialize_regions(records,reply,call_ref,obs)
         reg.save_region_images(records,refs,reply,call_ref,run,frame,snapshot,temp)
-        reg.sibling('task_deferral').resume_localized(records,refs,call_ref)
+        reg.sibling('task_deferral').resume_localized(records,refs,call_ref,foreground=reply['foreground'])
         state.update(source_call=call_ref,interactive_regions=refs,next_action_mode='explore' if refs else 'review_result',
             phase='ready_for_next_action',observation={'id':obs,'image':frame,
             'control_refs':[cid for rid in refs for cid,c in records[rid]['controls'].items() if c['observations'][-1]['evidence'].get('source_call')==call_ref],

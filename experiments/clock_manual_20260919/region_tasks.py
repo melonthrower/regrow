@@ -77,7 +77,7 @@ def apply_plan(region,reply,call):
         if cid is not None:covered.add(cid)
         t={**{k:v for k,v in row.items() if k!='findings'},'control':cid,'status':'pending','source_call':call,'attempts':[]}
         if row['handling']=='record':t['status']='record_only'
-        if row['handling']=='defer':t['status']='blocked'
+        if row['handling']=='defer':t.update(status='blocked',blocker={'condition':'review_required','source_call':call})
         if name in old:
             prior=old[name]
             if normalize(prior)['action']!=t['action'] or any(prior[k]!=t[k] for k in ('control','handling','equivalent_to','task_type')):
@@ -110,6 +110,11 @@ def commit_plan(root,run,call):
         if state['observation']['id']!=q['source']['observation'] or rid not in state['interactive_regions']:
             raise ValueError('task inventory belongs to an old observation')
         apply_plan(records[rid],reply,call)
+        exception=state.get('observation',{}).get('foreground',{}).get('exception','none')
+        if exception in ('blocking_popup','unexpected_exit','external_app','unclassified'):
+            for task in records[rid]['tasks'].values():
+                if task.get('source_call')==call and task['status']=='blocked':
+                    task['blocker']={'condition':'foreground_exception','exception':exception,'source_call':call}
         records[rid].get('registration_gaps',{}).pop('task_proposal',None)
         if reply['inventory']!='complete':
             state.update(next_action_mode='discover',phase='awaiting_discovery',interactive_regions=[],observation=None,
@@ -124,6 +129,10 @@ def attach(root,records,state,working,base):
     if state.get('visual_navigation') and base.get('navigation_advice') and base.get('navigation_path'):return base
     refs=state['interactive_regions']
     rid=refs[0] if len(refs)==1 else (working if working in refs else None)
+    active=state.get('active_task')
+    continuing=records.get((active or {}).get('region'),{}).get('tasks',{}).get((active or {}).get('name'),{})
+    multi_continuation=rid is None and refs and continuing.get('status')=='pending' and continuing.get('task_type') in ('parameter','scroll')
+    if multi_continuation:rid=refs[0]
     if rid is None:return base
     region=records[rid];progress=coverage(region)
     flow=helper('stepwise_flow');routing=helper('task_routing')
@@ -136,6 +145,9 @@ def attach(root,records,state,working,base):
     if not continuation and not progress['inventory_complete'] and (not gap or gap.get('recheck_after')):
         q=plan_request(root,records,state,rid);q['progress']=base.get('progress',{});return q
     q=flow._assemble_local_context(root,records,state,rid)
+    if multi_continuation:
+        q['backend_candidates']=[{**candidate,'region_ref':ref} for ref in refs
+            for candidate in flow._assemble_local_context(root,records,state,ref)['backend_candidates']]
     q['source']['working_region']=working
     q['pipeline_step']='action'
     q['task_progress']=progress
@@ -149,12 +161,14 @@ def attach(root,records,state,working,base):
                    and (region['tasks'][n]['control'] in visible or region['tasks'][n]['control'] is None)]
             if not names:
                 unlocated=[n for n in progress['pending'] if region['tasks'][n].get('control') not in blocked_controls]
-                q.update(action_ready=False,stage='task_blocked',needs_task_inspection=bool(unlocated))
-                q['source']['region']=rid
-                if unlocated:q['source'].update(task_region=rid,task_name=unlocated[0])
-                choice=helper('task_deferral').choose(records,state)
-                if choice and choice['region']!=rid:return flow._assemble_action_context(root,records,state,choice['region'])
-                return q
+                if not unlocated:
+                    q.update(action_ready=False,stage='task_blocked')
+                    choice=helper('task_deferral').choose(records,state)
+                    if choice and choice['region']!=rid:return flow._assemble_action_context(root,records,state,choice['region'])
+                    return q
+                # Missing goal control on a normal surface is ordinary planning,
+                # not an instruction to repeatedly inspect the same absent target.
+                names=unlocated
             name=names[0];task=region['tasks'][name];cid=task['control'];task_region=rid
             if task['handling']=='equivalent':name=task['equivalent_to'];task=region['tasks'][name]
         kind=task.get('task_type','single_action')
@@ -162,19 +176,17 @@ def attach(root,records,state,working,base):
             q=flow._assemble_action_context(root,records,state,task_region)
             q['pipeline_step']='action'
             return q  # A one-step task cannot silently become another Region's work.
-        if rid==task_region and not continuation and cid is not None:
-            q['backend_candidates']=[c for c in q['backend_candidates'] if c['id']==cid]
-        q['source'].update(task_name=name,task_region=task_region,task_type=kind)
-        q['allow_scroll']=kind in ('parameter','scroll')
-        q['allow_input']=kind=='parameter'
+        q['source'].update(task_name=name,task_region=task_region,task_type=kind,task_control=cid,task_action=task.get('action'))
+        q['preparation_allowed']=True
+        q['allow_scroll']=True
+        q['allow_input']=True
         q['region_target']=region['name']
         images=region.get('observations',[])
         q['region_image']=images[-1].get('image') if images else None
         if rid!=task_region:
-            q['allow_back']=True;q['source']['return_to']=task_region
-        text=f"本轮路由任务：{name}\n类型：{kind}\n当前区块：{region['name']}\n任务所属区块：{records[task_region]['name']}\n目标：{task['reason']}"
-        if rid==task_region and cid is not None:text+='\n入口：'+region['controls'][cid]['name']
-        text+='\n每轮只执行一步；收集目标所需的参数选项、输入范围或滚动后内容，不穷举参数组合。'
+            q['allow_back']=True  # Continuing a parameter goal is not a return-navigation request.
+        text,q['context_evidence']=helper('task_action_context').build(records,state,task_region,name,task)
+        if rid==task_region and cid in visible:text+='\n当前可见的任务入口：'+region['controls'][cid]['name']
         text+='\n\n'+render(records[task_region],records)
     elif progress['complete'] and not region.get('registration_gaps'):
         functions=helper('region_functions')
@@ -219,6 +231,8 @@ def settle_task(owner,binding,reply,attempt):
         raise ValueError('missing actual task outcome')
     if assessment['status']=='done' and reply['action_result']['exception']!='none':
         raise ValueError('exception cannot verify task completion')
+    if binding.get('preparatory_action') and assessment['status']=='done':
+        raise ValueError('准备动作不能单独完成原单步探索任务；请依据原目标登记pending及实际准备结果')
     findings=assessment.get('findings',[])
     if task.get('task_type')=='parameter' and assessment['status']=='done' and not (findings or task.get('findings')):
         raise ValueError('parameter task needs observed parameter facts')
@@ -227,6 +241,8 @@ def settle_task(owner,binding,reply,attempt):
     store_findings(task,findings,source)
     status='blocked' if reply['action_result']['exception']=='unexpected_exit' else assessment['status']
     task.update(status=status,result_evidence=assessment['evidence'])
+    if reply['action_result']['exception']=='unexpected_exit':
+        task['blocker']={'condition':'foreground_exception','exception':'unexpected_exit','attempt':attempt}
     if attempt not in task['attempts']:task['attempts'].append(attempt)
 
 

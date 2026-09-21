@@ -537,3 +537,7 @@ visual_backtrack在同一导航入口中，从已有路径末端向前检查后�
 ## 2026-09-21 登记诊断、组合纠错与替换输入
 
 当前合同见 [REGISTRATION_DIAGNOSTICS.md](REGISTRATION_DIAGNOSTICS.md)：提交前批量诊断身份/重复/归属/更新事实；纠错可原子提交记录修订和提案；input_text核对目标后Ctrl+A替换原文。原三步与预算保留，不改原框架。实测和离线证据边界见该文档及records/070_diagnostics_replace_20260921_01。
+
+### 13.11 目标续接、实际阻塞与全局待探索区块
+
+动作步从真实任务与最近结果生成目标上下文，允许必要准备；参数任务在当前多个区块间续接，不自动返回原入口。暂挂记录结构化实际阻塞，异常解除且重新定位后恢复。当前区块结束后继续选择其他未完成区块。接口、条件与验证见 [GOAL_CONTEXT_AND_SCHEDULING.md](GOAL_CONTEXT_AND_SCHEDULING.md)。

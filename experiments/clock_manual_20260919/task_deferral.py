@@ -45,15 +45,23 @@ def defer(run,job,reason):
     name=source.get('task_name')
     if stage=='action' and (name not in records[rid].get('tasks',{}) or records[rid]['tasks'][name].get('status')!='pending'):return None
     episode=job['path'];decision={}
+    blocked_by=job.get('blocked_by','none')
+    exception=blocked_by if blocked_by in ('blocking_popup','unexpected_exit','external_app') else None
+    condition='foreground_exception' if exception else 'control_not_visible' if blocked_by=='control_not_visible' or q.get('needs_task_inspection') else 'review_required'
     def mutate(records,state,snapshot,temp):
         region=records[rid]
         evidence={'reason':reason,'episode':episode,'observation':obs['id'],'source_call':job.get('call')}
         if stage=='action':
             task=region['tasks'][name]
-            task.update(status='blocked',deferral={**evidence,'retry_when':'new_localized_control_observation'})
+            task.update(status='blocked',deferral={**evidence,'retry_when':'new_localized_control_observation'},
+                        blocker={'condition':condition,'source_call':job.get('call'),'episode':episode,**({'exception':exception} if exception else {})})
             if state.get('active_task')=={'region':rid,'name':name}:state.pop('active_task',None)
         else:
             region.setdefault('registration_gaps',{})[stage]=evidence
+        if exception:
+            state.update(next_action_mode='recover',exception=exception,recovery_handoff=reason,source_call=job.get('call'))
+            decision.update(region=rid,task=name,stage=stage,next={'stage':'recovery'},reason=reason)
+            return
         selection=choose(records,state)
         if selection:
             state['working_region']=selection['region'];state.pop('active_task',None)
@@ -64,19 +72,60 @@ def defer(run,job,reason):
     return decision
 
 
-def resume_localized(records,refs,call):
+def resume_localized(records,refs,call,foreground=None):
     """Only a newly accepted control crop can release a repair-deferred task."""
     for rid in refs:
         region=records[rid]
         for task in region.get('tasks',{}).values():
-            if task.get('status')!='blocked' or task.get('handling')!='explore' or not task.get('deferral'):continue
+            if task.get('status')!='blocked':continue
+            blocker=task.get('blocker')
+            if blocker:
+                condition=blocker['condition']
+                if condition=='foreground_exception':
+                    if not foreground or foreground.get('exception')!='none':continue
+                elif condition!='control_not_visible':continue
+            elif task.get('handling')!='explore' or not task.get('deferral'):continue
             control=region['controls'].get(task.get('control'),{});observations=control.get('observations',[])
             if not observations:continue
             latest=observations[-1]
             if latest.get('image') and latest.get('evidence',{}).get('source_call')==call:
-                task['status']='pending';task['deferral']['resumed_by']=call
+                task['status']='pending'
+                if task.get('handling')=='defer':task['handling']='explore'
+                if task.get('deferral'):task['deferral']['resumed_by']=call
+                if blocker:
+                    task.setdefault('blocker_history',[]).append({**blocker,'resolved_by':call})
+                    task.pop('blocker',None)
         # New localized knowledge can reopen a failed inventory; repeating the same job cannot.
         if any(c.get('observations') and c['observations'][-1].get('image') and
                c['observations'][-1].get('evidence',{}).get('source_call')==call for c in region['controls'].values()):
             gap=region.get('registration_gaps',{}).get('task_proposal')
             if gap:gap['recheck_after']=call
+
+
+def choose_unfinished(records,state):
+    """Select known unfinished Regions, including those without task inventories."""
+    if state.get('next_action_mode')!='explore':return None
+    coverage=helper('region_tasks').coverage;flow=helper('stepwise_flow')
+    current=state.get('working_region');choices=[]
+    for rid,region in records.items():
+        if rid==current or region.get('registration_gaps'):continue
+        progress=coverage(region)
+        if progress['complete'] or (not progress['pending'] and progress['blocked']):continue
+        visible=rid in state.get('interactive_regions',[])
+        route=[] if visible else flow.shortest_known_path(records,state,rid)
+        # Unknown paths remain ordinary navigation goals for Luna, never invented edges.
+        choices.append({'region':rid,'route':route,'rank':(0 if visible else 1 if route else 2,len(route) if route else 0)})
+    return min(choices,key=lambda c:c['rank']) if choices else None
+
+
+def advance_unfinished(run):
+    discovery=helper('discovery_step');_,records,state=discovery.load(run)
+    selection=choose_unfinished(records,state)
+    if not selection:return None
+    import uuid
+    def mutate(records,state,*args):
+        target=selection['region'];state['working_region']=target;state.pop('active_task',None)
+        if target not in state.get('interactive_regions',[]):state['deferred_routing_target']=target
+        else:state.pop('deferred_routing_target',None)
+    discovery.publish(run,'frontier-'+uuid.uuid4().hex,mutate)
+    return selection

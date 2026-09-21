@@ -511,6 +511,16 @@ def assemble_current_context(root, run, region_ref=None):
 
 
 def bind_action_target(request, proposal):
+    binding=_bind_action_target(request,proposal)
+    source=request.get('source',{})
+    if binding.get('status')=='matched' and request.get('preparation_allowed') and source.get('task_type')=='single_action':
+        expected={'tap':'click'}.get(source.get('task_action'),source.get('task_action'))
+        action={'tap':'click'}.get(proposal.get('action'),proposal.get('action'))
+        binding['preparatory_action']=(binding.get('control_ref')!=source.get('task_control') or action!=expected)
+    return binding
+
+
+def _bind_action_target(request, proposal):
     """Conservative linkage to recorded candidates, not a live identity verifier.
 
     Never guess nearest controls or enlarge text boxes into unknown row bounds.

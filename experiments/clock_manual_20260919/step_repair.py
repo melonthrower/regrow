@@ -58,7 +58,7 @@ def request(root,job,context):
     prompt=Path(root)/'遍历prompt/纠错/步骤纠正.prompt'
     edit={'type':'object','properties':{n:{'type':'string'} for n in ('region','control','field','before','after','evidence')},
           'required':['region','control','field','before','after','evidence'],'additionalProperties':False}
-    fields={'reason':{'type':'string'},'resolution':{'type':'string','enum':['revise','observe','edit_record','defer','blocked']},
+    fields={'blocked_by':{'type':'string','enum':['none','blocking_popup','unexpected_exit','external_app','control_not_visible','review_required']},'reason':{'type':'string'},'resolution':{'type':'string','enum':['revise','observe','edit_record','defer','blocked']},
             'proposal':{'anyOf':[deepcopy(original['response_schema']),{'type':'null'}]},
             'record_edit':{'anyOf':[edit,{'type':'array','items':edit},{'type':'null'}]}}
     if job['stage']=='task_proposal':fields['proposal']['anyOf'][0]['properties']['operations']['items']['properties']['control'].pop('enum',None)
@@ -181,7 +181,10 @@ class Runner:
                     if not reply['reason'].strip():raise ValueError('需要说明修复依据')
                     if (resolution=='revise')!=(reply['proposal'] is not None) or (resolution=='edit_record' and reply['record_edit'] is None) or (resolution not in ('revise','edit_record') and reply['record_edit'] is not None):
                         raise ValueError('修复方式与内容不一致')
-                    if resolution in ('blocked','defer'):self.stop(job,reply['reason'])
+                    if reply['blocked_by']!='none' and resolution not in ('blocked','defer'):raise ValueError('blocked_by仅用于暂挂或阻塞，其他处理填none')
+                    if resolution in ('blocked','defer'):
+                        job['blocked_by']=reply['blocked_by']
+                        self.stop(job,reply['reason'])
                     if resolution=='observe':
                         if job['observations']>=1:self.stop(job,'本次纠错已补观察，仍缺少依据')
                         job.update(status='observe',observation_question=reply['reason']);self.save(job);continue

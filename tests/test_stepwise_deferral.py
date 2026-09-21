@@ -69,6 +69,7 @@ def test_uncertain_or_executed_step_cannot_release_scheduler(tmp_path,condition)
 
 def test_deferred_task_needs_new_crop_to_resume(tmp_path):
     run,q,d=setup(tmp_path);m=tasks().helper('task_deferral')
+    q['needs_task_inspection']=True
     m.defer(run,{'stage':'action','request':q,'path':'repair_episodes/test/episode.json','call':'test'},'无法定位')
     _,records,state=d.load(run);m.resume_localized(records,['r1'],'fresh')
     assert records['r1']['tasks']['Policy']['status']=='blocked'

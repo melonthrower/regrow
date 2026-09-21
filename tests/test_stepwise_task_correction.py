@@ -22,7 +22,7 @@ def saved(tmp_path):
 
 
 def answer(resolution,proposal=None,edit=None):
-    return {'resolution':resolution,'reason':'根据证据修正原步骤','proposal':proposal,'record_edit':edit}
+    return {'blocked_by':'none','resolution':resolution,'reason':'根据证据修正原步骤','proposal':proposal,'record_edit':edit}
 
 
 class Calls:

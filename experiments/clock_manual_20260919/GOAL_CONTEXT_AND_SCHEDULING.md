@@ -1,0 +1,40 @@
+# 目标上下文、暂挂与区块调度
+
+本文件描述临时逐步框架当前行为，原 gui_rewalk 不变。
+
+## 动作步：让模型根据事实选择准备动作
+
+`task_action_context.build()` 从任务的 name/reason/status、运行状态 last_action_result 指向的真实动作及 result.description 生成“当前目标、最近尝试、尚未完成”。context_evidence 保存来源引用；不把人工建议写成历史事实。
+
+目标控件暂时不在正常前景时，仍进入动作选择，提供本区块当前可定位控件，允许输入、滚动等准备动作。单步任务执行了其他控件或其他操作时，绑定标记 preparatory_action；更新步登记实际效果，原目标保持 pending，不能将准备工作登记为目标完成。控件绑定与坐标检查不放宽。参数任务跨多个当前可交互区块时继续原目标，合并当前控件候选；不能把目标归属区块写成 return_to 自动回溯要求。
+
+例：清空搜索后候选消失，动态内容披露真实清空结果和未完成的候选选择目标；不在固定 prompt 中规定搜索词或解题动作。
+
+## 暂挂关联实际阻塞
+
+任务的 blocker.condition 区分 foreground_exception、control_not_visible、review_required；原因、来源调用和纠错 episode 保留。纠错回复 blocked_by 显式提供阻塞类别，不解析中文原因猜测。
+
+- blocking_popup / unexpected_exit / external_app：未执行动作的可隔离任务先暂挂，进入已有异常恢复，交接 reason；不切换到被遮挡的后台任务。
+- 恢复后回发现步；只有接受了正常前景，并产生该控件本轮新定位图片，才释放 foreground_exception 暂挂。旧阻塞移入 blocker_history。
+- control_not_visible 需新定位；review_required 不因重新截图自动解除。已执行未结算的动作仍先结算，不能借暂挂重复执行。
+- 旧记录缺少结构化阻塞时，不声称框架能自动理解旧文本。073 中对已人工核实的七项系统弹窗暂挂做了一次有备份的显式迁移。
+
+## 当前区块结束后继续全局调度
+
+`run_task_step.current()` 收到 region_complete 或可隔离的 task_blocked 后，调用 `task_deferral.advance_unfinished()`。从已登记区块中选择仍有工作或尚未清点任务的区块，优先当前可见，其次已有路径，最后未知路径交给 Luna 导航。跳过已完成或仅剩阻塞的区块；不把局部完成当成应用遍历完成。
+
+正常返回父区块的原流程保留。选择新目标只更新 working_region，不伪造跳转；视觉回溯失败后由 Luna 接管，实际动作与结果按原流程登记。
+
+## 验证与历史处理
+
+命令及日志：`artifacts/tmp_tests/stepwise_goal_context_20260921/check6.log`，82 项聚焦离线通过。覆盖事实上下文、准备动作不能完成原任务、弹窗消除后恢复、其他阻塞不误解锁、未清点区块调度及相邻纠错接口。
+
+真实调用/设备证据：`records/073_goal_context_frontier_20260921_01/`；source 与 source_fixed 分别冻结运行源码。Settings 按用户要求从活动任务移除 a0001/a0003/a0005 旧失败关联，保留原任务备份、原动作及不可变快照；没有增加执行方式版本判断。具体调用结果以该目录 REPORT.md 为准。
+
+复现离线检查（项目根目录，guiwalk-android Python）：
+
+```bash
+python -m pytest tests/test_stepwise_goal_context.py tests/test_stepwise_task_reactivation.py tests/test_stepwise_region_tasks.py tests/test_stepwise_deferral.py tests/test_shared_step_repair.py tests/test_region_function_inventory.py tests/test_stepwise_resume_route.py tests/test_stepwise_task_correction.py -q --basetemp=artifacts/tmp_tests/stepwise_goal_context_20260921/check6
+```
+
+073 最终实测：Clock 保存帧1次实际调用自主选择输入，未执行GUI；Markor关闭弹窗→重新发现→恢复暂挂任务；Settings a0011打开搜索页、a0012输入wifi并显示结果，0058更新接受；Broccoli局部完成后调度到About the app并登记，仍需补当前可用区块定位。Settings中途发现的参数续接/误回溯问题已修正，第二次归档错误重试关联后验证通过。未运行全框架回归；未宣称四应用遍历完成。

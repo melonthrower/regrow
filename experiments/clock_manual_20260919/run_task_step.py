@@ -33,6 +33,9 @@ def _run_step(root,run,out):
         ref,reply=transport.call(q);calls.append(ref);return ref,reply
     def current():
         q=assemble_current_context(root,run)
+        if q['stage'] in ('region_complete','task_blocked') and not q.get('needs_task_inspection'):
+            if discovery_step.registration().sibling('task_deferral').advance_unfinished(run):
+                q=assemble_current_context(root,run)
         if q['stage']!='function_registration':q.update(screenshots=[str(out/'current.png')],image_refs=[str(out/'current.png')])
         return q
     repair=step_repair.Runner(root,run,call,transport.screenshot,lambda:transport.account['max_http']-transport.account['http_started'])
@@ -161,6 +164,7 @@ def _run_step(root,run,out):
         '登记说明':'保留工作区块，按实际前后图登记落点；系统返回属于来源区块，无控件，不为它新建控件。'}
     if binding.get('task_name'):
         dynamic['本轮探索任务']=binding['task_name']
+        if binding.get('preparatory_action'):dynamic['准备动作说明']='本动作服务于原单步任务的准备条件；记录实际效果并保留原任务pending，不能把准备完成当作原任务完成。'
         task=records[binding.get('task_region',binding['region_ref'])]['tasks'][binding['task_name']]
         dynamic['任务目标']={'type':task.get('task_type'),'reason':task['reason'],'已有参数发现':task.get('findings',{})}
     u=build_update_request(root,dynamic,[str((folder/n).relative_to(run)) for n in ['before.png','after.png']])

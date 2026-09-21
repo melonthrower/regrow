@@ -45,6 +45,7 @@ def plan_request(root,records,state,rid):
     dynamic={'区块':region['name'],'描述':region['description'],
         '控件':[{'name':c['name'],'当前定位':'本轮已定位，仍需看图核对' if cid in visible else '本轮未定位，仅为历史记录',
                  '已有任务':[n for n,t in region.get('tasks',{}).items() if t.get('control')==cid],
+                 '已验证入口':helper('entry_evidence').disclose(region,cid,records),
                  '已登记动作':[region['actions'][a]['result'] for a in c['action_refs']]} for cid,c in region['controls'].items()],
         '已有任务':region.get('tasks',{}),
         '其他区块（不在本轮清点范围）':[{'名称':r['name'],'描述':r['description']} for other,r in records.items() if other!=rid],
@@ -103,6 +104,7 @@ def apply_plan(region,reply,call,scope_review=False):
     if reply['inventory']=='complete' and covered!=set(region['controls']):
         raise ValueError('complete inventory omitted registered controls')
     region['tasks']=tasks
+    helper('entry_evidence').reuse(region)
     region['external_entry_policy']='record_only'
     for cid,control in region['controls'].items():
         control['task_refs']=[n for n,t in tasks.items() if t['control']==cid]
@@ -120,7 +122,7 @@ def commit_plan(root,run,call):
             raise ValueError('task inventory belongs to an old observation')
         apply_plan(records[rid],reply,call,scope_review=q.get('external_scope_review',False))
         active=state.get('active_task') or {}
-        if active.get('region')==rid and records[rid].get('tasks',{}).get(active.get('name'),{}).get('handling')=='record':
+        if active.get('region')==rid and (records[rid].get('tasks',{}).get(active.get('name'),{}).get('handling')=='record' or records[rid].get('tasks',{}).get(active.get('name'),{}).get('status')=='done'):
             state.pop('active_task',None)
         exception=state.get('observation',{}).get('foreground',{}).get('exception','none')
         if exception in ('blocking_popup','unexpected_exit','external_app','unclassified'):

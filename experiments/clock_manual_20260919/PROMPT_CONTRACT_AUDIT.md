@@ -162,3 +162,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 提示补充单步入口任务范围与正反例，不把整个子区块探索挂到父按钮。
 - 验证：任务交接/重复拦截与自动暂挂、区块任务、纠错、登记、返回语义及deferral共85项聚焦通过；命令为 `python -m pytest -q tests/test_stepwise_task_loop_handoff.py tests/test_stepwise_region_tasks.py tests/test_stepwise_task_correction.py tests/test_region_registration.py tests/test_stepwise_return_semantics.py tests/test_shared_step_repair.py tests/test_stepwise_deferral.py --basetemp artifacts/tmp_tests/task_loops_20260921/confirmed`。同步更正旧测试中“back是固定路径”的过时断言。
 - 实跑089 Clock确实清点菜单任务并点击Screen saver；090 Settings将共享对象卡片暂挂，转去显示身份，打开名称编辑框。Clock仍有独立卡点：屏保投递前画面变化使Back未执行，随后发现边界框超出原图引发纠错；没有将该动作记成功。完整证据保留records/089_task_handoff_continue_20260921和090_no_progress_resume_20260921。
+
+## 2026-09-21 已观察入口结果复用
+- 同控件已有确认执行、无异常且唯一目的区块的点击结果时，新命名的单步入口任务复用该证据；目的区块内部任务不因此完成。参数、返回、异常及目的区块不一致不自动完成。
+- 任务生成披露已验证入口；动作上下文披露同控件历史，不因新任务名称丢失。任务完成后清除对应活动任务。
+- 验证：`python -m pytest -q tests/test_stepwise_entry_evidence.py tests/test_stepwise_region_tasks.py tests/test_stepwise_task_loop_handoff.py tests/test_stepwise_task_correction.py`，27通过（guiwalk-android）；日志 `artifacts/tmp_tests/clock_goal_20260921/tests-final.log`。0181真实回复离线回放：Screen saver复用a0005，Settings保持pending，0模型/0GUI。
+- 实际知识库发布独立快照，原动作/回复保留；屏保重新发现已启动，证据 `records/091_entry_reuse_20260921/`，尚未据此宣称连续遍历通过。

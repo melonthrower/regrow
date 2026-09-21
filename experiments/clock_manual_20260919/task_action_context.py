@@ -2,6 +2,11 @@
 
 def build(records,state,task_region,name,task):
     lines=['当前目标：'+name,'任务建立时的记录（历史，不代表当前状态）：'+task['reason']]
+    owner=records[task_region]
+    history=[a for a in owner.get('actions',{}).values() if a.get('control')==task.get('control') and a.get('delivery')=='executed_receipt_zero']
+    if history:
+        lines.append('同一入口已有动作记录（不因新任务名称而清空）：')
+        lines.extend('- '+a.get('result',{}).get('description','未提供结果') for a in history[-3:])
     resolved=[item for item in task.get('blocker_history',[]) if item.get('resolved_by')]
     if resolved and not task.get('blocker'):
         lines.append('历史阻塞已在后续观察中解除；当前是否可操作仍以截图为准。')

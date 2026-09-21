@@ -182,7 +182,11 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
         region_changes.append({'region':r['id'],'state':item['state'],'evidence':item['evidence']})
 
 
-    region_refs=materialize_regions(records,reply,call_ref,edge['after_observation'])
+    delta_refs=materialize_regions(records,reply,call_ref,edge['after_observation'])
+    visibility=sibling('update_visibility')
+    region_refs=visibility.regions(delta_refs,region_changes,reply['action_result']['exception'])
+    old_control_refs=visibility.locate_retained(records,region_changes,call_ref,snapshot,
+        run/edge['after_image'] if edge.get('after_image') else None,sibling('image_match')) if region_refs else []
 
     a=rebase(flow.action_record(edge),run,snapshot/f'regions/{source}')
     a['result']=deepcopy(reply['action_result'])
@@ -214,7 +218,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
            'execution_status':'not_started',
            'observation':{'id':edge['after_observation'],'image':edge.get('after_image'),
                'control_refs':[cid for ref in region_refs for cid,c in records[ref]['controls'].items()
-                               if c['observations'][-1]['evidence'].get('source_call')==call_ref],
+                               if c['observations'][-1]['evidence'].get('source_call')==call_ref]+old_control_refs,
                'foreground':reply['foreground'],'uncertainties':reply['uncertainties']}}
 
     previous_state=read(prior/'runtime_state.json') if current.exists() else {}
@@ -225,7 +229,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     snapshot.parent.mkdir(parents=True,exist_ok=True)
     temp=Path(tempfile.mkdtemp(prefix='.pending-',dir=snapshot.parent))
     try:
-        save_region_images(records,region_refs,reply,call_ref,run,edge.get('after_image'),snapshot,temp)
+        save_region_images(records,delta_refs,reply,call_ref,run,edge.get('after_image'),snapshot,temp)
         for ref,r in records.items():write_json(temp/f'regions/{ref}/region.json',r)
         write_json(temp/'runtime_state.json',state)
         write_json(temp/'source.json',{'record_format':'region_image_knowledge','graph':graph_ref,'call':call_ref,'attempt':attempt_ref,'digest':digest,'parent_snapshot':parent_snapshot})

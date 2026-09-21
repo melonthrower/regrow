@@ -296,6 +296,7 @@ def test_context_discloses_recovery_arrival_without_inventing_control_action(tmp
 def test_ordinary_back_is_region_owned_and_records_only_actual_return(tmp_path):
     m=module();run,g,r=fixture(tmp_path)
     r['action_result']['exception']='none'
+    r['previous_regions'][0]['state']='retained_interactive'
     r['regions']=[{'name':'Menu','previous_name':'Menu','parent_index':None,'description':'menu','reason':'visible','bbox':None}]
     (run/'calls/0001/response.json').write_text(json.dumps(r));invoke(m,run)
     a=run/'action_attempts/a2';a.mkdir()
@@ -305,6 +306,7 @@ def test_ordinary_back_is_region_owned_and_records_only_actual_return(tmp_path):
     (a/'receipt.json').write_text('{"exit_code":0}')
     call=run/'calls/0002';call.mkdir()
     r['regions']=[{'name':'Main','previous_name':'','parent_index':None,'description':'main','reason':'returned','bbox':None}]
+    r['previous_regions'][0]['state']='not_visible'
     r['exploration_update']['entry_name']='系统返回'
     (call/'response.json').write_text(json.dumps(r));(call/'request.json').write_text(json.dumps({'screenshots':['action_attempts/a2/before.png','action_attempts/a2/after.png']}))
     pointer=m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')

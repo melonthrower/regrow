@@ -1,11 +1,13 @@
 """Render an exploration goal and recorded attempts, without prescribing a solution."""
 
 def build(records,state,task_region,name,task):
-    owner=records[task_region]
-    lines=['当前目标：'+name,'目标说明：'+task['reason']]
+    lines=['当前目标：'+name,'任务建立时的记录（历史，不代表当前状态）：'+task['reason']]
+    resolved=[item for item in task.get('blocker_history',[]) if item.get('resolved_by')]
+    if resolved and not task.get('blocker'):
+        lines.append('历史阻塞已在后续观察中解除；当前是否可操作仍以截图为准。')
     ref=state.get('last_action_result') or {}
     recent=records.get(ref.get('region'),{}).get('actions',{}).get(ref.get('action'))
-    evidence={'task':{'region':task_region,'name':name},'recent_action':None}
+    evidence={'task':{'region':task_region,'name':name},'recent_action':None,'resolved_blockers':resolved}
     if recent:
         source=records[ref['region']]
         target=source.get('controls',{}).get(recent.get('control'),{}).get('name',source['name'])

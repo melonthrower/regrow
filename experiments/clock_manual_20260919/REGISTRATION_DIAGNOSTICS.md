@@ -25,3 +25,5 @@
 2026-09-21：目标事实上下文、结构化暂挂恢复与全局未完成区块调度见 [GOAL_CONTEXT_AND_SCHEDULING.md](GOAL_CONTEXT_AND_SCHEDULING.md)。073 保留 Settings 旧证据，按用户要求移除活动任务旧失败关联后续跑；不引入执行版本重试机制。
 
 2026-09-21 约束清理：更新步不再要求模型复述working_context；控件描述允许有依据修订；定位缺口可直接请求observe；低分但与模型坐标一致的视觉候选不再一律拒绝。具体边界与prompt冲突清单见 [PROMPT_CONTRACT_AUDIT.md](PROMPT_CONTRACT_AUDIT.md)。
+
+2026-09-21 组合语义：更新登记合并增量与明确仍可交互的旧区块；未变控件只在当前帧匹配成功后复用定位。普通none进入发现。任务原始原因标历史，已解除阻塞另披露。82项离线与Broccoli原回复副本回放通过，见PROMPT_CONTRACT_AUDIT.md第二轮；未新增实机动作。

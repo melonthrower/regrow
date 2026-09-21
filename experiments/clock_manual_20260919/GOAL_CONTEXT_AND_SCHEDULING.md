@@ -4,7 +4,7 @@
 
 ## 动作步：让模型根据事实选择准备动作
 
-`task_action_context.build()` 从任务的 name/reason/status、运行状态 last_action_result 指向的真实动作及 result.description 生成“当前目标、最近尝试、尚未完成”。context_evidence 保存来源引用；不把人工建议写成历史事实。
+`task_action_context.build()` 从任务的 name/reason/status、运行状态 last_action_result 指向的真实动作及 result.description 生成“当前目标、任务建立时的历史记录、最近尝试、尚未完成”；旧reason不作为当前状态，有解除依据的历史阻塞另行说明。context_evidence 保存来源引用；不把人工建议写成历史事实。
 
 目标控件暂时不在正常前景时，仍进入动作选择，提供本区块当前可定位控件，允许输入、滚动等准备动作。单步任务执行了其他控件或其他操作时，绑定标记 preparatory_action；更新步登记实际效果，原目标保持 pending，不能将准备工作登记为目标完成。控件绑定与坐标检查按 [约束清理记录](PROMPT_CONTRACT_AUDIT.md) 执行：低分不直接否决，明确的位置冲突仍需解决。参数任务跨多个当前可交互区块时继续原目标，合并当前控件候选；不能把目标归属区块写成 return_to 自动回溯要求。
 

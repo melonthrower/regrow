@@ -58,6 +58,9 @@ def route_update(root, reply, receipt, *, schema=None):
         raise ValueError('external-only foreground contradicts target-app interactive inventory')
     mode = 'explore' if exception=='none' else 'review_result' if exception=='uncertain' else 'recover'
     reason = exception
-    if exception == 'none' and not reply['regions']:
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('update_visibility',Path(__file__).with_name('update_visibility.py'))
+    visibility=importlib.util.module_from_spec(spec);spec.loader.exec_module(visibility)
+    if exception == 'none' and not visibility.has_interactive(reply):
         mode, reason = 'review_result', 'no usable target-app Region; empty inventory is not completion'
     return {'status':'validated_candidate', 'next_action_mode':mode, 'reason':reason}

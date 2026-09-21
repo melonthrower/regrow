@@ -106,10 +106,10 @@ def _run_step(root,run,out):
     # Repairs can consume the reserve; never deliver without result-call capacity.
     if transport.account['http_started']>=transport.account['max_http']:
         raise step_repair.Paused('ready_next_round','动作尚未执行，下一轮重新核对目标后继续')
-    if binding['status']=='no_action' and q.get('navigation_advice'):
+    if binding['status']=='no_action':
         def observe_navigation(records,state,*args):
             state.update(next_action_mode='discover',phase='awaiting_discovery',interactive_regions=[],observation=None,
-                         pending_frame=str(out/'current.png'),correction_context='导航接管需要补充发现：'+proposal['reason'])
+                         pending_frame=str(out/'current.png'),correction_context='本次动作未执行，需要补充发现：'+proposal['reason'])
         discovery_step.publish(run,'navigation-observe-'+ref,observe_navigation)
         write_json(out/'result.json',{'status':'ready_next_round','calls':calls,'gui_actions':0});return
     if binding['status']!='matched':

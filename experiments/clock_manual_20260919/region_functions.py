@@ -32,7 +32,8 @@ def catalog(region):
 
 
 def signature(region):
-    data={'name':region['name'],'description':region['description'],
+    # Observers may rephrase the same surface; tasks and findings carry new knowledge.
+    data={'name':region['name'],
           'tasks':region.get('tasks',{}),'inventory':region.get('task_inventory'),
           'controls':{cid:c['name'] for cid,c in region['controls'].items()}}
     return hashlib.sha256(json.dumps(data,sort_keys=True,ensure_ascii=False).encode()).hexdigest()

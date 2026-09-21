@@ -357,3 +357,8 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 显式旧任务范围复核使用独立提示，要求逐项处理未完成任务；普通增量清点仍允许省略已有项。相同任务所属区块的后续前景观察由运行状态提供，避免仅凭较早权限弹窗结果判断范围。保留旧动作及原始回复，不伪造恢复成功。
 - 验证：guiwalk-android Python运行tests/test_stepwise_goal_context.py、tests/test_stepwise_region_tasks.py、tests/test_stepwise_external_scope.py、tests/test_stepwise_resume_route.py，32通过；日志artifacts/tmp_tests/clock_goal_20260921/nav-scope-tests-final.log。141/0406遗漏复核，142/0407仅排除Help，143/0408结合后续观察排除Send feedback；均保存帧复核、0GUI。新导航行为实跑待144验证。
 - 144实跑完成13HTTP/4GUI、5轮后监督暂停（进程已退出）：0409返回反馈页→0410确认Clock→0411/0412发现，0417/a0084打开菜单，视觉回溯进入Settings，再0420/a0085关闭Automatic home clock，0421登记Home time zone随之禁用及任务done。没有重试Screen saver/反馈入口。仍有开销缺口：0413与0416重复整理Clock功能目录；历史整屏样式变化触发自动回溯转发现。记录在records/144_after_navigation_scope_20260921；本轮验证导航目标和恢复连续性，不代表整体高效遍历完成。
+
+## 2026-09-21 描述改写不触发功能目录重整
+
+- 144的0413与0416功能请求仅区块描述措辞不同（加号入口/添加按钮）；任务、结果与属性相同。region_functions.signature移除观察描述，其余名称、控件身份、任务、结果、清点信息仍参与变化判定。不是忽略新的探索事实。
+- 验证：tests/test_region_function_inventory.py、tests/test_stepwise_goal_context.py、tests/test_stepwise_region_tasks.py，41通过，日志artifacts/tmp_tests/clock_goal_20260921/function-description-final.log；新回归修改前失败。旧runner测试补全已有只读窗口查询的模拟，仍禁止GUI操作。真实functions-0413和discovery-0415快照在新算法下签名相等，0HTTP/0GUI、不改当前记录；见records/145_function_description_20260921。旧算法目录下次整理一次后沿新签名复用，不伪改历史签名。

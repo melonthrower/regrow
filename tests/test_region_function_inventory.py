@@ -115,7 +115,10 @@ def test_runner_routes_registration_before_exit_without_gui_or_instruction_gener
                 response={'region_role':'navigation','role_evidence':'仅切换目的地','functions':[],'evidence':'仅导航，无业务功能依据'}
             (folder/'request.json').write_text(json.dumps(q));(folder/'response.json').write_text(json.dumps(response))
             return ref,response
-        def adb(self,args):raise AssertionError('function registration must not execute')
+        def adb(self,args):
+            from types import SimpleNamespace
+            assert args==['shell','dumpsys','window'], 'function registration must not execute GUI actions'
+            return SimpleNamespace(returncode=0,stdout=b'mCurrentFocus=Window{1 u0 fake/.Main}')
     monkeypatch.setattr(runner,'RecoveryRun',Transport)
     out=tmp_path/'round';runner.run_step(ROOT,run,out)
     assert stages==['task_proposal','function_registration']
@@ -188,3 +191,12 @@ def test_unknown_role_is_not_silently_pure_navigation():
     _,region,_=alarm_region()
     module().register(region,{'region_role':'undetermined','role_evidence':'结果用途尚不清楚','functions':[],'evidence':'保留未知'},'f')
     assert region['region_role']=='undetermined'
+
+
+def test_region_description_rewording_does_not_invalidate_function_inventory():
+    _,region,_=alarm_region();mod=module()
+    mod.register(region,reply(),'catalog')
+    region['description']='同一区块的新观察描述，未改变任务和属性'
+    assert mod.review_current(region)
+    region['tasks']['时间']['result_evidence']='新观察到额外生效条件'
+    assert not mod.review_current(region)

@@ -109,3 +109,13 @@ def test_fresh_observation_cannot_authorize_changed_surface_or_unobserved_contro
     monkeypatch.setattr(m,'same_surface',lambda old,new:'old_before' not in str(old))
     state['observation']['control_refs']=[]
     assert m.shortcut_match(run,records,state,q['navigation_path'][0],run/'current.png') is None
+
+
+def test_current_observation_path_is_relative_to_run(tmp_path,monkeypatch):
+    m,run,records,state,t,q=setup(tmp_path,monkeypatch)
+    records['a']['actions']['old'].update(control='c',operation='click',delivery='executed_receipt_zero',result={'exception':'none'})
+    state['observation']['image']='current.png'
+    snapshot=run/'knowledge_snapshots'/'current'
+    monkeypatch.setattr(m,'same_surface',lambda old,new: __import__('pathlib').Path(old)==run/'current.png')
+    hit=m.shortcut_match(snapshot,records,state,q['navigation_path'][0],run/'current.png')
+    assert hit and hit['basis']=='current_observed_surface_and_control'

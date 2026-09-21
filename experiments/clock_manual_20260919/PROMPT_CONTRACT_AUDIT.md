@@ -466,3 +466,10 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 纠错手册补充：同一列表同一操作的旧身份用已有merge_into迁移历史，同时修订提案只保留一个代表；不同操作误分组才清空list_group。用搜索结果列表举例，没有编码Clock名称或新接口。
 - 原0581输入仅刷新固定提示，Luna0589提出合并“设备声音列表项”到“设备声音选项”且提交单一代表提案，1HTTP/0GUI。以已有control_records.merge发布独立快照，所有动作ID及当前观察保持；未重新登记旧0580动作后画面。证据records/179_duplicate_list_repair_20260921。
 - 验证：`python -m pytest -q tests/test_stepwise_list_input.py tests/test_stepwise_diagnostics.py tests/test_stepwise_repair_scope.py --basetemp artifacts/tmp_tests/duplicate_list_20260921/merge`，21通过。额外shared_step_repair+repair_scope为11通过5失败；恢复原HEAD提示复验同样5失败，属于现有测试/实现不一致，未声称广泛回归通过。首次测试因临时父目录未创建而失败，随后创建目录再跑，原失败日志保留；后续运行前先建立basetemp父目录。
+
+## 2026-09-21 回溯当前观察图片路径
+
+- 180实跑5HTTP/1GUI、2轮：0590整理Wake-up功能后，自动回溯时间选择器未投递，0591/0592重新定位、0593/a0141打开时间选择器、0594更新后监督暂停。该入口用于继续未完成子任务，没有作为未知入口重验。
+- 保存帧探针证实：当前8:15亮色时间与旧7:15、8:15灰色控件裁图均不匹配（分数0.24–0.27），所以这次需要Luna重定位，不能宣称路径修复能消除此调用。另查到visual_backtrack.shortcut_match把运行目录相对观察图片交给cwd读取；原相对路径匹配false，正确解析后同一保存帧true。
+- 修正当前观察图按snapshot所属run解析；绝对路径保持原义，控件匹配、前景身份、当前控件清单及投递前再核验条件不变。
+- 验证：新增相对路径测试修改前失败；`python -m pytest -q tests/test_stepwise_navigation_shortcut.py tests/test_stepwise_visual_backtrack.py --basetemp artifacts/tmp_tests/navigation_path_20260921/green`全部通过，具体数量见records/181_navigation_source_probe_20260921/tests.log。未声称新路径分支已实机命中；探针不执行GUI。

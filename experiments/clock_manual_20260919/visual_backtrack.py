@@ -82,8 +82,10 @@ def shortcut_match(snapshot,records,state,edge,frame):
     # A region seen behind a modal cannot become actionable from one matching icon.
     if source not in state.get('interactive_regions',[]):return None
     observed=state.get('observation') or {}
-    if (cid in observed.get('control_refs',[]) and observed.get('image')
-            and same_surface(observed['image'],frame)):
+    observed_frame=observed.get('image')
+    if observed_frame:observed_frame=Path(snapshot).parent.parent/observed_frame
+    if (cid in observed.get('control_refs',[]) and observed_frame
+            and same_surface(observed_frame,frame)):
         return {'box':box,'basis':'current_observed_surface_and_control','image':str(path(row['image']))}
     region=next((v for v in reversed(r.get('observations',[]))
                  if v.get('image') and v.get('evidence',{}).get('observation')==evidence.get('before_observation')),None)

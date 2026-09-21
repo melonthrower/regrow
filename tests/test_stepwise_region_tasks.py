@@ -120,12 +120,13 @@ def test_partial_commit_routes_to_discovery_without_inventing_control(tmp_path):
     assert set(owner['controls'])=={'c1','c2'} and not tasks().coverage(owner)['complete']
 
 
-def test_pending_current_tasks_take_precedence_over_known_return_route():
+def test_navigation_goal_takes_precedence_over_unstarted_local_tasks():
     flow,r,s=fixture();m=tasks();s['interactive_regions']=['middle']
     m.apply_plan(r['middle'],proposal([row(control='打开中间区')]),'1')
     base=flow.assemble_context(ROOT,r,s,'menu');assert base['action_ready']
     q=m.attach(ROOT,r,s,'menu',base)
-    assert q['source']['region']=='middle' and q['source']['task_name']=='查看内容'
+    assert q['source']['region']=='middle' and q['source'].get('task_name') is None
+    assert q['navigation_advice'] and q['source']['return_to']=='menu'
 
 
 def test_task_action_names_share_executor_and_preserve_old_tap_progress():

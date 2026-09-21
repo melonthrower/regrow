@@ -97,6 +97,9 @@ def apply_plan(region,reply,call,scope_review=False):
         if row.get('findings'):
             store_findings(t,row['findings'],{'region':region['id'],'task_region':region['id'],'task':name,'control':cid,'source_call':call})
         tasks[name]=t
+    if scope_review:
+        missing_review={n for n,t in old.items() if t.get('status') in ('pending','blocked') and t.get('handling')!='record'}-seen
+        if missing_review:raise ValueError('旧任务范围复核遗漏未完成任务：'+'、'.join(sorted(missing_review)))
     for name,t in tasks.items():
         if t['handling']=='equivalent':
             canonical=tasks.get(t['equivalent_to'])
@@ -165,6 +168,7 @@ def attach(root,records,state,working,base):
     gap=region.get('registration_gaps',{}).get('task_proposal',{})
     if not progress['inventory_complete'] and (not gap or gap.get('recheck_after')):
         q=plan_request(root,records,state,rid);q['progress']=base.get('progress',{});return q
+    if base.get('navigation_advice') and not in_progress and not progress['complete']:return base
     q=flow._assemble_local_context(root,records,state,rid)
     if multi_continuation:
         q['backend_candidates']=[{**candidate,'region_ref':ref} for ref in refs

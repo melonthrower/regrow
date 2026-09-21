@@ -85,3 +85,14 @@ def test_completed_surface_uses_known_route_instead_of_inventing_return():
     assert q.get('navigation_advice') and q['navigation_path'][0]['attempt']=='a3'
     assert '最短已知路径' in q['user_prompt']
     assert '本轮任务：退出' not in q['user_prompt']
+
+
+def test_navigation_handoff_is_not_replaced_by_local_unrelated_task():
+    flow,r,s=fixture();m=tasks()
+    s.update(working_region='menu',interactive_regions=['middle'])
+    m.apply_plan(r['middle'],proposal([row('检查路过菜单','打开中间区')]),'plan')
+    base=flow.assemble_context(ROOT,r,s,'menu')
+    assert base['navigation_advice']
+    q=m.attach(ROOT,r,s,'menu',base)
+    assert q['navigation_advice'] and q['source'].get('task_name') is None
+    assert q['source']['return_to']=='menu'

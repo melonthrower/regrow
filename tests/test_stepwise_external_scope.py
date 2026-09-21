@@ -56,3 +56,24 @@ def test_service_scope_review_keeps_attempts_without_claiming_execution():
     assert t['scope_exclusion']['policy']=='task_scope_review'
     assert t['scope_history'][0]['status']=='pending'
     assert m.coverage(r)['complete']
+
+
+def test_scope_review_cannot_silently_skip_unfinished_tasks():
+    import pytest
+    _,records,_=fixture();m=tasks();r=records['menu']
+    m.apply_plan(r,proposal([row()]),'old')
+    with pytest.raises(ValueError,match='遗漏'):
+        m.apply_plan(r,proposal([]),'review',scope_review='task_scope_review')
+    assert r['tasks']['查看内容']['status']=='pending'
+
+
+def test_scope_review_discloses_later_foreground_for_active_owner(monkeypatch):
+    from types import SimpleNamespace
+    import json
+    scope=tasks().helper('traversal_scope')
+    monkeypatch.setattr(scope,'helper',lambda name:SimpleNamespace(plan_request=lambda *args:{'user_prompt':'{"已有任务":[]}','system_prompt':'rules','fixed_parts':[]}))
+    state={'active_task':{'region':'r','name':'反馈'},'exception':'external_app','source_call':'later','handoff_summary':'外部反馈页面'}
+    q=scope.review_request(ROOT,{'r':{'tasks':{}}},state,'r')
+    assert json.loads(q['user_prompt'])['当前任务后续观察']['来源调用']=='later'
+    state['active_task']['region']='other'
+    assert '当前任务后续观察' not in json.loads(scope.review_request(ROOT,{'r':{'tasks':{}}},state,'r')['user_prompt'])

@@ -350,3 +350,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 验证：`python -m pytest -q tests/test_stepwise_goal_context.py tests/test_stepwise_region_tasks.py tests/test_stepwise_resume_route.py tests/test_stepwise_return_semantics.py --basetemp artifacts/tmp_tests/clock_goal_20260921/completion-route-tests`，32通过。测试最初夹具遗漏icon_description，补齐后旧行为断言失败、新行为通过，日志保留。
 - 实跑138旧冻结代码0387误把Clock的来源Settings写成退出目标，a0081系统返回到了OpenTracks；0388正确识别外部前景并不登记业务区块。恢复流程0389–0394重新打开Clock并重新发现，最终暂停，11HTTP/5GUI。139生成真实当前请求仍先要求功能目录复核，故不能宣称已经发出了新导航请求；后续140实跑验证完成后的导航。
 - 140实跑0399/a0082已实际点击Clock右上角菜单并成功展开，替代旧“退出Clock”指令；原图action_attempts/a0082/after.png。尚在运行，不声明已回到Settings。恢复后0395、0398再次整理功能目录，以及视觉回溯失配后0396/0397重定位产生额外开销；这部分仍需优化。
+
+## 2026-09-21 导航交接目标与旧任务范围复核
+
+- 140实跑a0082打开菜单后，自动回溯转模型导航丢失visual_navigation标记，任务附加器用菜单未开始的Send feedback任务覆盖前往Settings的目标，a0083误入反馈服务。保留navigation_advice目标；已有执行中的核验任务仍按原连续任务处理，不用路过区块的任务替换导航。
+- 显式旧任务范围复核使用独立提示，要求逐项处理未完成任务；普通增量清点仍允许省略已有项。相同任务所属区块的后续前景观察由运行状态提供，避免仅凭较早权限弹窗结果判断范围。保留旧动作及原始回复，不伪造恢复成功。
+- 验证：guiwalk-android Python运行tests/test_stepwise_goal_context.py、tests/test_stepwise_region_tasks.py、tests/test_stepwise_external_scope.py、tests/test_stepwise_resume_route.py，32通过；日志artifacts/tmp_tests/clock_goal_20260921/nav-scope-tests-final.log。141/0406遗漏复核，142/0407仅排除Help，143/0408结合后续观察排除Send feedback；均保存帧复核、0GUI。新导航行为实跑待144验证。

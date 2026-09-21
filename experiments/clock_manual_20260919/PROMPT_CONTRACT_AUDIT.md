@@ -205,3 +205,8 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 新共享交互控件范围prompt接发现与更新：纯装饰标题属于区块描述，具有交互线索但功能未知的对象仍登记。旧静态项用record覆盖，不派发点击。
 - integer未知min/max按原schema允许null，仅已知倒置范围拒绝，不强迫模型虚构范围或删去所有观察事实。
 - 验证：参数、任务、纠错及发现相关28测试通过；发现/更新提示组装24测试通过。日志 `artifacts/tmp_tests/clock_goal_20260921/{parameter-contract,static-contract}.log`。新提示效果尚待实跑。
+
+## 2026-09-21 未完成清点保持局部归属
+- 100实跑0230因列表底部未滚动标partial，commit_plan清空inspection_region后，0231错误核对了上层Bedtime，再0232回到声音页，徒增发现调用。
+- partial重新发现固定使用本次清点区块，保留工作目标；当前可见项有任务且未见内容有scroll任务时，提示明确允许inventory=complete，不与区块完成混淆。
+- 验证：任务、纠错与区块发布23测试通过；日志 `artifacts/tmp_tests/clock_goal_20260921/partial-owner.log`。冻结的100运行已申请轮末暂停，新逻辑尚未实跑。

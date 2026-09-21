@@ -49,3 +49,18 @@ def test_correction_region_merge_publishes_without_mutating_prior(tmp_path):
     assert len([r for r in rs.values() if r['name']=='Menu'])==1
     assert st['working_region'] in rs
     assert (before/'regions/duplicate/region.json').read_bytes()==original
+
+
+def test_partial_inventory_reinspects_its_owner_not_parent(tmp_path):
+    from tests.test_stepwise_task_correction import saved, Calls
+    from tests.test_stepwise_region_tasks import tasks
+    from tests.test_stepwise_resume_route import ROOT
+    run,q,good=saved(tmp_path);d=tasks().helper('discovery_step')
+    def parent(records,state,*args):state['working_region']='parent'
+    d.publish(run,'parent-focus-fixture',parent)
+    good['inventory']='partial';q['screenshots']=['current.png']
+    calls=Calls(run,[good]);ref,_=calls(q)
+    tasks().commit_plan(ROOT,run,ref)
+    state=d.load(run)[2]
+    assert state['inspection_region']==q['source']['region']
+    assert state['discovery_mode']=='local' and state['next_action_mode']=='discover'

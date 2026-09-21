@@ -132,8 +132,8 @@ def commit_plan(root,run,call):
         records[rid].get('registration_gaps',{}).pop('task_proposal',None)
         if reply['inventory']!='complete':
             state.update(next_action_mode='discover',phase='awaiting_discovery',interactive_regions=[],observation=None,
-                pending_frame=q['screenshots'][0],discovery_mode='relocate',reason='task_inventory_incomplete')
-            state.pop('inspection_region',None);state.pop('required_control',None)
+                pending_frame=q['screenshots'][0],discovery_mode='local',inspection_region=rid,reason='task_inventory_incomplete')
+            state.pop('required_control',None)
     return discovery.publish(run,'task-plan-'+call,mutate)
 
 

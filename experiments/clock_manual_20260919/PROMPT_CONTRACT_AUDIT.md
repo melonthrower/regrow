@@ -124,6 +124,14 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 旧记录仍可按像素匹配复用。控件集合分支需要后续真实完整观察，不能靠补写历史标记激活。原始历史与当前图本轮均不变；没有新增模型调用或设备动作。
 - 验证：共享身份、原更新匹配、恢复发现、局部发现、登记、纠错、更新可见性、发现派发与手册共9组测试72 passed（命令与日志 `artifacts/tmp_tests/shared_region_identity_20260921/final.log`）；实际Clock 0166截图/回复离线回放复用菜单及五控件，见 `records/084_shared_region_identity_20260921/`。未执行新Luna调用或GUI遍历。
 
+## 2026-09-21：区块跳转图聚焦与动画
+
+`region_graph.html` 改为中心登记截图＋直接入向/出向邻居；无关区块隐藏，自环保留在详情而不画外围节点。出向实线从中心控件卡片（含已有控件裁图）连至目标区块，入向虚线落在中心边框。点击邻居复用节点，用约650ms插值同步移动、缩放及更新连线；旧邻居退出、新邻居进入，连续选择从当前动画位置继续。搜索、详情、自动读取快照及原图查看沿用原入口；减少动态效果系统偏好下立即切换。
+
+验证：`PLAYWRIGHT_CHROMIUM_EXECUTABLE=/data/shenghonghui/.cache/ms-playwright/chromium-1223/chrome-linux64/chrome /data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python -m pytest -q tests/test_stepwise_region_graph_browser.py tests/test_stepwise_region_graph.py tests/test_stepwise_progress.py tests/test_stepwise_launcher.py --basetemp artifacts/tmp_tests/region_focus_20260921/verified_routes`：21 passed。Chromium读取现有Clock的9节点/17关系快照，检查截图、移动、双向边、控件选择、图片预览和窄屏，0页面异常；未新增模型调用或应用GUI遍历，未跑全框架门禁。日志/录屏/截图在`artifacts/tmp_tests/region_focus_20260921/`，交付在`to_astra/region_focus_20260921_02/`。
+
+本轮纠正：SVG百分比高度参与父容器尺寸计算会使画布在切换时变高，改为在固定画布内定位；区块聚焦回归同时检查实际移动与边端点，而非只检查节点数量。环境使用既有guiwalk-android Python，系统python/python3不具备所需浏览器依赖。
+
 ## 2026-09-21 返回目的地依赖进入路径
 
 - 系统 back 自动识别为历史依赖返回。界面点击返回由更新回复可选 `action_result.returns_to_previous=true` 标明，不凭控件名称/箭头猜测；普通固定目的地点击不受影响。原始动作结果描述保留。

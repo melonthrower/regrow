@@ -9,9 +9,10 @@ import threading
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, parse_qs
 from urllib.request import urlopen
 import progress
+import region_graph
 
 
 class RoundRunner:
@@ -63,6 +64,16 @@ def server(run,mirror,port=0,runner=None,hub=None):
             path=urlsplit(self.path).path
             try:
                 if path=='/':body=Path(__file__).with_name('progress_window.html').read_text().replace('__RUN_TOKEN__',token).encode();mime='text/html; charset=utf-8'
+                elif path=='/graph':
+                    body=Path(__file__).with_name('region_graph.html').read_bytes();mime='text/html; charset=utf-8'
+                elif path=='/graph.json':
+                    active_run,_=active()
+                    value=region_graph.project(active_run) if active_run else {'nodes':[],'edges':[],'app':'尚未选择应用','snapshot':None}
+                    body=json.dumps(value,ensure_ascii=False).encode();mime='application/json; charset=utf-8'
+                elif path=='/graph-image':
+                    active_run,_=active();args=parse_qs(urlsplit(self.path).query)
+                    file=region_graph.asset(active_run,args['snapshot'][0],args['region'][0],args.get('control',[None])[0])
+                    body=file.read_bytes();mime={'.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp'}.get(file.suffix.lower(),'image/png')
                 elif path=='/applications.json':
                     value=hub.catalog() if hub else {'apps':[]};body=json.dumps(value,ensure_ascii=False).encode();mime='application/json; charset=utf-8'
                 elif path=='/health':

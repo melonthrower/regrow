@@ -98,3 +98,11 @@
 Clock调度：工作区块完成后即使当前仍可见，也可选择其他未完成区块；return_blocked同样先调度其他区块。消除“已完成底部导航必须先退出”的停止条件，保留无路可走时的真实缺口。清理current()中重复组装调用。
 
 验证：73项聚焦测试通过，命令与日志在artifacts/tmp_tests/external_entry_policy_20260921。实机records/081_external_entry_policy_20260921_01：Clock第一轮复核/导航交接，第二轮发现Bedtime内容→任务清点→点击溢出菜单→a0020结果登记成功，共5HTTP/1GUI；Broccoli将Privacy policy三条历史外跳对应待办改为record_only，未再次点击该入口，2HTTP/1GUI通过已有导航返回应用内许可区。两路已按step模式暂停，0待结算投递。未续跑Settings/Markor，也不宣称全应用探索完成。
+
+## 2026-09-21：只读区块跳转图
+
+现有progress_window增加/graph与进度页链接，/graph.json从同一个已提交knowledge快照投影区块、控件、任务状态及跳转。只展示有零退出码执行回执、目标在动作后interactive_regions内且无异常的正式transitions，合并同来源控件/动作/目标的多次证据；箭头表示执行后观察到目标可交互，不另推断Page身份或补造路径。外部跳转只在控件历史结果中展示。
+
+左图点击区块、右栏查看登记截图和控件；选控件高亮对应边，目标按钮可继续查看关联区块；支持搜索、缩放、原图预览及每10秒读取最新快照。截图接口只按已登记对象解析，限定运行目录内图片，不接受任意文件路径。图操作不执行GUI、模型调用或修改知识。当前启动入口记录在records/082_region_graph_viewer_20260921_01/service.json。
+
+验证：region_graph/progress/launcher三组20项测试通过；真实Chromium对当前Clock图验证区块选择、控件筛选、沿边导航、搜索和图片加载，10节点19关系，0页面异常。证据在artifacts/tmp_tests/region_graph_20260921/browser_result.json与graph.png；未新增遍历动作。

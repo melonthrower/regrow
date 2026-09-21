@@ -447,3 +447,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 171实跑5HTTP/2GUI、2轮后监督暂停：a0128打开Wake-up底部面板并交接为r0035，a0129打开唤醒时间选择器；0557正确保留父参数任务pending，尚未取得设置反馈。0555却无证据宣称Bedtime mode settings链接是应用内入口并派发点击，尚未执行该链接。
 - 先补充设备模式/屏幕管理作用范围，172保存帧0558仍以“无执行记录”为由explore，失败记录保留。继而明确范围过滤优先于未知入口探索，不能因入口在应用内就认定目的地也在应用内；未加入名称分支。相同0555材料复测0559将系统模式链接record，同时时间、开关、星期保持explore，未扩大为跳过所有设置。
 - 两次保存帧共2HTTP/0GUI；仅以0559范围依据将原链接任务改record_only，保留scope_history、当前时间选择器观察和其他待办，不宣称链接已执行或实际外跳。`python -m pytest -q tests/test_stepwise_external_scope.py --basetemp artifacts/tmp_tests/clock_goal_20260921/device-mode-scope`，7通过；静态diff检查通过。新范围提示实时泛化仍待继续观察，不将一次成功视为彻底解决。
+
+## 2026-09-21 参数修改需要新值反馈
+
+- 173完成0560时间选择器任务清点后，0561/a0130未修改07:15即点击OK；0562将父“时间选择与设置反馈”参数任务done，实际仅确认对话框关闭、原值保留。3HTTP/1GUI后暂停并确认进程退出；输入子任务仍待办，后续会产生重开。
+- 动作目标手册与任务结果核对统一：需要验证修改且无对应历史证据时，先改一个有效代表值再按需确认；原值确认可以完成确认按钮单步任务，但不能证明参数修改生效。仅查看选项/取消任务不被强制修改。
+- 174保存帧复核：0563对原0561请求选择input_text=08；0564对原0562前后图判父参数pending，并保留关联确认按钮完成。2HTTP/0GUI，更新schema/路由通过；仅派生修正父任务结算、恢复该待办，当前观察及真实确认动作保持。21项测试通过：`python -m pytest -q tests/test_stepwise_related_results.py tests/test_stepwise_region_tasks.py --basetemp artifacts/tmp_tests/clock_goal_20260921/parameter-change`。日志与原始回复均保留，修正版实机输入待后续续跑。

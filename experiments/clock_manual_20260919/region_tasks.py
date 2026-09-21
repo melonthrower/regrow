@@ -270,7 +270,11 @@ def settle_task(owner,binding,reply,attempt):
         if attempt not in task['attempts']:task['attempts'].append(attempt)
         owner['tasks'][name]=task
         return
-    if assessment['status']=='done' and reply['action_result']['exception']!='none':
+    observed_popup_entry=(reply['action_result']['exception']=='blocking_popup'
+        and task.get('task_type')=='single_action' and not binding.get('preparatory_action')
+        and binding.get('region_ref')==owner['id'] and binding.get('control_ref')==task.get('control')
+        and reply.get('exploration_update',{}).get('attempt_status')=='executed')
+    if assessment['status']=='done' and reply['action_result']['exception']!='none' and not observed_popup_entry:
         raise ValueError('exception cannot verify task completion')
     findings=assessment.get('findings',[])
     if task.get('task_type')=='parameter' and assessment['status']=='done' and not (findings or task.get('findings')):

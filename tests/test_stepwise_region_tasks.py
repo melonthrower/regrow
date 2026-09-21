@@ -164,3 +164,19 @@ def test_task_proposal_is_bound_to_current_region_controls():
     context=json.loads(q['user_prompt'])
     assert records['menu']['name'] not in [r['名称'] for r in context['其他区块（不在本轮清点范围）']]
     assert '本区块' in context['说明']
+
+
+def test_direct_entry_can_finish_while_popup_still_requires_recovery():
+    _,r,s=fixture();m=tasks();region=r['menu'];m.apply_plan(region,proposal([row()]),'plan')
+    binding={'task_name':'查看内容','region_ref':'menu','control_ref':'open'}
+    reply={'action_result':{'exception':'blocking_popup','description':'系统权限提示接管输入'},
+           'exploration_update':{'attempt_status':'executed'},
+           'task_result':{'name':'查看内容','status':'done','evidence':'点击入口后出现系统权限提示','findings':[]}}
+    m.settle_task(region,binding,reply,'attempt')
+    assert region['tasks']['查看内容']['status']=='done'
+    assert reply['action_result']['exception']=='blocking_popup'
+    # A popup cannot finish a parameter task or a preparation action.
+    region['tasks']['查看内容']['task_type']='parameter'
+    with pytest.raises(ValueError):m.settle_task(region,binding,reply,'parameter')
+    region['tasks']['查看内容']['task_type']='single_action'
+    with pytest.raises(ValueError):m.settle_task(region,{**binding,'preparatory_action':True},reply,'preparation')

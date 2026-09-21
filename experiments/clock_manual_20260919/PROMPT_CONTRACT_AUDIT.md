@@ -499,3 +499,10 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 189实跑0613提出在Wake-up面板内向下拖动以露出Bedtime菜单，被bind_action_target以scroll outside routed task拒绝；0614纠错转none，额外发现后0617选择系统返回。问题是导航请求未设置allow_scroll/region_image，而普通区块任务已允许这种准备动作。
 - _assemble_action_context导航分支补当前来源区块的图片、名称和allow_scroll，沿用原图片定位、双端点位于区块内及非零位移检查，来源仍为当前区块、working_region仍为目标区块。导航提示解释寻找入口/收起面板可用scroll，不必先建滚动任务。没有编码面板名称、方向或坐标。
 - 验证：新导航滚动正例在改前unresolved，改后matched，越界仍拒绝；`python -m pytest -q tests/test_stepwise_resume_route.py tests/test_stepwise_navigation_shortcut.py tests/test_stepwise_region_tasks.py --basetemp artifacts/tmp_tests/navigation_scroll_20260921/green`，33通过。原0613图和知识快照由框架重组请求，绑定r0035、目标r0023通过，0HTTP/0GUI；这不是已实际执行拖动。证据records/190_navigation_scroll_20260921。首次测试误用了不存在的bind_action，改为真实bind_action_target后才确认红绿结果，日志分别保留。
+
+## 2026-09-21 权限提示不应阻塞单步入口结算
+
+- 191实跑7HTTP/3GUI后stopped：已知菜单视觉回放0HTTP/1GUI；a0149隐藏近期活动、0620完成并登记新事件卡片；0621清点、a0150点击Continue后出现系统日历权限提示。0623正确报blocking_popup且单步入口done，被旧settle_task拒绝；0624为通过校验改成none；0625恢复又因授权选择stop。原证据保留。
+- 任务结算允许来源/控件与任务相符、非准备动作、确已执行的single_action在blocking_popup下done；参数任务/准备动作/其他异常仍不套用。异常保持blocking_popup独立进入恢复，不要求伪写none。任务提示同步澄清“任务目标依赖的异常”和入口直接结果。
+- 恢复提示明确：无必须授予的新权限请求，优先明确拒绝/暂不/取消以继续遍历，不擅自Allow，不撤销已有权限；无法确认拒绝影响时保留stop。
+- 30项相关测试通过（tests/test_stepwise_region_tasks.py、tests/test_stepwise_external_scope.py、tests/test_recovery_discovery.py，basetemp artifacts/tmp_tests/permission_recovery_20260921/green）。原0625截图仅刷新固定提示，0626选择Don’t allow，1HTTP/0GUI。原0623由commit_update重新接受，入口done、异常blocking_popup、mode=recover，区块/动作ID集合不变，旧0624及停止episode保留。证据records/192_permission_recovery_20260921。实际拒绝与恢复效果待下一实跑确认。

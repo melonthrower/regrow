@@ -192,7 +192,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     delta_refs=materialize_regions(records,reply,call_ref,edge['after_observation'])
     visibility=sibling('update_visibility')
     region_refs=visibility.regions(delta_refs,region_changes,reply['action_result']['exception'])
-    old_control_refs=visibility.locate_retained(records,region_changes,call_ref,snapshot,
+    old_control_refs=visibility.locate_retained(records,[{'region':rid,'state':'changed_interactive'} for rid in region_refs],call_ref,snapshot,
         run/edge['after_image'] if edge.get('after_image') else None,sibling('image_match')) if region_refs else []
 
     a=rebase(flow.action_record(edge),run,snapshot/f'regions/{source}')

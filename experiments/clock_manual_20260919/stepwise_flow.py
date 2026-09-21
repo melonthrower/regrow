@@ -452,6 +452,14 @@ def _assemble_action_context(root, records, state, region_ref):
         request['fixed_parts'].append({'path':part,'text':(pr/part).read_text()})
         request['system_prompt']='\n\n'.join(p['text'].strip() for p in request['fixed_parts'])
         lines.append('当前可选入口：'+('；'.join(records[c['region_ref']]['name']+'：'+c['name'] for c in request['backend_candidates']) or '暂无已定位控件，可结合截图判断系统返回或等待'))
+        for candidate in request['backend_candidates']:
+            region=records[candidate['region_ref']];control=region['controls'][candidate['id']]
+            results=[region['actions'][a].get('result',{}).get('description')
+                     for a in control.get('action_refs',[]) if a in region['actions']]
+            results=list(dict.fromkeys(r for r in results if r))
+            if results:lines.append('「'+candidate['name']+'」已有观察：'+'；'.join(results[-2:]))
+        lines.append('本轮只寻找通往目标区块的动作；不要为了再次验证已知控件效果而偏离导航目标。没有已知回程时，可结合截图尝试返回，不能把预览、选择等局部状态变化当作通往其他区块的路径。')
+
     lines.append('无动作记录不等于功能未完成；已有尝试也不代表区块探索完成。')
     request['navigation_path']=path
     request['source']['working_region']=region_ref

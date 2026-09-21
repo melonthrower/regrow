@@ -250,3 +250,10 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 110保存帧0276仍pending，证实动态“准备动作必须pending”覆盖新规则。改为准备标签只说明选择时意图，更新按实际目标及结果判定；取消settle_task对preparatory_action的无条件done拒绝，仍保留异常与参数事实校验。111保存帧0277判done且明确音频未验证，经既有commit_update重评a0046；原调用、截图和快照不改，0GUI。
 - 探索树等价任务沿用代表任务的结果，不再同时显示已完成与尚未执行；对应旧多区块参数测试更新为先清点再继续父任务。
 - 验证：`python -m pytest -q tests/test_stepwise_equivalent_context.py tests/test_stepwise_goal_context.py tests/test_stepwise_region_tasks.py tests/test_stepwise_task_loop_handoff.py`，26通过，artifacts/tmp_tests/clock_goal_20260921/preview-tests.log。保存帧证据见records/110_preview_result_20260921和111_preview_reassess_20260921；尚未据此证明全部实跑高效。
+
+## 2026-09-21 导航保留局部更新外的可见入口与已知效果
+- 112实跑目标已为r0015，0279却再次点击预览：更新只披露变化控件，changed_interactive区块未匹配旧返回箭头；导航文本也省略已有控件结果。该轮3HTTP/1GUI后暂停。
+- update_visibility对仍可交互的变化区块也重新匹配旧控件；register_update将全部当前交互区块（含regions增量）送匹配，不凭历史直接判可见。导航候选附最近两条不同的真实结果，并明确动作应推进导航，不能重新测试局部效果。
+- 113无模型/无GUI保存帧匹配恢复c0055返回、c0056菜单、c0070列表。原0280重放因不可变快照已存在正确未覆盖；另用publish发布匹配观察，保存refreshed.json。
+- 114实跑0281点击返回箭头、0282确认到达Bedtime唤醒闹钟设置，2HTTP/1GUI/0纠错。实际动作a0048；不再选择已完成预览。
+- 验证：导航披露、路径、更新登记34测试通过，artifacts/tmp_tests/clock_goal_20260921/nav-tests.log；三模块py_compile通过。修改仅临时框架；其他区块尚未完成，持续遍历目标仍在进行。

@@ -14,11 +14,11 @@ def regions(delta_refs,changes,exception):
 
 
 def locate_retained(records,changes,call,snapshot,frame,matcher):
-    """Reuse an unchanged Region's crops only when they match the current frame."""
+    """Relocate old controls in interactive Regions, including partially changed ones."""
     refs=[]
     if not frame or not Path(frame).is_file():return refs
     for change in changes:
-        if change['state']!='retained_interactive':continue
+        if change['state'] not in ('retained_interactive','changed_interactive'):continue
         rid=change['region']
         for cid,control in records[rid]['controls'].items():
             observations=control.get('observations',[])

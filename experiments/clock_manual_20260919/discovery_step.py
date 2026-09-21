@@ -38,6 +38,17 @@ def validate_identity(reply):
             raise ValueError('unresolved or inconsistent identity')
 
 
+def match_context(match):
+    """Readable candidate evidence; raw scores remain in discovery_context."""
+    boxes=[]
+    for item in [match,*match.get('candidates',[])]:
+        if item.get('box') and item['box'] not in boxes:boxes.append(list(item['box']))
+    note=('程序找到唯一外观匹配，仍需核对身份及前景' if match.get('accepted') else
+          '位置需核对：程序未确认唯一可靠匹配' if boxes else
+          '未获得可靠位置线索，不代表对象不存在')
+    return {'匹配说明':note,'候选位置':boxes}
+
+
 def prepare(root,records,state,frame):
     reg=registration();locator=reg.sibling('visual_region_locator')
     focus=state.get('inspection_region') or state.get('working_region')
@@ -49,7 +60,7 @@ def prepare(root,records,state,frame):
         if sum(x['name']==label for x in records.values())>1:label+=f'（候选{len(names)+1}）'
         names[label]=rid
         anchors=[{'名称':r['controls'][h['control']]['name'],'位置':h['box']} for h in candidate['anchors']]
-        candidates.append({'名称':label,'描述':r['description'],'区块图匹配':candidate['whole'],'定位锚点':anchors})
+        candidates.append({'名称':label,'历史描述':r['description'],'区块图匹配':match_context(candidate['whole']),'定位锚点':anchors})
     controls=[]
     if plan['mode']=='local':
         for item in plan['controls']:
@@ -57,12 +68,13 @@ def prepare(root,records,state,frame):
             if sum(x['name']==label for x in records[focus]['controls'].values())>1:label+=f'（候选{len(cnames)+1}）'
             cnames[label]=cid;controls.append({'名称':label,
                 '历史外观':next((v['icon_description'] for v in reversed(c.get('observations',[])) if v.get('icon_description')),''),
-                '视觉匹配':item['match']})
+                '视觉匹配':match_context(item['match'])})
     pr=Path(root)/'遍历prompt'
-    files=['通用/证据边界.prompt','区块识别/当前表面识别.prompt','区块识别/功能区块划分.prompt',
-           '视觉记录/坐标与裁剪.prompt','异常处理/异常识别.prompt','任务/工作区块定位.prompt' if plan['mode']=='local' else '任务/当前区块重定位.prompt']
+    files=['任务/工作区块定位.prompt' if plan['mode']=='local' else '任务/当前区块重定位.prompt',
+           '发现手册/前景与区块.prompt','发现手册/身份核对.prompt',
+           '发现手册/证据与坐标.prompt','发现手册/输出填写.prompt']
     parts=[{'path':f,'text':(pr/f).read_text()} for f in files]
-    dynamic={'待继续任务':records.get(state.get('working_region'),{}).get('name'),
+    dynamic={'待继续的工作区块':records.get(state.get('working_region'),{}).get('name'),
              '本轮定位区块':records.get(focus,{}).get('name'),'程序匹配候选':candidates,'本轮局部控件':controls,
              '未检查范围':'其他区块控件未枚举；本轮局部控件也不代表完整清单。',
              '省略的候选数量':plan.get('omitted_candidates',0)}

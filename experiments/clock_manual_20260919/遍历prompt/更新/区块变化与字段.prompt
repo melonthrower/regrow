@@ -34,3 +34,8 @@ previous_regions[].state：retained_interactive表示仍可交互；changed_inte
 工作任务的归属由框架保留，不需要复述working_context；报告实际看到的区块与变化。
 
 正例：About页内容未变化，regions为空，previous_regions标明其仍可交互；这不是空白页，也不是探索完成。框架复用旧图片在当前截图定位控件，无法定位的部分再交发现步。反例：仅因对象没有再次列入增量，就把仍可交互的区块当成消失。
+
+### 增量对象的归属引用
+为归属引用而需要旧区块行时，可以在regions重列未变化的所属区块或父区块，并用previous_name引用旧名称；这不是创建新区块，无需重报其余控件。仅有一个旧区块且一个控件变化时，regions[0]填写该旧区块，controls[0].region_index填0；若新增子区块，子行parent_index指向重列的旧父区块行。previous_regions仍报告旧区块当前状态。
+字段关系示例（仅展示关联字段，其他必填字段按上表填写）：
+{"regions":[{"name":"搜索区","previous_name":"搜索区","parent_index":null}],"controls":[{"name":"搜索框","previous_name":"搜索框","region_index":0}]}

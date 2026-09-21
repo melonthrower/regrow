@@ -6,7 +6,7 @@
 | 字段 | 填写内容 |
 | --- | --- |
 | foreground | description写当前前景；evidence写可见依据；uncertainty写未确认事项；exception和recovery_handoff按第2部分填写 |
-| focus_presence | 本轮定位区块可直接交互填interactive；不在前景或被接管填not_interactive；证据不足填uncertain |
+| focus_presence | 本轮定位区块为null时填null；有指定区块时，可直接交互填interactive，不在前景或被接管填not_interactive，证据不足填uncertain |
 | regions | 本轮确认范围内的区块列表；局部核对最多一个，全局重定位可多个 |
 | controls | 本轮局部控件列表，最多8个；全局重定位时为空 |
 | excluded | 不纳入本轮登记的内容，每项description说明对象、reason说明原因 |

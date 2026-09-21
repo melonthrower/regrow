@@ -41,8 +41,11 @@ def plan_request(root,records,state,rid):
     # Strict API requires every property; local validation still accepts old evidence.
     schema['properties']['operations']['items']['required'].append('findings')
     schema['properties']['operations']['items']['properties']['control']['enum']=[c['name'] for c in region['controls'].values()]+['']
+    visible=set(state.get('observation',{}).get('control_refs',[]))
     dynamic={'区块':region['name'],'描述':region['description'],
-        '控件':[{'name':c['name'],'已登记动作':[region['actions'][a]['result'] for a in c['action_refs']]} for c in region['controls'].values()],
+        '控件':[{'name':c['name'],'当前定位':'本轮已定位，仍需看图核对' if cid in visible else '本轮未定位，仅为历史记录',
+                 '已有任务':[n for n,t in region.get('tasks',{}).items() if t.get('control')==cid],
+                 '已登记动作':[region['actions'][a]['result'] for a in c['action_refs']]} for cid,c in region['controls'].items()],
         '已有任务':region.get('tasks',{}),
         '其他区块（不在本轮清点范围）':[{'名称':r['name'],'描述':r['description']} for other,r in records.items() if other!=rid],
         '说明':'只清点本区块，control逐字使用给定控件名称；其他区块入口不影响本区块清点。本区块内仍有未辨认或未登记入口时用partial，仅说明缺口，不为未知入口编造任务。入口及任务已列齐就用complete；尚未执行的explore任务不影响清点完整性，完成进度由框架另算。空任务不自动表示清点完成。'}
@@ -63,7 +66,8 @@ def apply_plan(region,reply,call):
     jsonschema.validate(reply,proposal_schema())
     if not reply['evidence'].strip():raise ValueError('inventory needs evidence')
     normalize=helper('action_commands').normalize
-    old=region.get('tasks',{});tasks=dict(old);seen=set();covered=set()
+    old=region.get('tasks',{});tasks=dict(old);seen=set()
+    covered={t['control'] for t in old.values() if t.get('control') in region['controls']}
     for row in reply['operations']:
         names=[cid for cid,c in region['controls'].items() if c['name']==row['control']]
         if row['task_type']=='scroll' and row['control']=='':names=[None]

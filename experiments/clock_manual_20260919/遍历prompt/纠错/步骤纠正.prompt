@@ -48,3 +48,9 @@ edit_record的record_edit可以是一个修订对象，也可以是多个同格�
 ## 一次处理完整诊断
 校验错误中的errors逐项给出对象、字段路径、实际值、期望值及修复建议；一起修正所有有依据的问题，不只修改第一项。unchecked表示因前置结构无效而尚未检查的部分，不能声称已通过。历史记录不等于当前可绑定候选；本轮提供的历史身份候选仍需看图确认。
 正例：发现重复记录并导致任务归属歧义，同次提交merge_into修订和基于保留控件的完整任务提案。反例：只把重复任务设为equivalent，底层控件仍重复；或把未知候选改成new继续制造重复。
+
+observe的观察对象与要解决的问题写在reason，不增加额外字段。区块级修订的control填空字符串；控件修订填写已提供名称。
+完整补观察示例：
+{"blocked_by":"control_not_visible","reason":"需要重新观察顶部搜索框，确认其与中央提示的区别","resolution":"observe","proposal":null,"record_edit":null}
+完整描述修订示例（仅在相关记录确实提供该对象与原值时适用）：
+{"blocked_by":"review_required","reason":"原控件说明与图中形状不符","resolution":"edit_record","proposal":null,"record_edit":{"region":"工具栏","control":"排序入口","field":"description","before":"圆点图标","after":"三条横线图标","evidence":"截图右上角为三条横线"}}

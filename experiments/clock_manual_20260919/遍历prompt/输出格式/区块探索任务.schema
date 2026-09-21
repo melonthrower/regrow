@@ -27,6 +27,9 @@
             "type": "string",
             "enum": [
               "click",
+              "double_click",
+              "long_press",
+              "input_text",
               "scroll"
             ]
           },

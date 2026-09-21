@@ -96,11 +96,11 @@ def request(root,region,state):
     tasks=supported_tasks(region)
     user={'区块':region['name'],'描述':region['description'],
         '已登记操作':[{'任务':n,'说明':t['reason'],'依据':t.get('result_evidence',t['reason']),
-                     '登记方式':'直接观察，未执行' if t['status']=='record_only' else '探索后登记'} for n,t in tasks.items()],
-        '可设置约束':{name:{k:v for k,v in fact.items() if k not in ('source','sources')} for name,fact in catalog(region).items()},
+                     '登记方式':'本任务以直接观察登记；不否认其他历史动作' if t['status']=='record_only' else '依据本任务探索结果登记'} for n,t in tasks.items()],
+        '已记录属性（待甄别）':{name:{k:v for k,v in fact.items() if k not in ('source','sources')} for name,fact in catalog(region).items()},
         '已有功能':[{k:v for k,v in f.items() if k in ('description','object','completion','unconfirmed')} | {'name':n}
                    for n,f in region.get('functions',{}).items()],
-        '要求':'整理可复用功能，引用操作任务和参数事实名称。只登记可设置什么，不选择具体目标值、不生成指令、不执行。'}
+        '要求':'整理可复用功能，引用操作任务和属性的完整名称。属性目录只是原始事实，不保证可设置；仅将证据支持可由用户设置的属性选作constraints，标题等只读事实不选。只登记能力，不选择目标值、不生成指令、不执行。'}
     dynamic=json.dumps(user,ensure_ascii=False,indent=2)
     return {'pipeline_step':'discovery','stage':'function_registration','role':'function_registration','action_ready':False,
         'system_prompt':text,'user_prompt':dynamic,'dynamic_prompt':dynamic,'screenshots':[],'image_refs':[],

@@ -84,7 +84,8 @@ def collect(stage,q,p,records,binding=None):
             conflicts=[k for k,v in controls.items() if v['name']==name and k!=cid]
             if conflicts:add('existing_control_conflict',path+'/name',obj,name,{'matching_records':conflicts},'核对旧对象后复用；已重复登记用merge_into保留历史；不同对象用可区分名称。')
     if stage=='task_proposal':
-        region=records.get(q.get('source',{}).get('region'),{});controls=region.get('controls',{});covered=set()
+        region=records.get(q.get('source',{}).get('region'),{});controls=region.get('controls',{})
+        covered={t['control'] for t in region.get('tasks',{}).values() if t.get('control') in controls}
         for i,op in enumerate(p.get('operations',[])):
             ids=[k for k,c in controls.items() if c['name']==op['control']]
             if op.get('task_type')=='scroll' and not op['control']:continue

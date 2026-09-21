@@ -41,7 +41,7 @@ def validate_identity(reply):
 def match_context(match):
     """Readable candidate evidence; raw scores remain in discovery_context."""
     boxes=[]
-    for item in [match,*match.get('candidates',[])]:
+    for item in ([match] if match.get('accepted') else [match,*match.get('candidates',[])]):
         if item.get('box') and item['box'] not in boxes:boxes.append(list(item['box']))
     note=('程序找到唯一外观匹配，仍需核对身份及前景' if match.get('accepted') else
           '位置需核对：程序未确认唯一可靠匹配' if boxes else
@@ -86,6 +86,8 @@ def prepare(root,records,state,frame):
              '未检查范围':'其他区块控件未枚举；本轮局部控件也不代表完整清单。',
              '省略的候选数量':plan.get('omitted_candidates',0)}
     response_schema=reg.sibling('control_records').extend_schema(schema(root,plan['mode']),required=True)
+    if focus is None:
+        response_schema['properties']['focus_presence']={'type':'null','description':'本轮没有指定定位区块'}
     response_schema['properties']['foreground']['required']+=['exception','recovery_handoff']
     response_schema['properties']['foreground']['properties']['exception']['enum']=['none','blocking_popup','unexpected_exit','external_app','unclassified']
     return {'pipeline_step':'discovery','role':'observation','stage':'discovery','system_prompt':'\n\n'.join(p['text'] for p in parts),

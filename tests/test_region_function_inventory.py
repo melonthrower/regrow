@@ -249,3 +249,22 @@ def test_function_context_separates_completed_evidence_from_initial_motivation()
     data=json.loads(m.request(ROOT,region,{'observation':{'id':'now'}})['user_prompt'])
     row=next(r for r in data['已登记操作'] if r['任务']=='时间')
     assert '未点击' in row['依据']
+
+
+def test_function_context_uses_real_incoming_results_and_refreshes_on_revisit():
+    _,region,_=alarm_region();mod=module();region['reached_by']=[]
+    source={'name':'播放器','controls':{'choose':{'name':'选择其他声音'}},'actions':{}}
+    records={region['id']:region,'player':source}
+    old=mod.signature(region,records)
+    source['actions']['visit']={'control':'choose','operation':'click','delivery':'executed_receipt_zero',
+        'result':{'exception':'none','description':'重新进入声音列表，Deep space仍选中','evidence':'动作前播放器，动作后列表显示勾选'}}
+    region['reached_by']=[{'source_region':'player','source_control':'choose','attempt':'visit'}]
+    q=mod.request(ROOT,region,{'observation':{'id':'now'}},records)
+    rows=json.loads(q['user_prompt'])['进入本区块的已观察结果']
+    assert rows[0]['来源区块']=='播放器' and rows[0]['结果']=='重新进入声音列表，Deep space仍选中'
+    assert mod.signature(region,records)!=old
+    mod.register(region,reply(),'f',records)
+    assert mod.review_current(region,records)
+    source['actions']['visit']['delivery']='not_executed'
+    assert not mod.incoming_results(region,records)
+    assert not mod.review_current(region,records)

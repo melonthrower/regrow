@@ -16,8 +16,8 @@ def request(root,snapshot,records,state):
     rid=state.get('working_region');region=records.get(rid,{})
     if rid in state.get('interactive_regions',[]) or not region:return None
     functions=tasks.helper('region_functions')
-    if tasks.coverage(region)['complete'] and functions.supported_tasks(region) and not functions.review_current(region):
-        return functions.request(root,region,state)
+    if tasks.coverage(region)['complete'] and functions.supported_tasks(region) and not functions.review_current(region,records):
+        return functions.request(root,region,state,records)
     if (region.get('task_inventory') and not region['task_inventory'].get('review')) or region.get('registration_gaps'):return None
     observations=region.get('observations',[])
     if not observations or not observations[-1].get('controls_complete'):return None

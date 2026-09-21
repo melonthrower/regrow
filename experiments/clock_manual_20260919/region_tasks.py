@@ -215,8 +215,8 @@ def attach(root,records,state,working,base):
         text+='\n\n'+render_current(records,state)
     elif progress['complete'] and not region.get('registration_gaps'):
         functions=helper('region_functions')
-        if functions.supported_tasks(region) and not functions.review_current(region) and not region.get('registration_gaps',{}).get('function_registration'):
-            request=functions.request(root,region,state);request['progress']=progress;return request
+        if functions.supported_tasks(region) and not functions.review_current(region,records) and not region.get('registration_gaps',{}).get('function_registration'):
+            request=functions.request(root,region,state,records);request['progress']=progress;return request
         parent=working if working!=rid and working in records else routing.parent_region(records,state,rid)
         if not parent:q.update(action_ready=False,stage='region_complete');return q
         navigation=flow._assemble_action_context(root,records,state,parent)

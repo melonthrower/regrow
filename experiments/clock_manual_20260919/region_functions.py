@@ -47,18 +47,36 @@ def action_results(region):
     return rows
 
 
-def signature(region):
+def incoming_results(region,records=None):
+    """Resolve existing incoming edges to observed results, without inventing persistence."""
+    rows=[]
+    for edge in region.get('reached_by',[]):
+        if edge.get('source_region')==region['id']:continue
+        source=(records or {}).get(edge.get('source_region'),{})
+        action=source.get('actions',{}).get(edge.get('attempt'),{})
+        result=action.get('result',{})
+        if action.get('delivery')!='executed_receipt_zero' or result.get('exception')!='none' or not result.get('description'):continue
+        control=source.get('controls',{}).get(action.get('control'),{})
+        row={'来源区块':source.get('name',''),'入口':control.get('name',''),
+             '结果':result['description'],'依据':result.get('evidence','')}
+        if row not in rows:rows.append(row)
+    return rows
+
+
+def signature(region,records=None):
     # Observers may rephrase the same surface; tasks and findings carry new knowledge.
     data={'name':region['name'],
           'tasks':region.get('tasks',{}),'inventory':region.get('task_inventory'),
           'controls':{cid:c['name'] for cid,c in region['controls'].items()}}
     extra=action_results(region)
     if extra:data['action_results']=extra
+    incoming=incoming_results(region,records)
+    if incoming:data['incoming_results']=incoming
     return hashlib.sha256(json.dumps(data,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
 
 
-def review_current(region):
-    return bool(region.get('region_role')) and region.get('function_inventory',{}).get('evidence_digest')==signature(region)
+def review_current(region,records=None):
+    return bool(region.get('region_role')) and region.get('function_inventory',{}).get('evidence_digest')==signature(region,records)
 
 
 def schema(root):
@@ -73,7 +91,7 @@ def locations(sources):
     return result
 
 
-def register(region,reply,call):
+def register(region,reply,call,records=None):
     import jsonschema
     jsonschema.validate(reply,schema(Path(__file__).parent))
     if not task_module().coverage(region)['complete']:raise ValueError('Region exploration is not complete')
@@ -106,10 +124,10 @@ def register(region,reply,call):
     # Old snapshots retain previous records. No GUI task, chosen value or graph edge is created.
     region.update(region_role=reply['region_role'],role_evidence=reply['role_evidence'])
     region['functions']=result
-    region['function_inventory']={'source_call':call,'evidence':reply['evidence'],'evidence_digest':signature(region)}
+    region['function_inventory']={'source_call':call,'evidence':reply['evidence'],'evidence_digest':signature(region,records)}
 
 
-def request(root,region,state):
+def request(root,region,state,records=None):
     if not task_module().coverage(region)['complete']:raise ValueError('Region exploration is not complete')
     pr=Path(root)/'遍历prompt'
     paths=['任务/区块功能登记.prompt','功能识别/单区块任务判定规则.prompt','功能识别/单区块任务正反例.prompt']
@@ -121,13 +139,14 @@ def request(root,region,state):
                      '登记方式':'本任务以直接观察登记；不否认其他历史动作' if t['status']=='record_only' else '依据本任务探索结果登记'} for n,t in tasks.items()],
         '已记录属性（待甄别）':{name:{k:v for k,v in fact.items() if k not in ('source','sources')} for name,fact in catalog(region).items()},
         '同区块已执行动作结果':action_results(region),
+        '进入本区块的已观察结果':incoming_results(region,records),
         '已有功能名称（仅供命名复用）':list(region.get('functions',{})),
         '要求':'整理可复用功能，引用操作任务和属性的完整名称。属性目录只是原始事实，不保证可设置；仅将证据支持可由用户设置的属性选作constraints，标题等只读事实不选。只登记能力，不选择目标值、不生成指令、不执行。'}
     dynamic=json.dumps(user,ensure_ascii=False,indent=2)
     return {'pipeline_step':'discovery','stage':'function_registration','role':'function_registration','action_ready':False,
         'system_prompt':text,'user_prompt':dynamic,'dynamic_prompt':dynamic,'screenshots':[],'image_refs':[],
         'fixed_parts':parts,'response_schema':wire_schema(root),
-        'source':{'region':region['id'],'observation':state['observation']['id'],'evidence_digest':signature(region)}}
+        'source':{'region':region['id'],'observation':state['observation']['id'],'evidence_digest':signature(region,records)}}
 
 
 def commit(root,run,call):
@@ -136,6 +155,6 @@ def commit(root,run,call):
     rid=q['source']['region']
     def mutate(records,state,snapshot,temp):
         if q.get('stage')!='function_registration':raise ValueError('not a function registration request')
-        if signature(records[rid])!=q['source']['evidence_digest']:raise ValueError('function evidence changed since request')
-        register(records[rid],reply,call)
+        if signature(records[rid],records)!=q['source']['evidence_digest']:raise ValueError('function evidence changed since request')
+        register(records[rid],reply,call,records)
     return discovery.publish(run,'functions-'+call,mutate)

@@ -518,3 +518,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 新测试先复现旧动机泄漏，再验证结果依据优先、记录用途的限制不丢及输入记录不变。首次绿轮测试夹具把status改为record_only但漏改handling，修正夹具后运行 tests/test_region_function_inventory.py tests/test_stepwise_diagnostics.py，32通过；日志artifacts/tmp_tests/function_completed_evidence_20260921/confirmed.log。
 - 从原0666前task-plan-0665快照由框架重建请求，0669未再声称菜单未观察；1HTTP/0GUI、未发布目录，证据records/197_function_result_evidence_20260921。仍缺重新进入区块的相关历史披露；0669仍将离开后保留选择写作未确认，不能宣称这部分已解决。
 - 196已暂停、进程退出：17HTTP/6GUI。0664复用声音选择区并补返回箭头，0665仅为新增箭头record，0667/a0163直接绑定执行返回播放器，0668登记成功，无纠错；实际导航控件修正闭环见同run导航监视记录。
+
+## 2026-09-21 功能摘要披露已有入边结果
+- region_functions从reached_by关联来源区块actions，提供已执行且无异常的进入结果、证据和来源名称；不新建跳转，不把当前选中自动推断为持久化。重复相同结果去重；自己区块内动作仍使用既有结果通道。请求、摘要新鲜度、提交校验均使用同一入边投影，发现收尾、历史整理和纠错重建同步传入records。
+- 发现新增重访证据时允许重新整理能力；没有新增结果不因截图措辞变化重调。提示要求分开已经验证的重访回显和未验证的重启/其他环境，不复述过时未知。
+- 测试新用例先失败，再通过真实入边披露、未投递排除及签名刷新检查。聚焦 tests/test_region_function_inventory.py tests/test_stepwise_diagnostics.py tests/test_stepwise_historical_inventory.py tests/test_stepwise_task_loop_handoff.py 45通过；py_compile通过。日志artifacts/tmp_tests/function_revisit_20260921/confirmed.log。首次命令误写历史测试文件名未运行测试，已更正并留日志。
+- 原0666前快照框架重建：0670引用了入边却仍在unconfirmed捆绑“离开/重启”；补清条件边界后0671正确说明从播放器重访仍选中，仅保留重启/跨环境等未验证条件。共2HTTP/0GUI，未发布历史快照，records/198_function_revisit_evidence_20260921。连续实机由后续独立run验证。

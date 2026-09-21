@@ -158,7 +158,7 @@ def refresh(root,run,job):
         rid=old['source']['region']
         if rid not in state['interactive_regions']:raise ValueError('原任务区块当前未确认可交互，不能将修复转成其他任务')
         if stage=='task_proposal':return helper('region_tasks').plan_request(root,records,state,rid)
-        return helper('region_functions').request(root,records[rid],state)
+        return helper('region_functions').request(root,records[rid],state,records)
     if stage=='action':
         q=helper('stepwise_flow').assemble_current_context(root,run)
         for key in ('task_name','task_region'):

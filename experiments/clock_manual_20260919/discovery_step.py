@@ -296,7 +296,7 @@ def retire_completed_goal(run):
     task=records.get(active.get('region'),{}).get('tasks',{}).get(active.get('name'),{})
     if task.get('status')=='pending' or not tasks.coverage(records[rid])['complete']:return False
     functions=registration().sibling('region_functions')
-    if functions.supported_tasks(records[rid]) and not functions.review_current(records[rid]):return False
+    if functions.supported_tasks(records[rid]) and not functions.review_current(records[rid],records):return False
     return bool(registration().sibling('task_deferral').advance_unfinished(run))
 
 

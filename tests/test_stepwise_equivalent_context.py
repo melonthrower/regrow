@@ -19,3 +19,22 @@ def test_correction_discloses_effective_equivalent_status(monkeypatch):
     assert task['处理方式']=='equivalent'
     assert task['尝试事实']==['已选择 Silent']
     assert records==before
+
+
+def test_exploration_tree_uses_representative_result():
+    m=mod('region_tasks')
+    region={'id':'r','name':'声音','controls':{},'tasks':{
+        '选择代表项':{'handling':'explore','status':'done','result_evidence':'已选中Silent'},
+        '同类选择':{'handling':'equivalent','equivalent_to':'选择代表项','status':'pending'}}}
+    text=m.render(region)
+    assert '同类选择：已完成\n  已选中Silent' in text
+    assert '尚未执行' not in text
+
+
+def test_alternative_action_can_complete_observed_goal():
+    m=mod('region_tasks')
+    owner={'id':'r','tasks':{'观察反馈':{'control':'icon','task_type':'single_action','attempts':[]}}}
+    binding={'task_name':'观察反馈','preparatory_action':True,'control_ref':'row','region_ref':'r'}
+    reply={'action_result':{'exception':'none'},'task_result':{'name':'观察反馈','status':'done','evidence':'操作后已看到目标状态图标；音频未验证','findings':[]}}
+    m.settle_task(owner,binding,reply,'a')
+    assert owner['tasks']['观察反馈']['status']=='done'

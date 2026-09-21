@@ -30,11 +30,10 @@ def test_missing_target_uses_normal_action_and_program_history():
 
 def test_preparation_does_not_complete_original_single_action_task():
     _,r,s=scenario();region=r['menu'];before=deepcopy(region)
-    reply={'action_result':{'exception':'none'},'task_result':{'name':'观察选择结果','status':'done','evidence':'准备动作发生','findings':[]}}
+    reply={'action_result':{'exception':'none'},'task_result':{'name':'观察选择结果','status':'pending','evidence':'只打开准备入口，尚无目标反馈','findings':[]}}
     binding={'task_name':'观察选择结果','preparatory_action':True,'region_ref':'menu','control_ref':'open'}
-    with pytest.raises(ValueError,match='准备'):tasks().settle_task(region,binding,reply,'prep')
-    assert region==before
-    reply['task_result']['status']='pending';tasks().settle_task(region,binding,reply,'prep')
+    tasks().settle_task(region,binding,reply,'prep')
+    assert region['tasks']['观察选择结果']['status']=='pending'
     assert region['tasks']['观察选择结果']['attempts']==['prep']
 
 
@@ -49,6 +48,9 @@ def test_parameter_continues_across_multiple_visible_regions_instead_of_returnin
     s.update(active_task={'region':'menu','name':'观察选择结果'},interactive_regions=['main','middle'])
     s['observation']['control_refs']=[cid for rid in s['interactive_regions'] for cid in r[rid]['controls']]
     q=tasks().attach(ROOT,r,s,'menu',{'navigation_advice':True,'navigation_path':['old route']})
+    assert q['stage']=='task_proposal'
+    r['main']['task_inventory']={'inventory':'complete','controls':list(r['main']['controls'])}
+    q=tasks().attach(ROOT,r,s,'menu',{})
     assert q['source']['task_region']=='menu' and q['source']['task_name']=='观察选择结果'
     assert not q.get('navigation_advice') and 'return_to' not in q['source']
     assert {c['region_ref'] for c in q['backend_candidates']}=={'main','middle'}

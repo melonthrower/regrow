@@ -243,3 +243,10 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 106实跑0263用历史截图补清单，Dismiss复用已观察关闭结果，无GUI。但模型仍把带下载图标的推荐行列为探索；提示补充整行安装线索的正反例。107保存帧范围复核0265改为record并发布新快照（无GUI）；原回复未修改。修复历史登记时当前observation为None的访问错误，复用0265提交，未重发模型。
 - 108实跑0266/0267重新发现当前声音页面，0268整理旧提示区块，无GUI；工作目标已从r0017切到r0016，清除回访目标。新增可见“设备声音预览”尚待清点，不声称遍历完成。历史清点是任务生成，不证明当前可见或执行成功。
 - 验证：历史清点、任务、交接、纠错28测试通过；日志artifacts/tmp_tests/clock_goal_20260921/history-tests.log；三个修改模块py_compile通过。现场调用/截图/冻结源分别在records/106_historical_inventory_20260921、107_popup_scope_review_20260921、108_after_inventory_20260921。
+
+## 2026-09-21 按观察目标结算，不强求推测效果成功
+- 109实跑a0044预览图标消失、a0045等待无变化、a0046点击Carbon后图标出现；旧更新将听不到音频当作必须继续的缺口，7HTTP/2点击/1等待后监督暂停。
+- 更新手册明确：单步观察任务可按已观察界面反馈完成，同时保留音频等未验证限制；明确音频验证目标但缺少渠道时应blocked。不是无证据确认功能成功，也不放宽参数/输入目标的证据要求。
+- 110保存帧0276仍pending，证实动态“准备动作必须pending”覆盖新规则。改为准备标签只说明选择时意图，更新按实际目标及结果判定；取消settle_task对preparatory_action的无条件done拒绝，仍保留异常与参数事实校验。111保存帧0277判done且明确音频未验证，经既有commit_update重评a0046；原调用、截图和快照不改，0GUI。
+- 探索树等价任务沿用代表任务的结果，不再同时显示已完成与尚未执行；对应旧多区块参数测试更新为先清点再继续父任务。
+- 验证：`python -m pytest -q tests/test_stepwise_equivalent_context.py tests/test_stepwise_goal_context.py tests/test_stepwise_region_tasks.py tests/test_stepwise_task_loop_handoff.py`，26通过，artifacts/tmp_tests/clock_goal_20260921/preview-tests.log。保存帧证据见records/110_preview_result_20260921和111_preview_reassess_20260921；尚未据此证明全部实跑高效。

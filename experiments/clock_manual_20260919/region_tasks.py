@@ -237,7 +237,9 @@ def render(region,records=None):
         status='已完成' if name in c['done'] else '仅记录' if name in c['record_only'] else '受阻' if name in c['blocked'] else '待完成'
         lines.append(f'- {name}：{status}')
         if name not in c['record_only']:
-            lines.extend('  '+fact for fact in describe(region['tasks'][name],records))
+            task=region['tasks'][name]
+            effective=region['tasks'].get(task.get('equivalent_to'),task) if task.get('handling')=='equivalent' else task
+            lines.extend('  '+fact for fact in describe(effective,records))
     return '\n'.join(lines)
 
 
@@ -258,8 +260,6 @@ def settle_task(owner,binding,reply,attempt):
         return
     if assessment['status']=='done' and reply['action_result']['exception']!='none':
         raise ValueError('exception cannot verify task completion')
-    if binding.get('preparatory_action') and assessment['status']=='done':
-        raise ValueError('准备动作不能单独完成原单步探索任务；请依据原目标登记pending及实际准备结果')
     findings=assessment.get('findings',[])
     if task.get('task_type')=='parameter' and assessment['status']=='done' and not (findings or task.get('findings')):
         raise ValueError('parameter task needs observed parameter facts')

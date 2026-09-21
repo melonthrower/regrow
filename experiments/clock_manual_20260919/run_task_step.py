@@ -191,7 +191,7 @@ def _run_step(root,run,out):
         '登记说明':'保留工作区块，按实际前后图登记落点；系统返回属于来源区块，无控件，不为它新建控件。'}
     if binding.get('task_name'):
         dynamic['本轮探索任务']=binding['task_name']
-        if binding.get('preparatory_action'):dynamic['准备动作说明']='本动作服务于原单步任务的准备条件；记录实际效果并保留原任务pending，不能把准备完成当作原任务完成。'
+        if binding.get('preparatory_action'):dynamic['准备动作说明']='本动作与原定控件或动作不同，选择时被视为准备。请依据原任务目标和实际结果判断：仅满足准备条件时pending；已取得目标要求的直接反馈时可done，并写明证据及限制。准备标签不是结果结论。'
         task=records[binding.get('task_region',binding['region_ref'])]['tasks'][binding['task_name']]
         dynamic['任务目标']={'type':task.get('task_type'),'reason':task['reason'],'已有参数发现':task.get('findings',{})}
     from region_identity import candidates

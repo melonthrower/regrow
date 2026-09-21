@@ -12,7 +12,7 @@ def matcher():
 def prepare(request):
     q=deepcopy(request);q.pop('visual_choices',None)
     frames=q.get('image_refs',[]);choices={}
-    if len(frames)!=1 or not Path(frames[0]).is_file():return q
+    if len(frames)!=1 or not frames[0] or not Path(frames[0]).is_file():return q
     for c in q.get('backend_candidates',[]):
         if not c.get('image') or not Path(c['image']).is_file():continue
         hit=matcher().locate(c['image'],frames[0])

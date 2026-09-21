@@ -42,17 +42,38 @@ def related(run,job):
         binding=helper('register_update').read(Path(run)/'action_attempts'/job['attempt']/'binding.json')
         refs.update(binding.get(k) for k in ('region_ref','working_region','task_region'))
     if not refs:refs.add(state.get('working_region'))
-    return {r:records[r] for r in refs if r in records}
+    if job['stage'] in ('action','task_proposal','function_registration'):
+        source=q.get('source',{})
+        selected={source.get('region'),source.get('task_region')}
+        if any(r in records for r in selected):refs=selected
+    result={r:deepcopy(records[r]) for r in refs if r in records}
+    if job['stage']=='action':
+        source=q.get('source',{});owner=source.get('task_region') or source.get('region');name=source.get('task_name')
+        task=result.get(owner,{}).get('tasks',{}).get(name)
+        if task is not None:
+            for rid,r in result.items():
+                ids={task.get('control')} if rid==owner else {c['id'] for c in q.get('backend_candidates',[])}
+                r['controls']={cid:c for cid,c in r['controls'].items() if cid in ids}
+                r['tasks']={name:task} if rid==owner else {}
+    return result
 
 
 def context(run,job):
     records=related(run,job)
-    return {'区块':[{'名称':r['name'],'描述':r['description'],
-                   '控件':[{'名称':c['name'],'已登记动作数':len(c.get('action_refs',[]))} for c in r['controls'].values()],
+    value={'区块':[{'名称':r['name'],'描述':r['description'],
+                   '控件':[{'名称':c['name'],'视觉描述':c.get('icon_description') or (c.get('observations') or [{}])[-1].get('icon_description',''),'已登记动作数':len(c.get('action_refs',[]))} for c in r['controls'].values()],
                    '任务':[{'名称':n,'入口':r['controls'].get(t.get('control'),{}).get('name',r['name']),
-                            '状态':t['status'],'说明':t['reason']} for n,t in r.get('tasks',{}).items()]} for r in records.values()],
+                            '状态':t['status'],'说明':t['reason'],'动作':t.get('action'),'类型':t.get('task_type')} for n,t in r.get('tasks',{}).items()]} for r in records.values()],
             '开放能力':['修正本轮完整提案','补充一次观察，之后回原步骤','defer：提议暂挂当前局部问题，框架确认后选择其他已登记独立任务',
                      '修订相关区块 description 或其控件 name，提供原值、新值、证据；不移动或合并对象']}
+
+    source=job['request'].get('source',{});owner=source.get('task_region') or source.get('region');name=source.get('task_name')
+    region=records.get(owner,{})
+    if job['stage']=='action' and name in region.get('tasks',{}):
+        task=region['tasks'][name];control=region['controls'].get(task.get('control'),{})
+        value['失败对象']={'区块':region['name'],'任务':name,'控件':control.get('name'),'依据':'原请求的任务归属和任务控件引用'}
+        value['本轮约束']={k:job['request'][k] for k in ('allow_back','allow_input','allow_scroll','region_target','navigation_path') if k in job['request']}
+    return value
 
 
 def refresh(root,run,job):
@@ -89,7 +110,7 @@ def edit_record(root,run,job,edit):
         names=[cid for cid,c in records[rid]['controls'].items() if c['name']==edit['control']]
         if len(names)!=1 or edit['field']!='name':raise ValueError('控件只允许唯一目标的名称修订')
         control=names[0]
-        if any(cid!=control and c['name']==edit['after'] for cid,c in records[rid]['controls'].items()):raise ValueError('修订会产生重复控件名称')
+        if any(cid!=control and c['name']==edit['after'] for cid,c in helper('discovery_step').load(run)[1][rid]['controls'].items()):raise ValueError('修订会产生重复控件名称')
     elif edit['field']!='description':raise ValueError('区块只允许描述修订')
     def mutate(records,state,snapshot,temp):
         target=records[rid]['controls'][control] if control else records[rid]

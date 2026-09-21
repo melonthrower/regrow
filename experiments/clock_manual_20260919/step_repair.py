@@ -48,7 +48,10 @@ def pending(run):
 
 
 def request(root,job,context):
-    original=job['request']
+    original=deepcopy(job['request'])
+    target=context.get('失败对象',{}).get('控件')
+    if target and original.get('source',{}).get('region')==original.get('source',{}).get('task_region'):
+        original['backend_candidates']=[c for c in original.get('backend_candidates',[]) if c['name']==target]
     if job['stage']=='action' and not original.get('needs_task_inspection'):original=helper('visual_choices').prepare(original)
     prompt=Path(root)/'遍历prompt/纠错/步骤纠正.prompt'
     edit={'type':'object','properties':{n:{'type':'string'} for n in ('region','control','field','before','after','evidence')},
@@ -62,6 +65,8 @@ def request(root,job,context):
              '执行状态':'动作已执行，只能修复登记，禁止重做动作' if job.get('attempt') else '本步骤未执行动作',
              '本次修复历史':job['history'],'补充观察':job.get('supplements',[]),
              '图片说明':'前面的图片仍为原请求证据；追加图片仅用于稍后的补充观察，不能代替原动作后图。'}
+    if context.get('失败对象') and original.get('source',{}).get('region')==original.get('source',{}).get('task_region',original.get('source',{}).get('region')):
+        dynamic['原动态上下文']='继续下方失败对象对应的原任务；遵守所列任务目的、动作类型和本轮约束。无关任务历史已省略。'
     if original.get('needs_task_inspection'):
         dynamic['当前前置缺口']='原任务控件缺少已登记的当前定位，点击坐标或改写名称不能补齐登记。请选择observe定向观察原任务控件，或defer保留缺口；补定位成功后回正常动作选择。'
         dynamic['原任务']=original.get('source',{}).get('task_name')

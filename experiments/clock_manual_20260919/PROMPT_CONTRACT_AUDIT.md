@@ -394,3 +394,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 
 - 任务生成/结果核对明确：无数值滑块的一次代表性调节取得可见位移即可完成该观察目标，精确范围、步进、音频效果作为未确认限制；不以坐标换算虚构参数，不替代明确数值/声音目标所需证据。
 - 验证：records/154_slider_boundary_20260921复用a0100真实前后帧及0460动态材料，新固定提示下Luna0463输出done，范围/步进/声音保持未确认，schema和更新路由校验通过，1HTTP/0GUI且未提交当前图；git diff --check通过。本次仅提示改变，未重复无关运行测试。旧a0101及0462真实记录保留。
+
+## 2026-09-21 更新步按当前动作披露历史
+
+- run_task_step不再输出全部已知区块。update_step.known_regions保留来源、工作/任务所属、当前交互、最近路径区块，以及实际来源同控件历史去向和本帧视觉召回；仍对全图做底层视觉匹配/身份登记，不删除历史。previous_regions提示仅核对本轮相关候选，避免逐项列举全图not_visible。
+- 验证：tests/test_stepwise_update_context_scope.py、tests/test_stepwise_update_visibility.py、tests/test_stepwise_region_tasks.py，22通过；日志artifacts/tmp_tests/clock_goal_20260921/update-context-final2.log。新测试修改前失败，覆盖无关控件去向排除。records/156_update_context_20260921对0481 Timer sound真实请求复算，28区块降至2，保留Settings和视觉召回Alarm sound；0HTTP/0GUI。实际模型及新分支续跑待157，不将离线缩减视为实时延迟改善。
+- 155实跑21HTTP/8GUI、8轮后暂停，进程退出：闹钟渐增音量、Volume buttons、Start week on正常代表值选择并结算；0465重复同名单选组由0466一次纠正，无重复GUI。Timer sound正常打开应用内声音选择页，未闪退；后续结果保存在同一冻结运行目录。

@@ -198,7 +198,6 @@ def _run_step(root,run,out):
     dynamic={'动作后前台应用证据':after_window,'目标应用':transport.package,'工作区块':work['name'],'实际来源区块':owner['name'],
         '实际入口':'系统返回' if proposal['action']=='back' else owner['name'] if proposal['action'] in ('scroll','wait') else owner['controls'][binding['control_ref']]['name'],
         '动作意图':proposal,'实际动作':receipt.get('executed_steps', [proposal]),'回执':receipt,
-        '已知区块':[{'name':r['name'],'description':r['description'],'controls':[{'name':c['name']} for c in r['controls'].values()]} for r in records.values()],
         '登记说明':'保留工作区块，按实际前后图登记落点；系统返回属于来源区块，无控件，不为它新建控件。'}
     if binding.get('task_name'):
         dynamic['本轮探索任务']=binding['task_name']
@@ -214,6 +213,8 @@ def _run_step(root,run,out):
     dynamic['同次动作可核对的其他任务']=related_task_results.candidates(owner,binding.get('control_ref'),proposal['action'],binding.get('task_name') if binding.get('task_region',binding['region_ref'])==binding['region_ref'] else None)
     from region_identity import candidates
     dynamic['当前截图视觉匹配到的既有区块']=candidates(records,snapshot,folder/'after.png')
+    from update_step import known_regions
+    dynamic['已知区块']=known_regions(records,state,binding,dynamic['当前截图视觉匹配到的既有区块'])
     u=build_update_request(root,dynamic,[str((folder/n).relative_to(run)) for n in ['before.png','after.png']])
     write_json(folder/'update_request.json',u)
     pointer=repair.perform('update',u,attempt)['result']

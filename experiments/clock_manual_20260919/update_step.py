@@ -4,6 +4,21 @@ from pathlib import Path
 import jsonschema
 
 
+def known_regions(records,state,binding,visual_hits):
+    """Disclose local identity context; backend matching still sees all records."""
+    anchors={binding.get('region_ref'),binding.get('working_region'),binding.get('task_region'),
+             *state.get('interactive_regions',[]),*state.get('region_path',[])[-1:]}
+    selected=set(anchors)
+    for rid in anchors:
+        for action in records.get(rid,{}).get('actions',{}).values():
+            if rid!=binding.get('region_ref') or action.get('control')!=binding.get('control_ref'):continue
+            selected.update(action.get('interactive_regions',[]))
+    names={h['name'] for h in visual_hits}
+    return [{'name':r['name'],'description':r['description'],
+             'controls':[{'name':c['name']} for c in r['controls'].values()]}
+            for rid,r in records.items() if rid in selected or r['name'] in names]
+
+
 def build_update_request(root, dynamic, screenshots):
     """Keep model inputs separate from internal evidence metadata and routing."""
     pr = Path(root) / '遍历prompt'

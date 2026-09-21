@@ -270,3 +270,10 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 发现/更新共享task_review_reason：模型必须指出有依据的新操作方式，值变化/选中变化不触发。materialize_regions将理由写入task_inventory.review；coverage暂不认为清单完整，保留已完成任务，下一次plan补新任务后清除review。独立prompt带正反例；更新动态提供来源区块已有任务，供判断是否已覆盖。已有历史区块的review可走保存帧清点，避免只为清单回访。
 - 118调用0307因新增字段漏入API必填清单返回400，无模型结果、无GUI；已修复生成请求的required列表并补测试。119保存帧0308识别字段输入新能力，仅登记review不改变当前落点；120调用0309通过框架历史任务清点补出小时input_text、分钟input_text和切回刻度盘任务，保留旧任务完成状态。均无GUI；新任务实机待继续验证。
 - 验证：操作方式复核、登记、区块任务、历史清点、恢复发现55测试通过，日志artifacts/tmp_tests/clock_goal_20260921/mode-tests.log。旧登记测试按新增输出字段补空字符串；所有原始失败/成功请求与预算保留在records/118_operation_review_20260921至120_input_task_inventory_20260921。
+
+## 2026-09-21 区块匹配去除重复计算
+- 121实跑减号、加号、星期选择与打开Reminder notification共9HTTP/4GUI；0317将同类提醒选项重复登记，0318纠错一次成功，原动作未重做。轮末暂停检查每轮动作后截图至更新请求约45秒的开销。
+- 固定a0061动作后真实截图与同一快照测量：旧region_identity.candidates耗时49.208秒、96次匹配。100张区块图只有68种不同像素。
+- 同一区块完全相同的像素只检查一次；不同区块身份和不同像素图不丢弃。已命中的区块停止解码旧样本。image_match.SceneMatcher复用同一帧的像素与边缘，原locate也走同一算法；缩放、阈值和几何候选算法不变。
+- 相同快照和截图对照：28.471秒、64次匹配，约减少42%；候选名称、坐标、分数与旧结果严格相等。证据artifacts/tmp_tests/clock_goal_20260921/region-match-baseline.json、region-match-after.json及对应profile。仅这一保存帧测量，不泛化为所有页面速度。
+- 验证：批次匹配、区块复用、合并、列表角色13测试通过，日志artifacts/tmp_tests/clock_goal_20260921/match-tests.log。接下来实跑继续检查整体调用链。

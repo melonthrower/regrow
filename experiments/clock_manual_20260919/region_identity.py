@@ -2,6 +2,7 @@
 from copy import deepcopy
 from pathlib import Path
 import importlib.util
+import hashlib
 import numpy as np
 from PIL import Image
 
@@ -11,25 +12,28 @@ def matcher():
     module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
 
 
-def templates(records,snapshot):
+def templates(records,snapshot,skip=()):
     for rid,region in records.items():
-        seen=set()
+        seen=set();seen_pixels=set()
         for observation in reversed(region.get('observations',[])):
+            if rid in skip:break
             path=observation.get('image')
             if not path:continue
             path=(Path(snapshot)/'regions'/rid/path).resolve()
             if path in seen or not path.is_file():continue
             seen.add(path)
             with Image.open(path) as image:pixels=np.asarray(image.convert('RGB'))
+            signature=(pixels.shape,hashlib.sha256(pixels.tobytes()).digest())
+            if signature in seen_pixels:continue
+            seen_pixels.add(signature)
             yield rid,region,path,pixels
 
 
 def candidates(records,snapshot,frame):
     """Existing visual matcher recalls crops anywhere in the new screenshot."""
-    match=matcher();hits={}
-    for rid,region,path,_ in templates(records,snapshot):
-        if rid in hits:continue
-        result=match.locate(path,frame)
+    match=matcher().SceneMatcher(frame);hits={}
+    for rid,region,path,pixels in templates(records,snapshot,skip=hits):
+        result=match.locate_pixels(pixels)
         if result.get('accepted'):
             hits[rid]={'name':region['name'],'bbox':result['box'],'score':result['score']}
     return list(hits.values())

@@ -24,8 +24,9 @@ def _agreement(a,b):
     return scores
 
 
-def _search(template,scene):
-    te=edges(template).astype(np.float32)/255;se=edges(scene).astype(np.float32)/255
+def _search(template,scene,scene_edges=None):
+    te=edges(template).astype(np.float32)/255
+    se=edges(scene).astype(np.float32)/255 if scene_edges is None else scene_edges
     proposals=[]
     if np.count_nonzero(te)<8:return {'accepted':False,'reason':'insufficient_edges'}
     for scale in [.95,1,1.05]:
@@ -53,7 +54,16 @@ def _search(template,scene):
 
 
 
+class SceneMatcher:
+    """One frame's immutable pixels and edges shared by a batch of templates."""
+    def __init__(self,scene_path):
+        with Image.open(scene_path) as image:self.scene=np.asarray(image.convert('RGB'))
+        self.scene_edges=edges(self.scene).astype(np.float32)/255
+
+    def locate_pixels(self,template):
+        return _search(template,self.scene,self.scene_edges)
+
+
 def locate(template_path, scene_path):
     with Image.open(template_path) as image:template=np.asarray(image.convert('RGB'))
-    with Image.open(scene_path) as image:scene=np.asarray(image.convert('RGB'))
-    return _search(template,scene)
+    return SceneMatcher(scene_path).locate_pixels(template)

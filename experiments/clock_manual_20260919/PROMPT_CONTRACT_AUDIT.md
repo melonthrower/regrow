@@ -305,3 +305,11 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 验证：`python -m pytest -q tests/test_stepwise_task_loop_handoff.py tests/test_stepwise_region_tasks.py tests/test_region_registration.py --basetemp artifacts/tmp_tests/clock_goal_20260921/multi-tests`，47通过。多区块用例修改前失败、修改后通过；同样覆盖参数不交接。
 - 实际a0065证据重算选择r0022 Bedtime主页面内容，保留r0002导航同时可见的事实，0模型/0GUI；旧快照和失败回溯保留。当前已在发现步，只更正工作目标并清除过时导航目标，仍要求局部发现当前控件；未回滚旧观察。证据records/128_multi_handoff_20260921，续跑129独立保存。
 - 129实跑已在目标Bedtime内容区局部发现0340、清点0341并点击新菜单a0066，未回旧引导；多区块交接续跑路径有效。0343菜单含8项，比原5项增加三个Hide入口，合理登记为不同菜单。但0344清点没有看到其他区块Screen saver的历史，0345/a0067再次点击屏保，0346更新后暂停。共7HTTP/2GUI。跨区块相似入口历史披露仍缺失，不能因本轮交接修复宣称已消除重复探索；原始证据见records/129_after_multi_handoff_20260921。
+
+## 2026-09-21 跨区块同名入口历史披露
+
+- 任务清点控件项新增“其他区块的同名入口历史”，来自已确认执行、无异常、直接目的区块的实际动作；携带来源区块描述和结果，不自动转移状态、动作或合并控件。重复相同描述去重，冲突结果保留供判断；无执行证据不披露为已知。
+- 清点提示增加适用性规则及正反例：相同通用用途且无新语义可record；仅名字相同、不同对象或冲突结果不足以跳过。通用屏保与新增Hide项分开处理，不整体合并不同菜单。
+- 验证：`python -m pytest -q tests/test_stepwise_entry_evidence.py tests/test_stepwise_region_tasks.py --basetemp artifacts/tmp_tests/clock_goal_20260921/cross-entry-tests`，19通过；新增用例修改前缺少实现失败，修改后通过。历史菜单0344输入使用点击前快照重建为0347，0GUI、未发布当前图；完整请求与校验后记录见records/130_cross_entry_history_20260921。
+- 0347返回Screen saver=record，明确参考旧菜单真实结果；Settings及三个Hide入口仍explore。未把历史重放替换到当前已执行过a0067的任务，避免抹掉真实重复动作。当前屏保完成状态保留，续跑131独立保存。
+- 131实跑前三轮：0348/a0068返回Bedtime；视觉回溯0HTTP重新打开已知菜单；0350/a0069进入Clock Settings，0351确认前台SettingsActivity并结算入口。已结算4HTTP/3GUI（含视觉导航），尚在运行；没有再次点击Screen saver。新的同名跨区块跳过结论来自0347历史快照实验，不能把本次已完成Screen saver任务的跳过算作独立验证。后续Settings局部清点0352起另在同一run留证。

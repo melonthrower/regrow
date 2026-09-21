@@ -47,6 +47,7 @@ def plan_request(root,records,state,rid):
         '控件':[{'name':c['name'],'当前定位':'本轮已定位，仍需看图核对' if cid in visible else '本轮未定位，仅为历史记录',
                  '已有任务':[n for n,t in region.get('tasks',{}).items() if t.get('control')==cid],
                  '已验证入口':helper('entry_evidence').disclose(region,cid,records),
+                 '其他区块的同名入口历史':helper('entry_evidence').related(region,cid,records),
                  '已登记动作':[region['actions'][a]['result'] for a in c['action_refs']]} for cid,c in region['controls'].items()],
         '已有任务':region.get('tasks',{}),
         '其他区块（不在本轮清点范围）':[{'名称':r['name'],'描述':r['description']} for other,r in records.items() if other!=rid],

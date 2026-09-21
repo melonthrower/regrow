@@ -294,7 +294,7 @@ def contextual_return(action):
 def navigation_description(action):
     description=action.get('result',{}).get('description','')
     if contextual_return(action):
-        return '返回进入此界面前的位置，目标取决于进入路径；历史观察：'+description
+        return '返回或关闭浮层后恢复进入前的界面，目标取决于进入路径；历史观察：'+description
     return description
 
 

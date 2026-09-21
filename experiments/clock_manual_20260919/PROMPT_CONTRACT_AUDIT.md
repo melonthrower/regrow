@@ -139,3 +139,11 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - `shortest_known_path` 不把这类历史边作为固定路由；`visual_backtrack` 对已有请求路径也检查，不能绕过此规则自动执行。普通动作步仍可选择返回，更新步照常确认实际落点。没有落点时沿原空落点核对/发现流程，不用旧目标补边。
 - 本版保守地不自动回放历史依赖返回，尚未实现进入栈条件匹配。旧系统返回即使无新字段，也按operation识别；历史可见按钮点击没有语义证据时不回填猜测。
 - 验证：`python -m pytest -q tests/test_stepwise_return_semantics.py tests/test_stepwise_visual_backtrack.py tests/test_region_registration.py tests/test_stepwise_region_graph.py tests/test_stepwise_no_route_discovery.py tests/test_shared_step_repair.py --basetemp artifacts/tmp_tests/return_semantics_20260921/final`，55 passed，日志见同目录final.log。本轮仅离线聚焦测试，没有新模型调用或GUI动作，不改现有运行快照。
+
+## 2026-09-21 关闭浮层也是上下文依赖返回
+
+- 同一 `returns_to_previous` 语义包含关闭溢出菜单/对话框后恢复下方界面，覆盖关闭按钮、菜单按钮切换和点浮层外部；以观察结果识别，不按按钮名称猜测。不新增平行异常流程或字段。
+- 共用返回登记、边描述与自动路径排除规则：记录本次恢复的区块，不把它当永久目的地。删除内容、折叠组件、固定跳首页不据此标记。普通动作和结果核对仍可执行关闭。
+- 085四路续跑已请求轮次边界暂停，原冻结源及调用证据保留；新提示用于后续新进程，不改写已发送请求。
+- 实跑暴露严格输出Schema要求新字段列入required：085四路HTTP 400，属于本次接线遗漏，不是Luna识别错误。发送层对新请求副本补齐controls_complete/returns_to_previous的required，保留旧请求及接受合同，续接未结算动作不重发GUI；086冻结源执行补结算。
+- 验证：56项聚焦通过，日志 `artifacts/tmp_tests/dismiss_semantics_20260921/verified.log`；086真实续接6HTTP/0GUI，三路结果补结算、Markor纠错后ready_next_round，四路均暂停且0待结算动作。Clock真实a0021为系统返回关闭菜单，0169已登记history_dependent。点外部关闭尚未实机验收。报告 `records/086_dismiss_and_schema_resume_20260921/REPORT.md`。

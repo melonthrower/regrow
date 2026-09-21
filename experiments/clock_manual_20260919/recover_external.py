@@ -50,6 +50,15 @@ class RecoveryRun:
         return episode,records
 
     def call(self,request):
+        request=deepcopy(request)
+        # Pending requests may predate required-field declarations. Keep original
+        # evidence immutable and make the newly sent schema strict-compatible.
+        schema=request['response_schema']
+        regions=schema.get('properties',{}).get('regions',{}).get('items',{})
+        result=schema.get('properties',{}).get('action_result',{})
+        for item,key in ((regions,'controls_complete'),(result,'returns_to_previous')):
+            if key in item.get('properties',{}) and key not in item.get('required',[]):
+                item.setdefault('required',[]).append(key)
         progress.request(request)
         if self.account['http_started']>=self.account['max_http']:raise ValueError('HTTP budget exhausted')
         number=max([int(p.name) for p in (self.run/'calls').iterdir() if p.name.isdigit()]+[0])+1

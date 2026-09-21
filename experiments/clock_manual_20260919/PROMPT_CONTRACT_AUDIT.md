@@ -336,3 +336,10 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 验证：`python -m pytest -q tests/test_stepwise_name_independent_binding.py tests/test_stepwise_resume_route.py tests/test_stepwise_screen_coordinates.py tests/test_stepwise_review_fixes.py --basetemp artifacts/tmp_tests/clock_goal_20260921/name-binding-tests`，16通过。更新旧“任意改写名称必须拒绝”的断言，同时保留空白点拒绝检查。
 - 136保存历史回复原样回放：0363“时钟样式选项 Analog”直接绑定c0115，0模型/0GUI；0376菜单仍有两个登记对象同时符合，按歧义拒绝，未任意挑选。尚无新代码实机投递，原135冻结源不含本次改动。
 - 135续跑0382再次准备从Settings返回核验秒数，已请求轮末暂停。检查请求确认跨区块尝试历史已完整披露，并非缺失历史；持续核验Analog秒数的策略仍有循环风险，需另修实际无进展处理。不能归因为模型没收到历史。
+
+## 2026-09-21 重复导航核对与验证策略
+
+- 发现原attempt_guard只检查前后画面相同的无效点击，不覆盖成功跳页但原任务仍未完成的重复固定入口。新增相同任务、入口、动作、起始画面、历史目的区块至少两次一致时的纠错诊断；由现有纠错流程改策略或defer，不自动登记成功。history_dependent/returns_to_previous及系统back不套用固定目的检查，避免把不同进入路径的返回误判循环。
+- 动作手册补充“先区分已知事实与缺口”，优先能产生新证据的等待比较或有依据的新条件，避免只查看已知开关。没有添加应用名称规则。
+- 验证：`python -m pytest -q tests/test_stepwise_navigation_cycle.py tests/test_stepwise_task_loop_handoff.py tests/test_stepwise_goal_context.py tests/test_stepwise_return_semantics.py --basetemp artifacts/tmp_tests/clock_goal_20260921/nav-cycle-tests-final`，21通过；人工构造的固定入口重复用例先失败后通过。137历史a0080返回回放不拦截；不是实机重复导航拦截验收。
+- 更正此前135暂停时判断：最终0383已将显示秒数任务done，明确只确认开关切换和Analog界面反馈，数字秒数文本未验证；当前task无active_task。前两次返回Bedtime，a0080返回Clock，历史相关返回不应合并成同一固定循环。原始记录和早先result.json保留，137/return_replay.json记录修正后回放。后续从其他待办继续。

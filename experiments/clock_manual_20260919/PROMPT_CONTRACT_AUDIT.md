@@ -298,3 +298,10 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 验证：`python -m pytest -q tests/test_stepwise_foreground_evidence.py tests/test_stepwise_review_fixes.py tests/test_region_registration.py --basetemp artifacts/tmp_tests/clock_goal_20260921/foreground-tests-ok`，32通过。最初验证命令误用不存在的test_stepwise_update.py，未执行测试；更正后上述测试通过，日志均保留。新增测试先缺少实现失败，再通过。
 - 历史实图0334模型复核：使用0331原截图和实际返回前保存的Wellbeing窗口证据，正确给出external_app、空regions/controls，0GUI。records/126_foreground_scope_20260921保存完整过程。通过显式新快照纠正a0063结果、单步任务改record_only，移出0331产生的4个外部区块及关联导航边；返回后的0333观察不回滚，a0064原始回执和旧快照保留。此为历史证据复核，不冒称动作后新采样实测。后续实跑127单独验证新采样接线。
 - 实跑127：0335/a0065点击Skip，新增after_window.json实际确认仍为Clock，0336更新正常进入Bedtime主页面；新采样接线已实机验证。共5HTTP/1GUI、3轮后主动暂停，无外部入口重试。另发现task_routing.advance仅len(interactive_regions)==1交接，新内容区+底部导航两区块时仍保留旧工作区，触发一次0GUI失败回溯并重新发现0337/0338、导航功能整理0339；此多区块交接效率缺口待修复，不能宣称遍历已高效完成。
+
+## 2026-09-21 单步入口的多区块交接
+
+- task_routing.advance不再要求恰好一个交互目的区块；来源退出、实际单步入口执行且无异常时，保留全部destination_regions，并优先选择未完成区块，再优先非导航区块继续。选择工作区不是证明唯一跳转，已有真实边不改写为唯一目的边。参数/滚动及准备动作继续原规则。
+- 验证：`python -m pytest -q tests/test_stepwise_task_loop_handoff.py tests/test_stepwise_region_tasks.py tests/test_region_registration.py --basetemp artifacts/tmp_tests/clock_goal_20260921/multi-tests`，47通过。多区块用例修改前失败、修改后通过；同样覆盖参数不交接。
+- 实际a0065证据重算选择r0022 Bedtime主页面内容，保留r0002导航同时可见的事实，0模型/0GUI；旧快照和失败回溯保留。当前已在发现步，只更正工作目标并清除过时导航目标，仍要求局部发现当前控件；未回滚旧观察。证据records/128_multi_handoff_20260921，续跑129独立保存。
+- 129实跑已在目标Bedtime内容区局部发现0340、清点0341并点击新菜单a0066，未回旧引导；多区块交接续跑路径有效。0343菜单含8项，比原5项增加三个Hide入口，合理登记为不同菜单。但0344清点没有看到其他区块Screen saver的历史，0345/a0067再次点击屏保，0346更新后暂停。共7HTTP/2GUI。跨区块相似入口历史披露仍缺失，不能因本轮交接修复宣称已消除重复探索；原始证据见records/129_after_multi_handoff_20260921。

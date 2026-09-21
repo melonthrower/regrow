@@ -27,6 +27,18 @@ def parent_region(records,state,current):
     return path[-2] if len(path)>1 else None
 
 
+def destination_work(records, refs):
+    """Choose work among observed destinations, not a unique navigation edge."""
+    if len(refs)==1:return refs[0]
+    if not refs:return None
+    import importlib.util
+    from pathlib import Path
+    spec=importlib.util.spec_from_file_location('handoff_region_tasks',Path(__file__).with_name('region_tasks.py'))
+    tasks=importlib.util.module_from_spec(spec);spec.loader.exec_module(tasks)
+    return min(refs,key=lambda rid:(tasks.coverage(records[rid])['complete'],
+                                   records[rid].get('region_role')=='navigation'))
+
+
 def advance(records,previous,state,source,binding,attempt):
     path=path_for(records,previous,source)
     refs=state['interactive_regions']
@@ -39,7 +51,7 @@ def advance(records,previous,state,source,binding,attempt):
     if target and target not in refs:state['deferred_routing_target']=target
     # A single entry action ends at its observed destination. The destination
     # owns its own inventory; do not turn opening a menu into testing every item.
-    if binding.get('task_name') and len(refs)==1 and source not in refs:
+    if binding.get('task_name') and refs and source not in refs:
         owner=records[binding.get('task_region',source)]
         task=owner.get('tasks',{}).get(binding['task_name'],{})
         action=records[source].get('actions',{}).get(attempt,{})
@@ -49,10 +61,12 @@ def advance(records,previous,state,source,binding,attempt):
                 and action.get('operation') in ('click','tap')
                 and action.get('delivery')=='executed_receipt_zero'
                 and action.get('result',{}).get('exception')=='none'):
+            dest=destination_work(records,refs)
             task['status']='done'
-            task['result_evidence']='入口动作已执行并确认到达「'+records[refs[0]]['name']+'」；区块内部探索由目的区块的任务清单负责。'
-            task['completion_basis']={'attempt':attempt,'destination_region':refs[0],'rule':'single_action_destination_observed'}
-            state['working_region']=refs[0]
+            task['result_evidence']='入口动作已执行，当前可交互区块为'+ '、'.join('「'+records[r]['name']+'」' for r in refs)+'；后续优先探索「'+records[dest]['name']+'」。'
+            task['completion_basis']={'attempt':attempt,'destination_region':dest,'destination_regions':list(refs),'rule':'single_action_destination_observed'}
+            state['working_region']=dest
+            state['region_path']=path[:path.index(dest)+1] if dest in path else path+[dest]
             state.pop('deferred_routing_target',None)
             state.pop('active_task',None)
     active=previous.get('active_task')

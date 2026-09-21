@@ -65,3 +65,27 @@ def test_visible_region_with_uncertain_interactivity_returns_to_discovery(tmp_pa
     pointer=invoke(module(),run)
     state=json.loads((run/pointer['snapshot']/'runtime_state.json').read_text())
     assert state['next_action_mode']=='discover' and state['pending_frame']
+
+
+def test_multi_region_entry_hands_off_to_unfinished_content_not_finished_navigation():
+    m=mod('task_routing')
+    task={'task_type':'single_action','control':'open','status':'done'}
+    records={'source':{'tasks':{'open':task},'reached_by':[],'actions':{'a':{'operation':'click','delivery':'executed_receipt_zero','result':{'exception':'none'}}}},
+        'nav':{'name':'导航','controls':{},'tasks':{},'task_inventory':{'inventory':'complete','controls':[]},'region_role':'navigation'},
+        'content':{'name':'新内容','controls':{},'tasks':{}}}
+    old={'working_region':'source','active_task':{'region':'source','name':'open'}}
+    new={**old,'interactive_regions':['nav','content']}
+    m.advance(records,old,new,'source',{'region_ref':'source','control_ref':'open','task_name':'open'},'a')
+    assert new['working_region']=='content'
+    assert new['region_path']==['source','content']
+    assert task['completion_basis']['destination_regions']==['nav','content']
+    assert 'active_task' not in new
+
+
+def test_multiple_new_regions_do_not_complete_parameter_task():
+    m=mod('task_routing');task={'task_type':'parameter','control':'open','status':'pending'}
+    records={'source':{'tasks':{'configure':task},'reached_by':[],'actions':{}},
+             'one':{'name':'选项','controls':{}},'two':{'name':'预览','controls':{}}}
+    old={'working_region':'source'};new={**old,'interactive_regions':['one','two']}
+    m.advance(records,old,new,'source',{'control_ref':'open','task_name':'configure'},'a')
+    assert new['working_region']=='source' and task['status']=='pending'

@@ -112,7 +112,7 @@ def _run_step(root,run,out):
     if binding['status']!='matched':
         write_json(out/'result.json',{'status':binding['status'],'calls':calls,'gui_actions':0})
         transport.account['status']='paused_'+binding['status'];transport.save();return
-    _,records,state=discovery_step.load(run)
+    snapshot,records,state=discovery_step.load(run)
     attempt='a'+str(max([int(p.name[1:]) for p in (run/'action_attempts').iterdir() if p.name[1:].isdigit()]+[0])+1).zfill(4)
     folder=run/'action_attempts'/attempt;folder.mkdir()
     shutil.copy2(run/q['screenshots'][0],folder/'before.png')
@@ -138,7 +138,13 @@ def _run_step(root,run,out):
         write_json(run/'execution_pending.json',{'attempt':attempt})
         write_json(folder/'dispatch.json',{'source_call':ref,'source_region':binding['region_ref'],'source_control':binding['control_ref'],
                     'working_region':binding['working_region'],'action':p,'status':'dispatching'})
-        result=execute_action(transport,p,folder/'execution')
+        input_context=None
+        if p['action']=='input_text':
+            from input_target import context
+            from register_update import attach_execution
+            attach_execution(records,run)
+            input_context=context(snapshot,records,binding,q)
+        result=execute_action(transport,p,folder/'execution',input_context=input_context)
         write_json(folder/'receipt.json',result)
         manifest=read(run/'run_manifest.json');manifest['actual_gui_actions']=manifest.get('actual_gui_actions',0)+1;write_json(run/'run_manifest.json',manifest)
         return result
@@ -150,7 +156,7 @@ def _run_step(root,run,out):
     owner=records[binding['region_ref']];work=records[binding['working_region']]
     dynamic={'目标应用':transport.package,'工作区块':work['name'],'实际来源区块':owner['name'],
         '实际入口':'系统返回' if proposal['action']=='back' else owner['name'] if proposal['action'] in ('scroll','wait') else owner['controls'][binding['control_ref']]['name'],
-        '实际动作':proposal,'回执':receipt,
+        '动作意图':proposal,'实际动作':receipt.get('executed_steps', [proposal]),'回执':receipt,
         '已知区块':[{'name':r['name'],'description':r['description'],'controls':[{'name':c['name']} for c in r['controls'].values()]} for r in records.values()],
         '登记说明':'保留工作区块，按实际前后图登记落点；系统返回属于来源区块，无控件，不为它新建控件。'}
     if binding.get('task_name'):

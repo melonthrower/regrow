@@ -62,6 +62,16 @@ def attach_execution(records, run):
             if isinstance(data,dict):
                 a['operation']=data.get('action')
                 a['purpose']=data.get('reason','')
+                receipt_path=Path(run)/f'action_attempts/{aid}/receipt.json'
+                receipt=read(receipt_path) if receipt_path.exists() else {}
+                if data.get('action')=='input_text' and 'text_delivered' in receipt:
+                    a['intended_operation']='input_text'
+                    a['text_delivered']=receipt['text_delivered']
+                    a['executed_steps']=deepcopy(receipt.get('executed_steps',[]))
+                    a['input_target']=deepcopy(receipt.get('input_target'))
+                    if not receipt['text_delivered'] and receipt.get('exit_code')==0:
+                        a['operation']='click'
+                        a['purpose']+='；文字尚未发送，只执行了点击'
 
 
 def commit_update(root, run, graph_ref, call_ref, attempt_ref):

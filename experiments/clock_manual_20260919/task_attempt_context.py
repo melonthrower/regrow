@@ -18,6 +18,7 @@ def describe(task, records):
         target = region.get('controls', {}).get(action.get('control'), {}).get('name', region.get('name', ''))
         delivery = '已执行' if action.get('delivery') == 'executed_receipt_zero' else '执行情况未确认'
         result = action.get('result', {}).get('description') or '尚无已登记的观察结果'
+        if action.get('text_delivered') is False:result='文字尚未发送；'+result
         lines.append(f"{delivery} {action.get('operation') or '动作类型未登记'}「{target}」；观察：{result}")
     if outcome:
         lines.append('任务判断：' + outcome)

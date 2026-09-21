@@ -303,6 +303,7 @@ def shortest_known_path(records, state, target, *, require_control=True):
             back=action.get('operation')=='back' and cid is None
             if (dest not in records or dest in seen or (not back and cid not in region['controls'])
                     or action.get('control')!=cid or action.get('operation') not in ('tap','click','back')
+                    or len(action.get('executed_steps',[]))>1
                     or action.get('delivery')!='executed_receipt_zero'
                     or result.get('exception', 'none')!='none'
                     or not (result.get('exception')=='none' or result.get('status')=='observed_effect')):

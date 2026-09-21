@@ -9,6 +9,7 @@ from tests.test_recovery_discovery import seeded_run, discovery_reply, mod, ROOT
 
 def strict_reply():
     reply=discovery_reply();reply['foreground'].update(exception='none',recovery_handoff='')
+    for control in reply['controls']:control.update(name=control['text'],list_group='')
     return reply
 
 

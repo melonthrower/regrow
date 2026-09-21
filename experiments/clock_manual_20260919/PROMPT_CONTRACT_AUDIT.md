@@ -86,3 +86,5 @@
 追加验证112项通过，日志 `artifacts/tmp_tests/pipeline_unblock_20260921/final3.log`；含补观察错误归属与保留区块匹配证据传递测试。
 
 079实跑：补观察可在发现格式下纠正，Broccoli已探索Demo recipe并完成外部恢复。Clock/Markor的更新纠错提出正确list_group字段修改，却被误送已入库记录接口；现将对象、原值与被拒提案唯一匹配的name/description/list_group修订先应用于待接受提案，保存effective_candidate及effective_request，原始回复不改。完整提案仍走原登记校验；不能据此改写动作历史。已blocked且上一回复为这种可解析修订时，无新增模型调用直接恢复accept，保留原计数。提示明确区分待接受提案与已入库记录。114项聚焦检查通过；Clock0145、Markor0078实际回复离线回放后完整诊断errors/unchecked均为空（`artifacts/tmp_tests/pipeline_unblock_20260921/replay_real_edits.py`），真实续跑另记080。
+
+080现场检查（2026-09-21T15:37:31.051232+00:00）：四路均已越过上一段阻塞并继续自动运行，Clock原a0015与Markor原a0008均由既有纠错回复补结算，无重发GUI；Clock继续Timer/Stopwatch，Settings继续热点配置，Markor进入文件搜索，Broccoli继续Legal入口并完成外部恢复。仍在运行中的动作按原结算链处理，不宣称全应用完成或没有后续未知问题。每路本段30HTTP/30GUI上限。实时证据与截图见 `records/080_pipeline_unblock_20260921_03/REPORT.md`，交接时状态另存handoff_status.json；078/079失败现场均保留。

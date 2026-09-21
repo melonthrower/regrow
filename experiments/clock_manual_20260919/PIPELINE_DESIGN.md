@@ -416,3 +416,9 @@ region_tasks.render 与 repair_stages.context 共用 task_attempt_context.descri
 复用已有持久事实，不新增历史账本，不推断语义成功，不改调度、任务结算或重试策略。旧观察中的键盘/输入框判断按历史原文披露，不当作当前事实或新判据。参数动作的完整命令/取值仍在原动作证据中，本次没有新增命令取值抽取。
 
 验证：45项聚焦离线检查通过（attempt_disclosure、repair_scope、region_tasks、exploration_tree、deferral）；原0058调用前的a0007快照重放已生成实际探索树与完整动态user_prompt，见records/054_attempt_disclosure_20260921_01。0模型调用、0GUI，本次不宣称Luna已避免重复点击。测试日志：artifacts/tmp_tests/attempt_disclosure_20260921/final.log。初次测试目录缺少父目录、调用未安装的python别名均已纠正，后续使用环境绝对Python路径。
+
+### 13.12 文本框不单独派发聚焦点击任务（2026-09-21）
+
+任务/区块探索任务.prompt明确input_text已包含聚焦点击：可编辑文本框直接提出parameter/input_text任务，观察输入反馈，不额外新建仅聚焦、激活或等键盘的click任务。独立打开输入界面或选择器的按钮仍可探索点击效果。既有点击历史保留，本次不迁移或结算旧任务。
+
+验证：任务提案及输入正例的聚焦离线测试通过；实际plan_request组装包含该固定规则，动作翻译仍为tap后输入。未调用Luna或操作设备，不声明模型遵循效果已实测。证据：artifacts/tmp_tests/input_focus_rule_20260921/。

@@ -200,3 +200,13 @@ def test_region_description_rewording_does_not_invalidate_function_inventory():
     assert mod.review_current(region)
     region['tasks']['时间']['result_evidence']='新观察到额外生效条件'
     assert not mod.review_current(region)
+
+
+def test_unique_short_constraint_name_resolves_within_supporting_tasks():
+    _,region,_=alarm_region();mod=module();data=reply()
+    data['functions'][0]['constraints']=['时间','周期','振动','标签']
+    mod.register(region,data,'short')
+    assert set(region['functions']['设置闹钟']['constraints'])=={'时间 / 时间','周期 / 周期','振动 / 振动','标签 / 标签'}
+    region['tasks']['周期']['findings']['时间']=deepcopy(region['tasks']['时间']['findings']['时间'])
+    with pytest.raises(ValueError,match='constraint lacks'):
+        mod.register(region,data,'ambiguous')

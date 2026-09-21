@@ -70,6 +70,9 @@ def register(region,reply,call):
             raise ValueError('function needs known supporting tasks')
         constraints={};sources=[]
         for key in proposed['constraints']:
+            if key not in facts:
+                matches=[full for full,fact in facts.items() if fact['task'] in refs and fact['name']==key]
+                if len(matches)==1:key=matches[0]
             fact=facts.get(key)
             if not fact or fact['task'] not in refs:raise ValueError('constraint lacks supporting task evidence')
             evidence=deepcopy(fact.get('sources',[fact['source']]))

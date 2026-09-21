@@ -400,3 +400,8 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - run_task_step不再输出全部已知区块。update_step.known_regions保留来源、工作/任务所属、当前交互、最近路径区块，以及实际来源同控件历史去向和本帧视觉召回；仍对全图做底层视觉匹配/身份登记，不删除历史。previous_regions提示仅核对本轮相关候选，避免逐项列举全图not_visible。
 - 验证：tests/test_stepwise_update_context_scope.py、tests/test_stepwise_update_visibility.py、tests/test_stepwise_region_tasks.py，22通过；日志artifacts/tmp_tests/clock_goal_20260921/update-context-final2.log。新测试修改前失败，覆盖无关控件去向排除。records/156_update_context_20260921对0481 Timer sound真实请求复算，28区块降至2，保留Settings和视觉召回Alarm sound；0HTTP/0GUI。实际模型及新分支续跑待157，不将离线缩减视为实时延迟改善。
 - 155实跑21HTTP/8GUI、8轮后暂停，进程退出：闹钟渐增音量、Volume buttons、Start week on正常代表值选择并结算；0465重复同名单选组由0466一次纠正，无重复GUI。Timer sound正常打开应用内声音选择页，未闪退；后续结果保存在同一冻结运行目录。
+
+## 2026-09-21 唯一约束名称由框架补全
+
+- 0497功能整理回复仅写“时钟样式”，原校验要求完整任务/属性路径，触发0498额外纠错。region_functions.register现在在函数已声明的支持任务内按属性原名称查找；唯一时规范化为完整键，歧义/未知仍拒绝。保留原模型回复，不改变事实来源，不跨无关任务猜测。
+- 验证：tests/test_region_function_inventory.py、tests/test_stepwise_goal_context.py，28通过（含唯一补全及同名歧义拒绝），日志artifacts/tmp_tests/clock_goal_20260921/constraint-name-final.log，新测试修改前失败。records/158_constraint_name_20260921复用0497原回复和0496实际快照，在内存登记成功、约束为完整键，0HTTP/0GUI、不改当前图；新分支尚未实时触发。

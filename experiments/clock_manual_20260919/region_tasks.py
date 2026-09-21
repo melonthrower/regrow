@@ -22,7 +22,7 @@ def coverage(region):
     plan=region.get('task_inventory')
     tasks=region.get('tasks',{})
     missing=set(region['controls'])-set((plan or {}).get('controls',[]))
-    complete=bool(plan and plan['inventory']=='complete' and not missing and not region.get('registration_gaps',{}).get('task_proposal'))
+    complete=bool(plan and plan['inventory']=='complete' and not plan.get('review') and not missing and not region.get('registration_gaps',{}).get('task_proposal'))
     pending=[];blocked=[];done=[];recorded=[]
     for name,t in tasks.items():
         if t['handling']=='record':recorded.append(name);continue
@@ -43,6 +43,7 @@ def plan_request(root,records,state,rid):
     schema['properties']['operations']['items']['properties']['control']['enum']=[c['name'] for c in region['controls'].values()]+['']
     visible=set(state.get('observation',{}).get('control_refs',[]))
     dynamic={'区块':region['name'],'描述':region['description'],
+        '补充清点原因':region.get('task_inventory',{}).get('review',{}).get('reason',''),
         '控件':[{'name':c['name'],'当前定位':'本轮已定位，仍需看图核对' if cid in visible else '本轮未定位，仅为历史记录',
                  '已有任务':[n for n,t in region.get('tasks',{}).items() if t.get('control')==cid],
                  '已验证入口':helper('entry_evidence').disclose(region,cid,records),

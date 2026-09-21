@@ -87,7 +87,11 @@ def for_request(run,request,reply):
     return normalized,audit
 
 
-def extend_schema(schema):
+def extend_schema(schema,required=False):
+    schema['properties']['regions']['items']['properties']['task_review_reason']={'type':'string','description':'出现旧任务未覆盖的新操作方式时说明具体变化，否则空字符串'}
+    if required:
+        item=schema['properties']['regions']['items']
+        item['required']=list(dict.fromkeys(item['required']+['task_review_reason']))
     schema['properties']['regions']['items']['properties']['controls_complete']={
         'type':'boolean','description':'本次已列出该区块全部可见控件，非增量、非局部批次；未确认时false'}
     return schema

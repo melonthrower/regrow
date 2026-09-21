@@ -80,13 +80,14 @@ def prepare(root,records,state,frame):
     pr=Path(root)/'遍历prompt'
     files=['任务/工作区块定位.prompt' if plan['mode']=='local' else '任务/当前区块重定位.prompt',
            '发现手册/前景与区块.prompt','发现手册/交互控件范围.prompt','发现手册/列表代表项.prompt','发现手册/身份核对.prompt',
-           '发现手册/证据与坐标.prompt','发现手册/输出填写.prompt','共享/区块身份复用.prompt']
+           '发现手册/证据与坐标.prompt','发现手册/输出填写.prompt','共享/区块身份复用.prompt','任务/新操作方式检查.prompt']
     parts=[{'path':f,'text':(pr/f).read_text()} for f in files]
     dynamic={'待继续的工作区块':records.get(state.get('working_region'),{}).get('name'),
              '本轮定位区块':records.get(focus,{}).get('name'),'程序匹配候选':candidates,'本轮局部控件':controls,
              '未检查范围':'其他区块控件未枚举；本轮局部控件也不代表完整清单。',
              '省略的候选数量':plan.get('omitted_candidates',0)}
     response_schema=reg.sibling('control_records').extend_schema(schema(root,plan['mode']),required=True)
+    reg.sibling('region_identity').extend_schema(response_schema,required=True)
     if focus is None:
         response_schema['properties']['focus_presence']={'type':'null','description':'本轮没有指定定位区块'}
     response_schema['properties']['foreground']['required']+=['exception','recovery_handoff']

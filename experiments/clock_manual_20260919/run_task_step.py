@@ -194,6 +194,11 @@ def _run_step(root,run,out):
         if binding.get('preparatory_action'):dynamic['准备动作说明']='本动作与原定控件或动作不同，选择时被视为准备。请依据原任务目标和实际结果判断：仅满足准备条件时pending；已取得目标要求的直接反馈时可done，并写明证据及限制。准备标签不是结果结论。'
         task=records[binding.get('task_region',binding['region_ref'])]['tasks'][binding['task_name']]
         dynamic['任务目标']={'type':task.get('task_type'),'reason':task['reason'],'已有参数发现':task.get('findings',{})}
+    from region_tasks import coverage
+    progress_now=coverage(owner)
+    dynamic['来源区块已有任务']=[{'name':n,'action':t.get('action'),'control':owner['controls'].get(t.get('control'),{}).get('name'),
+        'status':'done' if n in progress_now['done'] else 'record_only' if n in progress_now['record_only'] else t.get('status')}
+        for n,t in owner.get('tasks',{}).items()]
     import related_task_results
     dynamic['同次动作可核对的单步任务']=related_task_results.candidates(owner,binding.get('control_ref'),proposal['action'],binding.get('task_name') if binding.get('task_region',binding['region_ref'])==binding['region_ref'] else None)
     from region_identity import candidates

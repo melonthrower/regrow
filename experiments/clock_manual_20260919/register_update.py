@@ -286,6 +286,9 @@ def materialize_regions(records, reply, call_ref, observation):
             r=flow.new_region(ref,p['name'],p['description'])
             records[ref]=r
         r['name']=p['name'];r['description']=p['description']
+        if p.get('task_review_reason','').strip() and r.get('task_inventory'):
+            r['task_inventory']['review']={'reason':p['task_review_reason'],'source_call':call_ref}
+
         r['observations'].append(flow.region_observation(p,{'source_call':call_ref,
             'source_field':f'/regions/{i}','observation':observation}))
         region_refs.append(ref)

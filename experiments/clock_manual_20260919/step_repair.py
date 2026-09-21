@@ -73,7 +73,9 @@ def request(root,job,context):
     if original.get('visual_choices'):
         dynamic['待消歧控件']=helper('visual_choices').describe(original)
 
-    parts=[{'path':'纠错/步骤纠正.prompt','text':prompt.read_text()}]
+    principle=Path(root)/'遍历prompt/通用/探索验证原则.prompt'
+    parts=[{'path':'纠错/步骤纠正.prompt','text':prompt.read_text()},
+           {'path':'通用/探索验证原则.prompt','text':principle.read_text()}]
     if job['stage']=='action':
         target_prompt=Path(root)/'遍历prompt/动作/目标观察阅读.prompt'
         parts.append({'path':'动作/目标观察阅读.prompt','text':target_prompt.read_text()})

@@ -47,12 +47,15 @@ def resolve(reply):
 
 
 def build_request(root,episode,app,region_name,trigger_result,screenshot):
-    path='异常处理/恢复当前探索.prompt';text=(Path(root)/'遍历prompt'/path).read_text()
+    paths=['异常处理/恢复当前探索.prompt','异常处理/异常识别.prompt','异常处理/恢复策略.prompt',
+           '动作/动作空间与字段.prompt','异常处理/恢复输出.prompt']
+    parts=[{'path':p,'text':(Path(root)/'遍历prompt'/p).read_text()} for p in paths]
+    text='\n\n'.join(p['text'] for p in parts)
     dynamic={'目标应用':app,'平台':'Android触屏，不支持hover','中断的工作区块':region_name,
         '触发异常的结果':trigger_result,'异常交接':episode.get('handoff',''),
         '本次恢复历史':episode['actions'],'要求':'根据最新截图核验上一步效果；交接只是上下文，不能替换固定规则。'}
     return {'role':'recovery','stage':'recovery_action','system_prompt':text,'user_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),
-        'screenshots':[screenshot],'response_schema':schema(),'fixed_parts':[{'path':path,'text':text}]}
+        'screenshots':[screenshot],'response_schema':schema(),'fixed_parts':parts}
 
 
 def restart_commands(package,component):

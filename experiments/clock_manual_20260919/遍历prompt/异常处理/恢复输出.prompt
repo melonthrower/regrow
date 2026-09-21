@@ -1,0 +1,15 @@
+## 3. 填写恢复回复
+
+| 字段 | 含义 |
+| --- | --- |
+| exception | 最新截图中的异常分类，按前文填写 |
+| decision | act：本次执行一步恢复；resume_exploration：交回发现；stop：无法继续 |
+| action | act时可提供一个共享动作对象，字段见动作空间；不用时null，act不能使用none |
+| framework_tool | act时可选restart_app；不用时null |
+| reason | 当前判断与所选处理的证据 |
+| handoff | 已观察的新事实、未解决问题及必要建议，不编写下一轮系统规则 |
+
+act只填写action或framework_tool其中一个；resume_exploration和stop两者都为null。exception=none必须resume_exploration；blocking_popup确实不影响操作也可恢复，仍在外部应用或异常退出状态不能声称恢复。
+
+正例：准备返回时写“拟执行back，效果待下一图确认”。
+反例：刚提出back就交接“已成功返回”。恢复动作后仍需新图核验。

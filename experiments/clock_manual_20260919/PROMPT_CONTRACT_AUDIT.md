@@ -231,3 +231,8 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 任务提出与结果提示统一：同类数据代表性滚动确认交互结构后可完成，明确未穷尽条目；不同设置结构或明确底部功能线索仍调查。
 - 更新阶段已确认区块中的唯一同名列表角色可复用，显示值改变不要求新建控件；只适用明确list_group的更新，不按名称合并普通控件、不绕过发现身份核对。
 - 验证：登记/任务/列表角色41测试通过，日志 `artifacts/tmp_tests/clock_goal_20260921/scroll-role.log`。0258在原0255保存图上实际Luna验证报告done并限定代表性调查；a0042原滚动结果成功结算，0额外GUI，证据 `records/104_scroll_probe_20260921/settled.json`。
+
+## 2026-09-21 纠错上下文披露等价任务的实际状态
+- 105实跑0261将等价任务的原始pending误当独立待办，a0043重复选择Carbon。repair_stages此前未披露handling/equivalent_to，也未继承代表任务结果；现按所属区块完整记录披露代表状态、覆盖任务与对应尝试事实，不改写原记录。
+- 验证：`python -m pytest -q tests/test_stepwise_equivalent_context.py tests/test_stepwise_task_correction.py tests/test_stepwise_diagnostics.py`，16通过；日志artifacts/tmp_tests/clock_goal_20260921/equivalent-tests.log。真实0260请求离线组装结果equivalent-real-context.json显示done及Silent已选中的证据。尚未进行新Luna或GUI验证。
+- 未解决：旧音乐推荐弹窗无任务清单，被全局前沿重新选为目的区块；105已确认进程退出，轮末暂停。不能据此宣称整体重复探索已解决。

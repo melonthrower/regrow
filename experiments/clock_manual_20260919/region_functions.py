@@ -31,11 +31,29 @@ def catalog(region):
             for name,fact in task.get('findings',{}).items()}
 
 
+def action_results(region):
+    """Completed tasks may predate later actions performed for another owner task."""
+    controls={t.get('control') for t in supported_tasks(region).values()}
+    covered={aid for t in supported_tasks(region).values() for aid in t.get('attempts',[])}
+    rows=[]
+    for aid,action in region.get('actions',{}).items():
+        cid=action.get('control');result=action.get('result',{})
+        if (aid in covered or cid not in controls or cid not in region['controls']
+                or action.get('delivery')!='executed_receipt_zero' or not result.get('description')):continue
+        row={'控件':region['controls'][cid]['name'],'动作':action.get('operation',''),
+             '结果':result['description'],'依据':result.get('evidence',''),
+             '异常':result.get('exception','')}
+        if row not in rows:rows.append(row)
+    return rows
+
+
 def signature(region):
     # Observers may rephrase the same surface; tasks and findings carry new knowledge.
     data={'name':region['name'],
           'tasks':region.get('tasks',{}),'inventory':region.get('task_inventory'),
           'controls':{cid:c['name'] for cid,c in region['controls'].items()}}
+    extra=action_results(region)
+    if extra:data['action_results']=extra
     return hashlib.sha256(json.dumps(data,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
 
 
@@ -102,8 +120,8 @@ def request(root,region,state):
         '已登记操作':[{'任务':n,'说明':t['reason'],'依据':t.get('result_evidence',t['reason']),
                      '登记方式':'本任务以直接观察登记；不否认其他历史动作' if t['status']=='record_only' else '依据本任务探索结果登记'} for n,t in tasks.items()],
         '已记录属性（待甄别）':{name:{k:v for k,v in fact.items() if k not in ('source','sources')} for name,fact in catalog(region).items()},
-        '已有功能':[{k:v for k,v in f.items() if k in ('description','object','completion','unconfirmed')} | {'name':n}
-                   for n,f in region.get('functions',{}).items()],
+        '同区块已执行动作结果':action_results(region),
+        '已有功能名称（仅供命名复用）':list(region.get('functions',{})),
         '要求':'整理可复用功能，引用操作任务和属性的完整名称。属性目录只是原始事实，不保证可设置；仅将证据支持可由用户设置的属性选作constraints，标题等只读事实不选。只登记能力，不选择目标值、不生成指令、不执行。'}
     dynamic=json.dumps(user,ensure_ascii=False,indent=2)
     return {'pipeline_step':'discovery','stage':'function_registration','role':'function_registration','action_ready':False,

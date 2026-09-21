@@ -210,3 +210,25 @@ def test_unique_short_constraint_name_resolves_within_supporting_tasks():
     region['tasks']['周期']['findings']['时间']=deepcopy(region['tasks']['时间']['findings']['时间'])
     with pytest.raises(ValueError,match='constraint lacks'):
         mod.register(region,data,'ambiguous')
+
+
+def test_function_context_includes_later_same_control_results():
+    _,region,_=alarm_region();m=module()
+    cid=region['tasks']['时间']['control']
+    old=m.signature(region)
+    region.setdefault('actions',{})['later']={'control':cid,'operation':'click','delivery':'executed_receipt_zero',
+        'result':{'exception':'none','description':'确认编辑后设置面板显示08:15','evidence':'编辑框08:15，返回后摘要08:15'}}
+    q=m.request(ROOT,region,{'observation':{'id':'current'}})
+    dynamic=json.loads(q['user_prompt'])
+    assert any(r['结果']=='确认编辑后设置面板显示08:15' for r in dynamic['同区块已执行动作结果'])
+    assert m.signature(region)!=old
+    region['functions']={'编辑时间':{'completion':'过时的完成结论','unconfirmed':['过时的疑问']}}
+    refreshed=m.request(ROOT,region,{'observation':{'id':'current'}})['user_prompt']
+    assert '编辑时间' in refreshed and '过时的完成结论' not in refreshed and '过时的疑问' not in refreshed
+    # Merely proposed actions do not become observed evidence or stale the catalog.
+    signature=m.signature(region)
+    region['actions']['not_sent']={'control':cid,'delivery':'not_executed','result':{'description':'虚构结果'}}
+    assert m.signature(region)==signature
+    assert '虚构结果' not in m.request(ROOT,region,{'observation':{'id':'current'}})['user_prompt']
+    region['tasks']['时间'].setdefault('attempts',[]).append('later')
+    assert m.action_results(region)==[]

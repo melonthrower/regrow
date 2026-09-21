@@ -22,5 +22,5 @@ def prepare(request):
 
 
 def describe(request):
-    return [{'控件':c['name'],'视觉描述':c.get('icon_description',''),'候选位置':[v['box'] for v in request.get('visual_choices',{}).get(c['id'],[])]}
+    return [{'控件':c['name'],'视觉描述':c.get('icon_description',''),'目标观察':c.get('target_observation',{}),'候选位置':[v['box'] for v in request.get('visual_choices',{}).get(c['id'],[])]}
             for c in request.get('backend_candidates',[]) if c['id'] in request.get('visual_choices',{})]

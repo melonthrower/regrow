@@ -483,6 +483,7 @@ def assemble_current_context(root, run, region_ref=None):
     spec=importlib.util.spec_from_file_location('region_tasks',Path(__file__).with_name('region_tasks.py'))
     tasks=importlib.util.module_from_spec(spec);spec.loader.exec_module(tasks)
     result=tasks.attach(root,records,state,region_ref,result)
+    tasks.helper('target_observation').attach(result,records)
     result['source']['snapshot']=pointer['snapshot']
     return result
 

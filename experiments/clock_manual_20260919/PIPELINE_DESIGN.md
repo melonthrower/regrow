@@ -438,3 +438,11 @@ visual_region_locator.matcher在内部裁剪匹配出口一次性将主框及所
 动态上下文由match_context只读投影：历史描述明确标为历史，控件保留历史外观和去重后的整屏候选位置，用文字披露程序是否确认唯一外观匹配；不向模型传score/scale/gap/halves/accepted等内部指标，原visual_plan仍保存在后台discovery_context。待继续任务字段改称待继续的工作区块，避免将区块名误认成动作任务。
 
 21项聚焦离线检查通过，日志见artifacts/tmp_tests/discovery_manual_20260921/green.log。相同保存截图的Luna调用0081一次返回顶部旧控件same、输入功能未知；隔离副本完整发现登记通过。1HTTP、0GUI，正式图及pending未改变，不能代表总体识别率或输入功能验证。返回箭头仍被模型报new（局部候选未披露其旧身份），该既有局部清单问题保留。完整真实system/user prompt、回复、冻结源与核验记录见records/057_discovery_manual_20260921_01。
+
+### 13.15 发现目标观察传入动作与纠错（2026-09-21）
+
+target_observation.describe从原控件observations按请求observation引用读取文字、外观、可见状态、功能推测与疑问；更早非空外观单列历史参考，不把空图标等同于无描述，也不读取该观察之后的外观充当过去依据。没有对应观察时明确标注历史。assemble_current_context在任务筛选后仅向backend_candidates绑定对象附加同一投影，动态动作prompt展示目标卡，当前截图重匹配位置仅作候选；不持久化坐标，不放宽绑定及投递前检查。
+
+repair_stages.context和visual_choices.describe披露同一目标观察；正常动作与动作纠错共用动作/目标观察阅读.prompt，说明不得将目标换成同名对象，功能未知不等于身份未知。回复schema、图和任务完成状态不改。
+
+34项聚焦离线检查通过，日志见artifacts/tmp_tests/target_handoff_20260921/final.log。原0083保存帧重放2HTTP、0GUI：0087普通动作仍错误选择中部坐标，被原绑定器拒绝；0088纠错明确读到顶部登记目标，但因可编辑性未确认选择observe，未得到修正动作，不能宣称遍历阻塞已解除。输入披露链路已验证，模型动作效果未通过；正式图/当前暂挂任务未改。证据见records/059_target_handoff_20260921_01。

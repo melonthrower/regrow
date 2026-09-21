@@ -1,6 +1,7 @@
 """Continue text delivery only against a visually confirmed recorded input target."""
 from pathlib import Path
 import image_match
+import numpy as np
 from visual_backtrack import choose_position
 from PIL import Image
 
@@ -40,7 +41,18 @@ def locate(target,before,after):
         with Image.open(before) as a,Image.open(after) as b:sizes=(a.size,b.size)
         control=choose_position(image_match.locate(target['image'],before),image_match.locate(target['image'],after),*sizes)
         region=choose_position(image_match.locate(target['region_image'],before),image_match.locate(target['region_image'],after),*sizes)
-        if not control or not region:return None
+        if not region:return None
+        if not control:
+            # Focus borders may change while the field content and owner remain.
+            # Keep the same matcher/uniqueness and relative-position checks.
+            with Image.open(target['image']) as image:
+                image=image.convert('RGB');w,h=image.size
+                dx,dy=max(1,w//4),max(1,h//4)
+                if w-2*dx<3 or h-2*dy<3:return None
+                content=np.asarray(image.crop((dx,dy,w-dx,h-dy)))
+            control=choose_position(image_match.SceneMatcher(before).locate_pixels(content),
+                                    image_match.SceneMatcher(after).locate_pixels(content),*sizes)
+        if not control:return None
         x,y=(control[0]+control[2])//2,(control[1]+control[3])//2
         if not (region[0]<=x<region[2] and region[1]<=y<region[3]):return None
         return {'x':x,'y':y,'control_box':control,'region_box':region}

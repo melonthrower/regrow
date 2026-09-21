@@ -473,3 +473,10 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 保存帧探针证实：当前8:15亮色时间与旧7:15、8:15灰色控件裁图均不匹配（分数0.24–0.27），所以这次需要Luna重定位，不能宣称路径修复能消除此调用。另查到visual_backtrack.shortcut_match把运行目录相对观察图片交给cwd读取；原相对路径匹配false，正确解析后同一保存帧true。
 - 修正当前观察图按snapshot所属run解析；绝对路径保持原义，控件匹配、前景身份、当前控件清单及投递前再核验条件不变。
 - 验证：新增相对路径测试修改前失败；`python -m pytest -q tests/test_stepwise_navigation_shortcut.py tests/test_stepwise_visual_backtrack.py --basetemp artifacts/tmp_tests/navigation_path_20260921/green`全部通过，具体数量见records/181_navigation_source_probe_20260921/tests.log。未声称新路径分支已实机命中；探针不执行GUI。
+
+## 2026-09-21 输入框聚焦样式容忍
+
+- 182实跑0595/a0142选择输入分钟30，执行器只点击便停止：所属对话框匹配成功0.86，控件因蓝色边框及光标新增降到0.78而拒绝，0596正确保留pending、text_delivered=false。2HTTP/1GUI，监督暂停并退出。
+- input_target.locate沿用完整匹配优先；区块仍匹配但控件全图失败时，用控件中央一半内容再走现有图片匹配及相对位置检查。未降低全局阈值，未加入Clock字段名称，未放开未知页面直接输入。纯色/无足够边缘或内容改变仍不能作为匹配依据。
+- 保存原a0142前后图回放：首次内缩15%仍失败，中央一半匹配通过，确认相同r0036/c0145。未修改原执行回执、未冒充曾输入成功。证据records/183_input_focus_20260921；replay.json为失败，replay-confirmed.json为最终通过。
+- 验证：新增焦点边框变化正例修改前失败；不同内容反例保留。`python -m pytest -q tests/test_stepwise_input_target.py tests/test_stepwise_list_input.py --basetemp artifacts/tmp_tests/input_focus_20260921/confirmed`，17通过。当前设备分钟框已聚焦，随后实跑输入不能单独证明新焦点切换分支命中，需与保存帧验证区分。

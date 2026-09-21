@@ -343,3 +343,10 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 动作手册补充“先区分已知事实与缺口”，优先能产生新证据的等待比较或有依据的新条件，避免只查看已知开关。没有添加应用名称规则。
 - 验证：`python -m pytest -q tests/test_stepwise_navigation_cycle.py tests/test_stepwise_task_loop_handoff.py tests/test_stepwise_goal_context.py tests/test_stepwise_return_semantics.py --basetemp artifacts/tmp_tests/clock_goal_20260921/nav-cycle-tests-final`，21通过；人工构造的固定入口重复用例先失败后通过。137历史a0080返回回放不拦截；不是实机重复导航拦截验收。
 - 更正此前135暂停时判断：最终0383已将显示秒数任务done，明确只确认开关切换和Analog界面反馈，数字秒数文本未验证；当前task无active_task。前两次返回Bedtime，a0080返回Clock，历史相关返回不应合并成同一固定循环。原始记录和早先result.json保留，137/return_replay.json记录修正后回放。后续从其他待办继续。
+
+## 2026-09-21 区块完成不把来路当系统返回路径
+
+- 完成分支优先继续实际工作目标，否则参考来源区块；调用已有_assemble_action_context提供真实已知有向路径，不再直接生成“退出当前区块回来源”的指令。无路径时仍由普通导航提示说明未知并让模型找路；已有失败返回且无其他路径继续原return_blocked行为。
+- 验证：`python -m pytest -q tests/test_stepwise_goal_context.py tests/test_stepwise_region_tasks.py tests/test_stepwise_resume_route.py tests/test_stepwise_return_semantics.py --basetemp artifacts/tmp_tests/clock_goal_20260921/completion-route-tests`，32通过。测试最初夹具遗漏icon_description，补齐后旧行为断言失败、新行为通过，日志保留。
+- 实跑138旧冻结代码0387误把Clock的来源Settings写成退出目标，a0081系统返回到了OpenTracks；0388正确识别外部前景并不登记业务区块。恢复流程0389–0394重新打开Clock并重新发现，最终暂停，11HTTP/5GUI。139生成真实当前请求仍先要求功能目录复核，故不能宣称已经发出了新导航请求；后续140实跑验证完成后的导航。
+- 140实跑0399/a0082已实际点击Clock右上角菜单并成功展开，替代旧“退出Clock”指令；原图action_attempts/a0082/after.png。尚在运行，不声明已回到Settings。恢复后0395、0398再次整理功能目录，以及视觉回溯失配后0396/0397重定位产生额外开销；这部分仍需优化。

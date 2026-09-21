@@ -71,3 +71,17 @@ def test_unstarted_single_action_still_navigates_to_its_control():
     _,r,s=scenario();s.update(active_task={'region':'menu','name':'观察选择结果'},interactive_regions=['main'],visual_navigation=True)
     base={'navigation_advice':True,'navigation_path':['return to menu']}
     assert tasks().attach(ROOT,r,s,'menu',base)==base
+
+
+def test_completed_surface_uses_known_route_instead_of_inventing_return():
+    flow,r,s=fixture();m=tasks()
+    r['main']['controls']={};m.apply_plan(r['main'],proposal([]),'p')
+    # Actual source control must stay registered for a known navigation edge.
+    r['main']['controls']['open']={'name':'打开主体','observations':[{'image':'crop.png','icon_description':'菜单','evidence':{'observation':'now'}}],'action_refs':[]}
+    r['main']['task_inventory']['controls']=['open']
+    s.update(working_region='menu',interactive_regions=['main'],region_path=['menu','main'])
+    base=flow.assemble_context(ROOT,r,s,'menu')
+    q=m.attach(ROOT,r,s,'menu',base)
+    assert q.get('navigation_advice') and q['navigation_path'][0]['attempt']=='a3'
+    assert '最短已知路径' in q['user_prompt']
+    assert '本轮任务：退出' not in q['user_prompt']

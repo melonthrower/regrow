@@ -213,13 +213,14 @@ def attach(root,records,state,working,base):
         functions=helper('region_functions')
         if functions.supported_tasks(region) and not functions.review_current(region) and not region.get('registration_gaps',{}).get('function_registration'):
             request=functions.request(root,region,state);request['progress']=progress;return request
-        parent=routing.parent_region(records,state,rid)
+        parent=working if working!=rid and working in records else routing.parent_region(records,state,rid)
         if not parent:q.update(action_ready=False,stage='region_complete');return q
+        navigation=flow._assemble_action_context(root,records,state,parent)
         previous=[a for a in region['actions'].values() if a.get('operation')=='back']
-        if previous and (not previous[-1].get('interactive_regions') or rid in previous[-1]['interactive_regions']):
+        if not navigation.get('navigation_path') and previous and (not previous[-1].get('interactive_regions') or rid in previous[-1]['interactive_regions']):
             q.update(action_ready=False,stage='return_blocked');return q
-        q['source']['return_to']=parent;q['allow_back']=True
-        text=f"本轮任务：退出「{region['name']}」，继续来源区块「{records[parent]['name']}」的探索。\n本区块的基础探索任务已完成。可选择明确退出入口或系统返回；实际落点由更新步确认。"
+        # An observed origin is not a reverse edge. Reuse normal route planning.
+        return navigation
     else:
         choice=helper('task_deferral').choose(records,state)
         if choice and choice['region']!=rid:

@@ -245,6 +245,15 @@ def settle_task(owner,binding,reply,attempt):
     task=owner['tasks'][name];assessment=reply.get('task_result')
     if not assessment or assessment['name']!=name or not assessment['evidence'].strip():
         raise ValueError('missing actual task outcome')
+    if (reply['action_result']['exception']=='external_app' and task.get('task_type')=='single_action'
+            and not binding.get('preparatory_action') and binding.get('region_ref',owner['id'])==owner['id']
+            and binding.get('control_ref')==task.get('control')):
+        reason='已观察到入口跳转应用外；按当前探索范围仅记录，不继续外部流程。'+reply['action_result'].get('description','')
+        task=helper('traversal_scope').record_only(task,reason,{'attempts':[attempt]})
+        task['result_evidence']=assessment['evidence']
+        if attempt not in task['attempts']:task['attempts'].append(attempt)
+        owner['tasks'][name]=task
+        return
     if assessment['status']=='done' and reply['action_result']['exception']!='none':
         raise ValueError('exception cannot verify task completion')
     if binding.get('preparatory_action') and assessment['status']=='done':

@@ -220,3 +220,8 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 0239将Help列为explore，理由“未证明必然外跳”，与用户的可能外跳排除范围矛盾。提示补充外部服务线索的判断标准与正反例，不按名称在执行器硬编码跳过。
 - 0243使用0239原截图的单次Luna验证：隐藏入口保持explore；三安装入口、反馈和Help全部record。0GUI且未将回放冒充现场；随后只对已有未执行Help任务发布范围复核快照。证据 `records/102_scope_probe_20260921/{result,applied}.json`。
 - 实跑101两轮6HTTP/2GUI：打开声音菜单、隐藏YouTube Music；后者一次列表代表项纠错后登记成功。未执行任何外部入口。
+
+## 2026-09-21 单步入口外跳直接结算范围
+- 0244点击Add new，0245正确识别文件选择器external_app，但后台因task_result.done拒绝；0246改pending才通过。0247/0248一次系统返回恢复目标应用。
+- 当前任务自身的非准备单步入口出现已观察external_app时，框架直接转record_only并关联真实Attempt，保留scope_history；不代表导入等外部流程完成，不让它留作重试入口。不适用于别的控件的导航或跨区块参数任务。
+- 验证：外跳结算、任务及入口接手22测试通过，日志 `artifacts/tmp_tests/clock_goal_20260921/external-result.log`。103实跑使用旧冻结源，尚未实机触发新结算规则；恢复返回已验证。

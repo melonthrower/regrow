@@ -60,10 +60,12 @@ def related(run,job):
 
 def context(run,job):
     records=related(run,job)
+    _,history_records,_=helper("discovery_step").load(run)
+    describe=helper("task_attempt_context").describe
     value={'区块':[{'名称':r['name'],'描述':r['description'],
                    '控件':[{'名称':c['name'],'视觉描述':c.get('icon_description') or (c.get('observations') or [{}])[-1].get('icon_description',''),'已登记动作数':len(c.get('action_refs',[]))} for c in r['controls'].values()],
                    '任务':[{'名称':n,'入口':r['controls'].get(t.get('control'),{}).get('name',r['name']),
-                            '状态':t['status'],'说明':t['reason'],'动作':t.get('action'),'类型':t.get('task_type')} for n,t in r.get('tasks',{}).items()]} for r in records.values()],
+                            '状态':t['status'],'说明':t['reason'],'动作':t.get('action'),'类型':t.get('task_type'),'尝试事实':describe(t,history_records)} for n,t in r.get('tasks',{}).items()]} for r in records.values()],
             '开放能力':['修正本轮完整提案','补充一次观察，之后回原步骤','defer：提议暂挂当前局部问题，框架确认后选择其他已登记独立任务',
                      '修订相关区块 description 或其控件 name，提供原值、新值、证据；不移动或合并对象']}
 

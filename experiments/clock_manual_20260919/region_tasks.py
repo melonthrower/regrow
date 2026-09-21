@@ -174,7 +174,7 @@ def attach(root,records,state,working,base):
         text=f"本轮路由任务：{name}\n类型：{kind}\n当前区块：{region['name']}\n任务所属区块：{records[task_region]['name']}\n目标：{task['reason']}"
         if rid==task_region and cid is not None:text+='\n入口：'+region['controls'][cid]['name']
         text+='\n每轮只执行一步；收集目标所需的参数选项、输入范围或滚动后内容，不穷举参数组合。'
-        text+='\n\n'+render(records[task_region])
+        text+='\n\n'+render(records[task_region],records)
     elif progress['complete'] and not region.get('registration_gaps'):
         functions=helper('region_functions')
         if functions.supported_tasks(region) and not functions.review_current(region) and not region.get('registration_gaps',{}).get('function_registration'):
@@ -197,12 +197,16 @@ def attach(root,records,state,working,base):
     return q
 
 
-def render(region):
+def render(region,records=None):
+    records=records if records is not None else {region["id"]:region}
+    describe=helper("task_attempt_context").describe
     lines=[region['name']+'：探索任务']
     c=coverage(region)
     for name in region.get('tasks',{}):
         status='已完成' if name in c['done'] else '仅记录' if name in c['record_only'] else '受阻' if name in c['blocked'] else '待完成'
         lines.append(f'- {name}：{status}')
+        if name not in c['record_only']:
+            lines.extend('  '+fact for fact in describe(region['tasks'][name],records))
     return '\n'.join(lines)
 
 

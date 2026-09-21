@@ -35,6 +35,18 @@ def collect(stage,q,p,records,binding=None):
             if previous and rid not in records:
                 add('unknown_region',f'/regions/{i}/previous_name',r['name'],previous,list(ctx.get('region_names',{})) if stage=='discovery' else [v['name'] for v in records.values()],'复用本轮可对应的区块名称。')
             rids.append(rid)
+        # Every submitted parent edge must form a forest, not just avoid self-parenting.
+        reported=set()
+        for start in range(len(rids)):
+            chain=[];node=start
+            while isinstance(node,int) and 0<=node<len(rids):
+                if node in chain:
+                    cycle=chain[chain.index(node):];key=frozenset(cycle)
+                    if key not in reported:
+                        reported.add(key)
+                        add('parent_cycle',f'/regions/{node}/parent_index',p['regions'][node]['name'],[p['regions'][n]['name'] for n in cycle],'无循环的父子归属','依据实际容器关系修正父级；无父容器时使用null。')
+                    break
+                chain.append(node);node=p['regions'][node].get('parent_index')
         groups={};seen={};bound={}
         for i,c in enumerate(p.get('controls',[])):
             path=f'/controls/{i}';idx=c['region_index'];name=c.get('name') or c.get('text','');previous=c.get('previous_name')

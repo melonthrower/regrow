@@ -368,3 +368,8 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 已识别当前可交互来源区块及控件，且最新观察整屏仍与投递前帧一致时，复用当前观察作为来源依据；控件仍须按历史图像及相对位置唯一匹配。该检查复用于路径第一步及后续捷径，投递前再次核验；不放宽落点确认、不自动操作未识别背景入口。路径来源旧结果沿用现有路由认可的observed_effect语义，不伪补exception字段。
 - 验证：tests/test_stepwise_navigation_shortcut.py、tests/test_stepwise_visual_backtrack.py、tests/test_stepwise_resume_route.py，25通过；日志artifacts/tmp_tests/clock_goal_20260921/fresh-nav-final2.log。新增首步测试修改前失败，覆盖缺少控件观察/画面变化拒绝。旧导航测试补齐interactive_regions状态。records/147_observed_navigation_20260921以144实际失败帧和当时0413快照匹配成功，依据current_observed_surface_and_control，0HTTP/0GUI，不改图；尚未实机投递该新分支。
 - 146实跑9HTTP/4GUI、4轮后监督暂停，进程退出：a0086开启Automatic home clock用于解除Home time zone禁用，a0087打开时区列表，0426将同类选项登记为一个代表性选择任务及滚动任务（非逐项探索）。a0088向后滚动后，0429/a0089反向滚回，理由是补全GMT−5之前范围；0429上下文仅有最近范围及动作概述，未披露0426已登记GMT−11至GMT−5枚举。此处是新的任务事实披露缺口，待修复；完整记录在records/146_after_function_dedup_20260921。
+
+## 2026-09-21 动作上下文披露已知参数事实
+
+- task_action_context补充当前任务及当前可交互区块各任务已保存的findings（描述、domain、conditions），标明历史观察不代表完整范围；不披露其他不可见区块无关任务，不增加模型字段或假定观察完毕。后台context_evidence保留对应region/task/finding来源便于追溯。
+- 验证：tests/test_stepwise_update_visibility.py、tests/test_stepwise_entry_evidence.py、tests/test_stepwise_goal_context.py，20通过，日志artifacts/tmp_tests/clock_goal_20260921/fact-context-final2.log。新披露测试修改前失败；旧runner模拟补齐只读前台查询。records/148_fact_context_20260921从真实a0088/0428快照生成上下文，包含首屏Midway/Hawaii及后续Greenland，0HTTP/0GUI，不改图。模型行为改善待后续实跑。

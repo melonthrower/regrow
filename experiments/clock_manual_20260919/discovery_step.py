@@ -79,7 +79,7 @@ def prepare(root,records,state,frame):
             controls.append({'名称':label,'历史外观':next((v.get('icon_description','') for v in reversed(c.get('observations',[])) if v.get('icon_description')),''),'视觉匹配':{'匹配说明':'未运行本轮图片匹配；仅为本工作区块历史身份候选，必须看图核对','候选位置':[]}})
     pr=Path(root)/'遍历prompt'
     files=['任务/工作区块定位.prompt' if plan['mode']=='local' else '任务/当前区块重定位.prompt',
-           '发现手册/前景与区块.prompt','发现手册/列表代表项.prompt','发现手册/身份核对.prompt',
+           '发现手册/前景与区块.prompt','发现手册/交互控件范围.prompt','发现手册/列表代表项.prompt','发现手册/身份核对.prompt',
            '发现手册/证据与坐标.prompt','发现手册/输出填写.prompt','共享/区块身份复用.prompt']
     parts=[{'path':f,'text':(pr/f).read_text()} for f in files]
     dynamic={'待继续的工作区块':records.get(state.get('working_region'),{}).get('name'),

@@ -271,7 +271,7 @@ def store_findings(task,findings,source):
         if not fact['name'].strip() or not fact['evidence'].strip():raise ValueError('parameter evidence missing')
         d=fact['domain']
         if d['type']=='enum' and not d['values']:raise ValueError('empty observed options')
-        if d['type']=='integer' and (d['min'] is None or d['max'] is None or d['min']>d['max']):raise ValueError('invalid observed range')
+        if d['type']=='integer' and d['min'] is not None and d['max'] is not None and d['min']>d['max']:raise ValueError('invalid observed range')
         evidence={**source,'evidence':fact['evidence']}
         previous=task.get('findings',{}).get(fact['name'])
         sources=list(previous.get('sources',[previous['source']])) if previous else []

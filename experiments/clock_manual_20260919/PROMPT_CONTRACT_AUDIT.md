@@ -199,3 +199,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 095实跑0207的弱候选排序仍遗漏当前Screen saver，Luna明确因候选缺少而报new，整轮5HTTP/0GUI停下。弱匹配召回不能取代工作区块记忆。
 - 全局定位优先保留本轮focus区块为待核对候选，再加入强匹配和有限弱候选；不提高匹配置信度，不直接认定在场，总数上限8不变。
 - 验证：`python -m pytest -q tests/test_stepwise_region_recall.py tests/test_local_region_discovery.py tests/test_stepwise_screen_coordinates.py`，9通过，日志 `artifacts/tmp_tests/clock_goal_20260921/recall-focus-final.log`。该补充尚待实跑。
+
+## 2026-09-21 静态项与未知参数范围
+- 098实跑0216遗漏已登记静态标题触发coverage纠错；0217又被后台integer上下限非空约束拒绝，0218清空所有findings才通过。随后0219点击加号、0220观察7:00→7:15并完成代表性任务；共5HTTP/1GUI。
+- 新共享交互控件范围prompt接发现与更新：纯装饰标题属于区块描述，具有交互线索但功能未知的对象仍登记。旧静态项用record覆盖，不派发点击。
+- integer未知min/max按原schema允许null，仅已知倒置范围拒绝，不强迫模型虚构范围或删去所有观察事实。
+- 验证：参数、任务、纠错及发现相关28测试通过；发现/更新提示组装24测试通过。日志 `artifacts/tmp_tests/clock_goal_20260921/{parameter-contract,static-contract}.log`。新提示效果尚待实跑。

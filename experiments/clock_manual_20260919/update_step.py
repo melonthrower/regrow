@@ -18,6 +18,7 @@ def build_update_request(root, dynamic, screenshots):
     spec=importlib.util.spec_from_file_location('region_identity',Path(__file__).with_name('region_identity.py'));identity=importlib.util.module_from_spec(spec);spec.loader.exec_module(identity)
     identity.extend_schema(schema)
     parts.append({'path':'共享/区块身份复用.prompt','text':(pr/'共享/区块身份复用.prompt').read_text()})
+    parts.append({'path':'发现手册/交互控件范围.prompt','text':(pr/'发现手册/交互控件范围.prompt').read_text()})
     parts.append({'path':'发现手册/列表代表项.prompt','text':(pr/'发现手册/列表代表项.prompt').read_text()})
     field=schema['properties']['action_result']
     field['properties']['exception']['enum']=['none','blocking_popup','unexpected_exit','external_app','unclassified']

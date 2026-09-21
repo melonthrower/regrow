@@ -29,6 +29,7 @@ def schema(root,mode):
     value['required'].append('focus_presence')
     value['properties']['controls']['maxItems']=8 if mode=='local' else 0
     if mode=='local':value['properties']['regions']['maxItems']=1
+    registration().sibling('region_identity').extend_schema(value)
     return registration().sibling('control_records').extend_schema(value)
 
 
@@ -79,7 +80,7 @@ def prepare(root,records,state,frame):
     pr=Path(root)/'遍历prompt'
     files=['任务/工作区块定位.prompt' if plan['mode']=='local' else '任务/当前区块重定位.prompt',
            '发现手册/前景与区块.prompt','发现手册/列表代表项.prompt','发现手册/身份核对.prompt',
-           '发现手册/证据与坐标.prompt','发现手册/输出填写.prompt']
+           '发现手册/证据与坐标.prompt','发现手册/输出填写.prompt','共享/区块身份复用.prompt']
     parts=[{'path':f,'text':(pr/f).read_text()} for f in files]
     dynamic={'待继续的工作区块':records.get(state.get('working_region'),{}).get('name'),
              '本轮定位区块':records.get(focus,{}).get('name'),'程序匹配候选':candidates,'本轮局部控件':controls,
@@ -176,6 +177,9 @@ def commit(root, run, call_ref):
         def expand(records,state,snapshot,temp):
             state.update(discovery_mode='relocate',reason='local_position_unconfirmed',interactive_regions=[],observation=None)
         return publish(run,'expand-discovery-'+call_ref,expand)
+    request,reply,audit=reg.sibling('region_identity').prepare(run,request,reply)
+    ctx=request['discovery_context']
+    if audit:reg.write_json(call/'visual_identity.json',{'matches':audit,'effective_candidate':reply})
     reg.sibling('registration_diagnostics').check('discovery',{**request,'response_schema':schema(root,ctx['mode'])},reply,known)
     validate_identity(reply)
     for r in reply['regions']:

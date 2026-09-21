@@ -127,6 +127,7 @@ def new_region(ref, name, description=''):
 
 def region_observation(proposal, evidence, image=None):
     return {'description':proposal.get('description',''), 'reason':proposal.get('reason',''),
+            'controls_complete':proposal.get('controls_complete',False),
             'image':image, 'evidence':deepcopy(evidence)}
 
 

@@ -6,7 +6,7 @@ from tests.test_stepwise_region_tasks import tasks
 
 
 def case(tmp_path):
-    m=tasks().helper('update_region_matching')
+    m=tasks().helper('region_identity')
     pixels=np.random.default_rng(4).integers(0,256,(80,100,3),dtype=np.uint8)
     Image.fromarray(pixels).save(tmp_path/'region.png')
     frame=np.zeros((260,300,3),dtype=np.uint8);frame[140:220,170:270]=pixels

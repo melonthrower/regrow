@@ -1,0 +1,163 @@
+"""Shared discovery/update Region identity matching; screen placement is not identity."""
+from copy import deepcopy
+from pathlib import Path
+import importlib.util
+import numpy as np
+from PIL import Image
+
+
+def matcher():
+    spec=importlib.util.spec_from_file_location('update_image_match',Path(__file__).with_name('image_match.py'))
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module);return module
+
+
+def templates(records,snapshot):
+    for rid,region in records.items():
+        seen=set()
+        for observation in reversed(region.get('observations',[])):
+            path=observation.get('image')
+            if not path:continue
+            path=(Path(snapshot)/'regions'/rid/path).resolve()
+            if path in seen or not path.is_file():continue
+            seen.add(path)
+            with Image.open(path) as image:pixels=np.asarray(image.convert('RGB'))
+            yield rid,region,path,pixels
+
+
+def candidates(records,snapshot,frame):
+    """Existing visual matcher recalls crops anywhere in the new screenshot."""
+    match=matcher();hits={}
+    for rid,region,path,_ in templates(records,snapshot):
+        if rid in hits:continue
+        result=match.locate(path,frame)
+        if result.get('accepted'):
+            hits[rid]={'name':region['name'],'bbox':result['box'],'score':result['score']}
+    return list(hits.values())
+
+
+def normalize(records,snapshot,frame,reply):
+    """Resolve unique identity from pixels or complete, corroborated inventories.
+
+    Approximate crops alone remain model evidence, not identity decisions.
+    Raw model output is never edited. Crop positions are used only to extract
+    the currently observed region, not compared with historical coordinates.
+    """
+    normalized=deepcopy(reply);audit=[]
+    if not frame or not Path(frame).is_file() or not reply.get('regions'):return normalized,audit
+    known=list(templates(records,snapshot))
+    if not known:return normalized,audit
+    with Image.open(frame) as image:scene=image.convert('RGB')
+    for index,proposal in enumerate(normalized['regions']):
+        if proposal.get('previous_name') or not isinstance(proposal.get('bbox'),dict):continue
+        box=proposal['bbox']
+        if not all(k in box for k in ('left','top','right','bottom')):continue
+        crop=np.asarray(scene.crop(tuple(box[k] for k in ('left','top','right','bottom'))))
+        matches={rid for rid,_,_,pixels in known if np.array_equal(pixels,crop)}
+        evidence='identical_region_pixels'
+        if not matches and proposal.get('controls_complete') is True:
+            matches=control_matches(records,snapshot,known,crop,proposal,normalized.get('controls',[]),index)
+            evidence='complete_controls_and_region_appearance'
+        if not matches:continue
+        if len(matches)!=1:
+            audit.append({'proposal':index,'status':'ambiguous','regions':sorted(matches)});continue
+        rid=matches.pop();region=records[rid]
+        # The public schema remains names-only. Duplicate names need the existing
+        # correction path, rather than inventing an ambiguous previous_name.
+        if sum(r['name']==region['name'] for r in records.values())!=1:continue
+        proposal['previous_name']=region['name'];proposal['name']=region['name']
+        if 'identity' in proposal:
+            proposal.update(identity='same',identity_evidence=evidence)
+        for control in normalized.get('controls',[]):
+            if control.get('region_index')!=index or control.get('previous_name'):continue
+            same=[c for c in region['controls'].values() if c['name']==control.get('name')]
+            if len(same)==1:
+                control['previous_name']=same[0]['name']
+                if 'identity' in control:control.update(identity='same',identity_evidence=evidence)
+        audit.append({'proposal':index,'status':'reused','region':rid,'evidence':evidence})
+    return normalized,audit
+
+
+def for_request(run,request,reply):
+    spec=importlib.util.spec_from_file_location('update_discovery',Path(__file__).with_name('discovery_step.py'))
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    snapshot,records,_=module.load(run)
+    images=request.get('screenshots',[])
+    return normalize(records,snapshot,Path(run)/images[-1] if images else None,reply)
+
+
+def extend_schema(schema):
+    schema['properties']['regions']['items']['properties']['controls_complete']={
+        'type':'boolean','description':'本次已列出该区块全部可见控件，非增量、非局部批次；未确认时false'}
+    return schema
+
+
+def signature(control,observation=None):
+    observation=observation or control
+    return (control.get('name',''),observation.get('text',''),
+            observation.get('icon_appearance',observation.get('icon_description','')))
+
+
+def control_matches(records,snapshot,known,crop,proposal,controls,index):
+    """Complete control sets plus regional appearance; no absolute positions.
+
+    Completeness is explicit, never inferred from an empty/partial model list.
+    Region appearance is supporting evidence so shared OK/Cancel labels alone
+    do not equate unrelated dialogs. Approximate identity remains conservative.
+    """
+    current=[c for c in controls if c.get('region_index')==index]
+    if not current or any(c.get('list_group') for c in current):return set()
+    signatures=[signature(c) for c in current]
+    if len(set(signatures))!=len(signatures):return set()
+    match=matcher();hits=set()
+    for rid,region,path,pixels in known:
+        observations=[o for o in region.get('observations',[]) if o.get('controls_complete') is True
+                      and (Path(snapshot)/'regions'/rid/o.get('image','')).resolve()==path]
+        if not observations:continue
+        call=observations[-1].get('evidence',{}).get('source_call')
+        old=[]
+        for c in region.get('controls',{}).values():
+            obs=next((o for o in reversed(c.get('observations',[])) if o.get('evidence',{}).get('source_call')==call),None)
+            if obs is not None:old.append((c,obs))
+        if sorted(signature(c,o) for c,o in old)!=sorted(signatures):continue
+        # Same region proportions and structure, allowing rendering/state changes.
+        if pixels.shape!=crop.shape:continue
+        result=match._search(pixels,crop)
+        if not result.get('accepted'):continue
+        # Verify the relative arrangement of corresponding controls using saved
+        # crops, so an unordered bag of shared labels does not establish identity.
+        consistent=True
+        box=proposal['bbox'];height,width=crop.shape[:2]
+        for control in current:
+            c,obs=next((c,o) for c,o in old if signature(c,o)==signature(control))
+            old_path=Path(snapshot)/'regions'/rid/obs.get('image','')
+            current_box=control.get('bbox')
+            if not old_path.is_file() or not current_box:consistent=False;break
+            with Image.open(old_path) as image:template=np.asarray(image.convert('RGB'))
+            position=match._search(template,pixels)
+            if not position.get('accepted'):consistent=False;break
+            l,t,r,b=position['box']
+            cx=(current_box['left']+current_box['right'])/2-box['left']
+            cy=(current_box['top']+current_box['bottom'])/2-box['top']
+            if abs(cx-(l+r)/2)>width*.05 or abs(cy-(t+b)/2)>height*.05:consistent=False;break
+        if consistent:hits.add(rid)
+    return hits
+
+
+def prepare(run,request,reply):
+    """Return derived input/candidate plus audit; never mutate the saved reply."""
+    request=deepcopy(request)
+    normalized,audit=for_request(run,request,reply)
+    ctx=request.get('discovery_context')
+    if ctx is not None:
+        spec=importlib.util.spec_from_file_location('identity_discovery',Path(__file__).with_name('discovery_step.py'))
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        _,records,_=module.load(run)
+        for hit in audit:
+            if hit['status']!='reused':continue
+            rid=hit['region'];region=records[rid]
+            ctx['region_names'][region['name']]=rid
+            for control in normalized.get('controls',[]):
+                if control.get('region_index')!=hit['proposal'] or not control.get('previous_name'):continue
+                ids=[cid for cid,c in region['controls'].items() if c['name']==control['previous_name']]
+                if len(ids)==1:ctx['control_names'][control['previous_name']]=ids[0]
+    return request,normalized,audit

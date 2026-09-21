@@ -115,3 +115,11 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - Clock 的 `r0010` 合并回 `r0003`，五项控件引用同步映射、跳转去重；新快照保存修复依据，旧快照和原回复全部保留。证据：`records/083_menu_visual_reuse_20260921/`。本轮没有模型或 GUI 动作；用实际 0166 回复/截图回放登记并检查实时图网页。
 - 不需要重启模拟器、应用或图服务。图读取新快照；当前停止状态下下次启动遍历进程加载新代码。已经运行中的遍历进程需要先暂停再启动，才会加载代码更新。
 - 验证：`python -m pytest -q tests/test_stepwise_update_region_matching.py tests/test_region_registration.py tests/test_stepwise_update_visibility.py tests/test_shared_step_repair.py tests/test_stepwise_pipeline_unblock.py --basetemp artifacts/tmp_tests/update_region_matching_20260921/pytest_final`：59 passed。真实浏览器检查9节点/17条边，控件、跳转、图片加载正常；未启动新一轮 GUI 遍历。
+
+## 2026-09-21 发现与更新共用身份登记
+
+- 将 `update_region_matching.py` 收拢为 `region_identity.py`。发现/更新的接受校验与正式提交均调用同一归一化逻辑。发现步自动匹配成功时，同步建立派生候选引用并将identity改为same；原始请求/回复不覆盖。两步都保存 `visual_identity.json`。
+- 自动复用的第二种证据：两次均明确完整的可见控件清单，文字/图标/名称集合一一对应，并由既有视觉算法确认区块外观及控件相对布局。整屏绝对位置不是条件。仅同名按钮、局部批次、代表项、未知完整性、不同布局不能自动合并；普通近似候选仍由Luna判断。
+- 两步共用 `共享/区块身份复用.prompt`。区块可选字段 `controls_complete` 默认false，写入对应观察；不会从控件数量或空清单推断完整性，也不把旧记录追认为完整。此标记不是探索任务完成状态。
+- 旧记录仍可按像素匹配复用。控件集合分支需要后续真实完整观察，不能靠补写历史标记激活。原始历史与当前图本轮均不变；没有新增模型调用或设备动作。
+- 验证：共享身份、原更新匹配、恢复发现、局部发现、登记、纠错、更新可见性、发现派发与手册共9组测试72 passed（命令与日志 `artifacts/tmp_tests/shared_region_identity_20260921/final.log`）；实际Clock 0166截图/回复离线回放复用菜单及五控件，见 `records/084_shared_region_identity_20260921/`。未执行新Luna调用或GUI遍历。

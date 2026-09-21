@@ -55,17 +55,23 @@ def _run_step(root,run,out):
             write_json(out/'result.json',{'status':'updated','calls':calls,'attempt':attempt,'gui_actions':0})
             transport.account['status']='paused_after_update';transport.save();return
         else:raise step_repair.Paused('execution_unconfirmed','已有动作投递记录，但结算证据尚不齐全；禁止重复执行')
-    if discovery_step.load(run)[2].get('next_action_mode') in ('recover','recover_scope','review_result'):
+    def route_recovery():
+        if discovery_step.load(run)[2].get('next_action_mode') not in ('recover','recover_scope','review_result'):
+            return False
         result=recover_loop.run(root,transport,out,call,repair=repair)
         write_json(out/'result.json',{**result,'calls':calls})
-        transport.account['status']=result['status'];transport.save();return
+        transport.account['status']=result['status'];transport.save()
+        return True
+    if route_recovery():return
     if discovery_step.load(run)[2].get('next_action_mode')=='discover':
         discovery_step.run_stage(root,run,call,repair=repair)
+        if route_recovery():return
     q=current()
     if q['stage']=='task_proposal':
         repair.perform('task_proposal',q)
         if discovery_step.load(run)[2].get('next_action_mode')=='discover':
             discovery_step.run_stage(root,run,call,repair=repair)
+            if route_recovery():return
         q=current()
         if q['stage']=='task_proposal':
             write_json(out/'result.json',{'status':'task_proposal','calls':calls,'gui_actions':0})

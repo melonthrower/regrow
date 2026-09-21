@@ -462,3 +462,10 @@ repair_stages.context和visual_choices.describe披露同一目标观察；正常
 当前组装入口见遍历prompt/README.md。只重组固定指令及模块引用，不改变动作空间、输出schema、登记路由、预算或回执边界。初次assemble/01清单是历史实验入口，当前发现由discovery_step驱动；旧片段和用户未提交改动不擅自删除。任务提出及功能目录仍为已有独立调用，本次不重写它们的接口。
 
 47项聚焦离线测试通过，包含动作目标、更新异常路由、恢复、纠错和发现相邻合同；两处Python入口静态编译通过。用0082/0087/0060/0025/0088保存请求组装五份完整阅读稿，schema逐一相同。0新增HTTP、0GUI，未声称模型遵循或当前阻塞已解决。日志见artifacts/tmp_tests/all_manual_20260921/final.log；实际组装稿、schema对照、冻结源及说明见records/061_pipeline_manuals_20260921_01。
+
+
+## 发现后异常分流修正（2026-09-21）
+
+四应用批次063中，Markor首次发现正确登记blocking_popup且无业务区块，但run_task_step只在发现之前检查恢复状态，随后组装普通动作上下文，触发records[None]。运行器现在复用同一恢复分流函数，在首次发现及任务清点触发的补发现结束后重新检查已提交的next_action_mode；recover/recover_scope/review_result交给已有恢复循环，普通动作不抢先组装。恢复后的重新发现及原单轮预算沿用现有实现。
+
+验证：test_stepwise_discovery_dispatch.py四个用例在修正前均因错误组装普通上下文失败；修正后连同test_recovery_discovery.py、test_unified_stepwise_recovery.py共19项通过。日志：artifacts/tmp_tests/discovery_recovery_20260921/。仅离线验证，未新增模型调用或设备动作；063现场及冻结源保持原样。

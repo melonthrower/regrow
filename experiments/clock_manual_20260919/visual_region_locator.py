@@ -78,15 +78,20 @@ def plan(records,focus,frame,*,force_relocate=False,required_control=None,offset
   controls=[{'control':cid,'match':match(image(records[focus]['controls'][cid]),surface)} for cid in chosen]
   return {'mode':'local','focus':focus,'focus_status':'candidate','regions':[local],'controls':controls,'next_offset':offset+len(chosen),
           'unchecked_controls':max(0,len(ids)-offset-len(chosen)),'attempts':attempts}
- candidates=[];weak=[]
+ candidates=[];weak=[];focus_candidate=None
  for rid in records:
   candidate=local if local and rid==focus else region(rid)
+  if rid==focus:focus_candidate=candidate
   if candidate['strong'] or candidate['anchors']:candidates.append(candidate)
   elif 'score' in candidate['whole']:weak.append(candidate)
  candidates.sort(key=lambda c:(not c['strong'],-c['whole'].get('score',0)))
  # Failed exact positioning is not evidence of a new identity. Recall a small
  # ranked set for model verification, without promoting it to a visual match.
  weak.sort(key=lambda c:-c['whole'].get('score',0))
+ if focus_candidate:
+  candidates=[c for c in candidates if c['region']!=focus]
+  candidates.insert(0,focus_candidate)
+ weak=[c for c in weak if c['region']!=focus]
  candidates.extend(weak[:min(3,max(0,CANDIDATES-len(candidates)))])
  return {'mode':'relocate','focus':focus,'focus_status':'unconfirmed','regions':candidates[:CANDIDATES],
          'controls':[],'omitted_candidates':max(0,len(candidates)-CANDIDATES),'attempts':attempts}

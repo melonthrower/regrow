@@ -194,3 +194,8 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 0204使用原a0029前后图和执行器核查说明完成旧wait登记；未重做动作。093/settled.json保留结算结果。094实跑0205正确选择back，却被屏保时间/位置变化的整屏检查拒绝。
 - 返回无点坐标：动作轮开始读取Android前景窗口身份，投递前同一窗口时允许动态像素变化；窗口变化拒绝，无法获取窗口身份沿原视觉检查。普通坐标动作定位核验、历史视觉回溯均不改变。
 - 验证：`python -m pytest -q tests/test_stepwise_review_fixes.py tests/test_stepwise_task_loop_handoff.py`，10通过，日志 `artifacts/tmp_tests/clock_goal_20260921/back-window.log`。095正在单步实机验证，尚未声称退出成功。
+
+## 2026-09-21 工作区块始终参与身份核对
+- 095实跑0207的弱候选排序仍遗漏当前Screen saver，Luna明确因候选缺少而报new，整轮5HTTP/0GUI停下。弱匹配召回不能取代工作区块记忆。
+- 全局定位优先保留本轮focus区块为待核对候选，再加入强匹配和有限弱候选；不提高匹配置信度，不直接认定在场，总数上限8不变。
+- 验证：`python -m pytest -q tests/test_stepwise_region_recall.py tests/test_local_region_discovery.py tests/test_stepwise_screen_coordinates.py`，9通过，日志 `artifacts/tmp_tests/clock_goal_20260921/recall-focus-final.log`。该补充尚待实跑。

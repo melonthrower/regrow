@@ -373,3 +373,4 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 
 - task_action_context补充当前任务及当前可交互区块各任务已保存的findings（描述、domain、conditions），标明历史观察不代表完整范围；不披露其他不可见区块无关任务，不增加模型字段或假定观察完毕。后台context_evidence保留对应region/task/finding来源便于追溯。
 - 验证：tests/test_stepwise_update_visibility.py、tests/test_stepwise_entry_evidence.py、tests/test_stepwise_goal_context.py，20通过，日志artifacts/tmp_tests/clock_goal_20260921/fact-context-final2.log。新披露测试修改前失败；旧runner模拟补齐只读前台查询。records/148_fact_context_20260921从真实a0088/0428快照生成上下文，包含首屏Midway/Hawaii及后续Greenland，0HTTP/0GUI，不改图。模型行为改善待后续实跑。
+- 149实跑4HTTP/2GUI、2轮后监督暂停并确认进程退出：0431/a0090选择Pacific Time，0432观察设置值更新并结算子区块代表性选择任务；父参数任务却以未确认完整枚举保持pending，0433/a0091再次打开选择器，0434登记返回列表。补历史已接入真实动作请求，但不能据此宣称消除重复：同类列表滚动已有代表性终止规则，父参数任务的非穷举完成边界仍缺失，下一步需统一该规则。证据records/149_after_fact_context_20260921。

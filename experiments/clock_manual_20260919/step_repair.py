@@ -58,7 +58,7 @@ def request(root,job,context):
           'required':['region','control','field','before','after','evidence'],'additionalProperties':False}
     fields={'reason':{'type':'string'},'resolution':{'type':'string','enum':['revise','observe','edit_record','defer','blocked']},
             'proposal':{'anyOf':[deepcopy(original['response_schema']),{'type':'null'}]},
-            'record_edit':{'anyOf':[edit,{'type':'null'}]}}
+            'record_edit':{'anyOf':[edit,{'type':'array','items':edit},{'type':'null'}]}}
     schema={'type':'object','properties':fields,'required':list(fields),'additionalProperties':False}
     dynamic={'失败步骤':job['stage'],'原任务要求':original['system_prompt'],'原动态上下文':original['user_prompt'],
              '相关记录与可用能力':context,'被拒绝回复':job.get('candidate'),'具体校验错误':job.get('error'),

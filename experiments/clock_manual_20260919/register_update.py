@@ -252,6 +252,7 @@ def materialize_regions(records, reply, call_ref, observation):
         raise ValueError('same Region reported twice')
     for i,p in enumerate(reply['regions']):
         records[region_refs[i]]['parent_region'] = region_refs[p['parent_index']] if p['parent_index'] is not None else None
+    sibling('control_records').validate(reply['controls'])
     for i,p in enumerate(reply['controls']):
         if not 0<=p['region_index']<len(region_refs):raise ValueError('invalid control owner index')
         r=records[region_refs[p['region_index']]]
@@ -261,6 +262,7 @@ def materialize_regions(records, reply, call_ref, observation):
             ref=f'c{next_c:04d}';next_c+=1
         c=r['controls'].setdefault(ref,{'name':flow.control_name(p),'observations':[],'action_refs':[]})
         c['name']=flow.control_name(p)
+        if 'list_group' in p:c['list_group']=p['list_group']
         c['observations'].append(flow.control_observation(p,{'source_call':call_ref,
             'source_field':f'/controls/{i}','observation':observation}))
 

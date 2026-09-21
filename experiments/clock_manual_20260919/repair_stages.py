@@ -29,7 +29,9 @@ def accept(root,run,job):
         jsonschema.validate(proposal,q['response_schema']);helper('action_commands').validate(proposal)
         binding=helper('stepwise_flow').bind_action_target(q,proposal)
         if binding['status'] not in ('matched','no_action'):raise ValueError('动作绑定失败：'+binding.get('reason',binding['status']))
-        if binding['status']=='matched':helper('action_commands').commands(proposal)
+        if binding['status']=='matched':
+            helper('action_commands').commands(proposal)
+            helper('attempt_guard').check(run,helper('discovery_step').load(run)[1],binding,proposal,(q.get('screenshots') or q.get('image_refs') or [None])[0])
         return {'binding':binding,'proposal':proposal,'request':q,'call':ref}
     raise RuntimeError('Unknown acceptance stage: '+stage)
 
@@ -104,24 +106,39 @@ def refresh(root,run,job):
 
 
 def edit_record(root,run,job,edit):
-    if not edit['evidence'].strip() or not edit['after'].strip():raise ValueError('记录修订需要非空内容和证据')
+    edits=edit if isinstance(edit,list) else [edit]
+    if not edits:raise ValueError('empty record edits')
     if not (job['request'].get('screenshots') or job.get('supplements')):raise ValueError('无图像依据时不开放视觉记录修订')
-    records=related(run,job)
-    matches=[rid for rid,r in records.items() if r['name']==edit['region']]
-    if len(matches)!=1:raise ValueError('修订区块不在本轮范围或名称有歧义')
-    rid=matches[0];control=None
-    if edit['control']:
-        names=[cid for cid,c in records[rid]['controls'].items() if c['name']==edit['control']]
-        if len(names)!=1 or edit['field']!='name':raise ValueError('控件只允许唯一目标的名称修订')
-        control=names[0]
-        if any(cid!=control and c['name']==edit['after'] for cid,c in helper('discovery_step').load(run)[1][rid]['controls'].items()):raise ValueError('修订会产生重复控件名称')
-    elif edit['field']!='description':raise ValueError('区块只允许描述修订')
+    allowed=related(run,job)
     def mutate(records,state,snapshot,temp):
-        target=records[rid]['controls'][control] if control else records[rid]
-        if target[edit['field']]!=edit['before']:raise ValueError('修订原值已变化')
-        target[edit['field']]=edit['after']
-        # IDs, task owners, actions, receipts and transition references remain intact.
-        helper('register_update').write_json(temp/'record_revision.json',{'source_call':job['call'],'edit':edit,'region':rid,'control':control})
+        for item in edits:
+            if not item['evidence'].strip():raise ValueError('记录修订需要证据')
+            matches=[rid for rid,r in allowed.items() if r['name']==item['region']]
+            if len(matches)!=1:raise ValueError('修订区块不在本轮范围或名称有歧义')
+            rid=matches[0];r=records[rid];field=item['field']
+            names=[cid for cid,c in r['controls'].items() if c['name']==item['control']]
+            if any(cid not in allowed[rid]['controls'] for cid in names):raise ValueError('控件不在本轮修订范围')
+            if field=='merge_into':
+                targets=[cid for cid,c in r['controls'].items() if c['name']==item['after']]
+                if any(cid not in allowed[rid]['controls'] for cid in targets):raise ValueError('合并目标不在本轮修订范围')
+                if not names or not targets or item['before']!=item['control']:raise ValueError('merge source/target mismatch')
+                if len(targets)>1 and item['control']!=item['after']:raise ValueError('merge destination ambiguous')
+                helper('control_records').merge(records,state,rid,[cid for cid in names if cid!=targets[0]],targets[0])
+            elif field=='remove':
+                if len(names)!=1 or item['before']!=item['control']:raise ValueError('remove source ambiguous')
+                helper('control_records').remove(records,state,rid,names[0])
+            else:
+                if not item['after'].strip():raise ValueError('记录修订内容不能为空')
+                if item['control']:
+                    if len(names)!=1 or field!='name':raise ValueError('控件名称修订需要唯一目标')
+                    if any(cid!=names[0] and c['name']==item['after'] for cid,c in r['controls'].items()):raise ValueError('修订会产生重复控件名称')
+                    target=r['controls'][names[0]]
+                else:
+                    if field!='description':raise ValueError('区块只允许描述修订')
+                    target=r
+                if target[field]!=item['before']:raise ValueError('修订原值已变化')
+                target[field]=item['after']
+        helper('register_update').write_json(temp/'record_revision.json',{'source_call':job['call'],'edit':edit})
     helper('discovery_step').publish(run,'record-revision-'+job['call'],mutate)
 
 

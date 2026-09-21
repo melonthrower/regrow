@@ -337,6 +337,7 @@ def test_parameter_update_keeps_task_owner_separate_from_action_owner(tmp_path):
     r['exploration_update']['entry_name']='Value'
     r['task_result']={'name':'了解标签','status':'done','evidence':'文本字段接受输入','findings':[{'name':'标签','description':'自由文本输入','domain':{'type':'text','values':[],'min':None,'max':None},'conditions':[],'evidence':'before/after input'}]}
     r['action_result']['recovery_handoff']=''
+    for c in r['controls']:c.update(name=c['previous_name'],list_group='')
     request=m.sibling('update_step').build_update_request(ROOT,{'本轮探索任务':'了解标签'},['action_attempts/a2/before.png','action_attempts/a2/after.png'])
     (call/'request.json').write_text(json.dumps(request));(call/'response.schema.json').write_text(json.dumps(request['response_schema']));(call/'response.json').write_text(json.dumps(r))
     pointer=m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')

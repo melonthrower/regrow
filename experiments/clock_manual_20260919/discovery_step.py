@@ -29,7 +29,7 @@ def schema(root,mode):
     value['required'].append('focus_presence')
     value['properties']['controls']['maxItems']=8 if mode=='local' else 0
     if mode=='local':value['properties']['regions']['maxItems']=1
-    return value
+    return registration().sibling('control_records').extend_schema(value)
 
 
 def validate_identity(reply):
@@ -71,14 +71,14 @@ def prepare(root,records,state,frame):
                 '视觉匹配':match_context(item['match'])})
     pr=Path(root)/'遍历prompt'
     files=['任务/工作区块定位.prompt' if plan['mode']=='local' else '任务/当前区块重定位.prompt',
-           '发现手册/前景与区块.prompt','发现手册/身份核对.prompt',
+           '发现手册/前景与区块.prompt','发现手册/列表代表项.prompt','发现手册/身份核对.prompt',
            '发现手册/证据与坐标.prompt','发现手册/输出填写.prompt']
     parts=[{'path':f,'text':(pr/f).read_text()} for f in files]
     dynamic={'待继续的工作区块':records.get(state.get('working_region'),{}).get('name'),
              '本轮定位区块':records.get(focus,{}).get('name'),'程序匹配候选':candidates,'本轮局部控件':controls,
              '未检查范围':'其他区块控件未枚举；本轮局部控件也不代表完整清单。',
              '省略的候选数量':plan.get('omitted_candidates',0)}
-    response_schema=schema(root,plan['mode'])
+    response_schema=reg.sibling('control_records').extend_schema(schema(root,plan['mode']),required=True)
     response_schema['properties']['foreground']['required']+=['exception','recovery_handoff']
     response_schema['properties']['foreground']['properties']['exception']['enum']=['none','blocking_popup','unexpected_exit','external_app','unclassified']
     return {'pipeline_step':'discovery','role':'observation','stage':'discovery','system_prompt':'\n\n'.join(p['text'] for p in parts),

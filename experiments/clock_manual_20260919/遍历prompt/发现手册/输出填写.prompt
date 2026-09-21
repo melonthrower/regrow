@@ -25,6 +25,7 @@
 | 字段 | 填写内容 |
 | --- | --- |
 | region_index | 直接所属区块在本次regions中的位置，从0开始 |
+| name / list_group | 稳定功能名称 / 列表交互类型；非列表填空字符串；具体可见数据写text |
 | text / icon_appearance | 可见文字 / 图标形状或外观；没有则填空字符串 |
 | state | 当前可见状态，例如选中、禁用、空值，不把操作推测写成状态 |
 | possible_operation | 可能执行的功能；尚未验证时明确使用“可能” |

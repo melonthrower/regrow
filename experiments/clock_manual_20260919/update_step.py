@@ -10,6 +10,10 @@ def build_update_request(root, dynamic, screenshots):
     stage = json.loads((pr / '流程/03_结果核对.json').read_text())
     parts = [{'path':p, 'text':(pr / p).read_text()} for p in stage['parts']]
     schema=json.loads((pr / stage['schema']).read_text())
+    import importlib.util
+    spec=importlib.util.spec_from_file_location('control_records',Path(__file__).with_name('control_records.py'));control_records=importlib.util.module_from_spec(spec);spec.loader.exec_module(control_records)
+    control_records.extend_schema(schema,required=True)
+    parts.append({'path':'发现手册/列表代表项.prompt','text':(pr/'发现手册/列表代表项.prompt').read_text()})
     field=schema['properties']['action_result']
     field['properties']['exception']['enum']=['none','blocking_popup','unexpected_exit','external_app','unclassified']
     field['required']=list(dict.fromkeys(field['required']+['recovery_handoff']))

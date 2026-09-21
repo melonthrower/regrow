@@ -138,7 +138,7 @@ def control_observation(proposal, evidence, image=None, icon_image=None):
 
 
 def control_name(proposal):
-    return proposal.get('text') or proposal.get('icon_appearance') or '未命名控件'
+    return proposal.get('name') or proposal.get('text') or proposal.get('icon_appearance') or '未命名控件'
 
 
 def action_record(edge):
@@ -482,9 +482,10 @@ def assemble_current_context(root, run, region_ref=None):
     if state['observation'].get('image'):
         state['observation']['image']=str((run/state['observation']['image']).resolve())
     import importlib.util
-    nav_spec=importlib.util.spec_from_file_location('visual_backtrack',Path(__file__).with_name('visual_backtrack.py'))
-    navigation=importlib.util.module_from_spec(nav_spec);nav_spec.loader.exec_module(navigation)
-    navigation.project(records,state)
+    if state.get('visual_navigation'):
+        nav_spec=importlib.util.spec_from_file_location('visual_backtrack',Path(__file__).with_name('visual_backtrack.py'))
+        navigation=importlib.util.module_from_spec(nav_spec);nav_spec.loader.exec_module(navigation)
+        navigation.project(records,state)
     result=assemble_context(root,records,state,region_ref)
     import importlib.util
     spec=importlib.util.spec_from_file_location('region_tasks',Path(__file__).with_name('region_tasks.py'))

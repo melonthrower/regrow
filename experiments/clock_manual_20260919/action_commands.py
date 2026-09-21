@@ -58,6 +58,7 @@ def execute(transport,proposal,folder):
     def save(name,data):(folder/name).write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n')
     save('dispatch.json',{'action':proposal,'commands':argv,'status':'dispatching'})
     receipts=[]
+    if proposal['action']=='input_text':transport.screenshot(folder/'before_focus.png')
     if proposal['action']=='wait':time.sleep(2)
     for command in argv:
         transport.account['gui_started']+=1;transport.save()
@@ -68,5 +69,14 @@ def execute(transport,proposal,folder):
             save('receipt.json',{'exit_code':None,'semantic_result':'unverified'});raise
         receipts.append(receipt);save('command_receipts.json',receipts)
         if receipt['exit_code']!=0:break
+        if proposal['action']=='input_text' and len(receipts)==1:
+            time.sleep(2)
+            transport.screenshot(folder/'after_focus.png')
+            from visual_backtrack import same_surface
+            if not same_surface(folder/'before_focus.png',folder/'after_focus.png'):
+                result={**receipt,'semantic_result':'focus_changed_surface','text_delivered':False,
+                        'description':'点击后界面发生变化，尚未发送文本；先在新界面定位实际输入对象'}
+                save('receipt.json',result);return result
     receipt={**(receipts[-1] if receipts else {'exit_code':0}),'semantic_result':'unverified'}
+    if proposal['action']=='input_text':receipt['text_delivered']=len(receipts)==2 and receipt['exit_code']==0
     save('receipt.json',receipt);return receipt

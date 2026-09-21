@@ -275,9 +275,14 @@ def store_findings(task,findings,source):
         evidence={**source,'evidence':fact['evidence']}
         previous=task.get('findings',{}).get(fact['name'])
         sources=list(previous.get('sources',[previous['source']])) if previous else []
-        if previous and (previous['domain']['type']!=d['type'] or previous['conditions']!=fact['conditions']):
-            raise ValueError('different parameter conditions need separate fact names')
-        if previous and d['type']=='enum':
+        if previous and previous['domain']['type']!=d['type']:
+            raise ValueError('参数类型冲突：任务「'+str(source.get('task',''))+'」事实「'+fact['name']+'」从'+previous['domain']['type']+'变为'+d['type']+'；不同参数应使用不同事实名称')
+        if previous and previous['conditions']==fact['conditions'] and d['type']=='enum':
             d={**d,'values':list(dict.fromkeys(previous['domain']['values']+d['values']))}
         if evidence not in sources:sources.append(evidence)
-        task.setdefault('findings',{})[fact['name']]={**fact,'domain':d,'source':evidence,'sources':sources}
+        observations=list(previous.get('observations',[])) if previous else []
+        if previous and not observations:
+            observations.append({k:previous[k] for k in ('description','domain','conditions','source')})
+        current={'description':fact['description'],'domain':fact['domain'],'conditions':fact['conditions'],'source':evidence}
+        if current not in observations:observations.append(current)
+        task.setdefault('findings',{})[fact['name']]={**fact,'domain':d,'source':evidence,'sources':sources,'observations':observations}

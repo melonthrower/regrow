@@ -105,8 +105,8 @@ def collect(stage,q,p,records,binding=None):
         assessment=p.get('task_result') or {}
         for i,fact in enumerate(assessment.get('findings',[])):
             old=task.get('findings',{}).get(fact['name'])
-            if old and (old['conditions']!=fact['conditions'] or old['domain']['type']!=fact['domain']['type']):
-                add('parameter_fact_conflict',f'/task_result/findings/{i}',fact['name'],{'conditions':fact['conditions'],'type':fact['domain']['type']},{'conditions':old['conditions'],'type':old['domain']['type']},'不同条件的观察使用具体且不同的事实名称；不要覆盖或改写旧证据。')
+            if old and (old['domain']['type']!=fact['domain']['type']):
+                add('parameter_fact_conflict',f'/task_result/findings/{i}',fact['name'],{'conditions':fact['conditions'],'type':fact['domain']['type']},{'conditions':old['conditions'],'type':old['domain']['type']},'不同类型的参数使用不同事实名称；条件变化可按新观察保存。')
     return {'errors':errors,'unchecked':unchecked}
 
 

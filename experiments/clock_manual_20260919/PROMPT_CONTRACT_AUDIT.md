@@ -210,3 +210,8 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 100实跑0230因列表底部未滚动标partial，commit_plan清空inspection_region后，0231错误核对了上层Bedtime，再0232回到声音页，徒增发现调用。
 - partial重新发现固定使用本次清点区块，保留工作目标；当前可见项有任务且未见内容有scroll任务时，提示明确允许inventory=complete，不与区块完成混淆。
 - 验证：任务、纠错与区块发布23测试通过；日志 `artifacts/tmp_tests/clock_goal_20260921/partial-owner.log`。冻结的100运行已申请轮末暂停，新逻辑尚未实跑。
+
+## 2026-09-21 参数条件变化保留为观察
+- 真正失败对象是YouTube Music任务的“声音来源入口”事实：conditions由[]补充“不探索可能的应用外跳转”；旧错误仅说different conditions，0235/0236误修铃声事实。
+- 同名同类型事实允许不同条件，按observations保留每次条件、范围、描述及来源；不同条件的枚举不合并成通用取值。不同类型仍拒绝，错误明确任务及事实名；更新诊断同步放开条件文字变化。
+- 验证：参数、诊断、任务和纠错31测试通过，日志 `artifacts/tmp_tests/clock_goal_20260921/fact-conditions.log`。真实0236回复在不重调用模型、不执行GUI下成功登记，清点缺口清除，证据 `records/101_fact_conditions_20260921/replay.json`；连续实跑已恢复。

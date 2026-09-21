@@ -168,3 +168,8 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 任务生成披露已验证入口；动作上下文披露同控件历史，不因新任务名称丢失。任务完成后清除对应活动任务。
 - 验证：`python -m pytest -q tests/test_stepwise_entry_evidence.py tests/test_stepwise_region_tasks.py tests/test_stepwise_task_loop_handoff.py tests/test_stepwise_task_correction.py`，27通过（guiwalk-android）；日志 `artifacts/tmp_tests/clock_goal_20260921/tests-final.log`。0181真实回复离线回放：Screen saver复用a0005，Settings保持pending，0模型/0GUI。
 - 实际知识库发布独立快照，原动作/回复保留；屏保重新发现已启动，证据 `records/091_entry_reuse_20260921/`，尚未据此宣称连续遍历通过。
+
+## 2026-09-21 原图尺寸动态披露
+- 实跑091使用5次HTTP、0次GUI后停在发现步：0193猜1080×2400、0195猜1080×2376，实际原图1080×2340，造成越界与无效纠错。
+- 统一发送入口逐张读取实际图片尺寸，追加原图坐标范围；不缩放坐标、不更改原请求，不再依赖Luna从显示图猜分辨率。发现、动作、更新、纠错共用。
+- 验证：`python -m pytest -q tests/test_stepwise_frame_context.py tests/test_stepwise_transport_new_fields.py`，3通过，日志 `artifacts/tmp_tests/clock_goal_20260921/frame-verified.log`。实机效果待后续续跑，不声称本次已解决所有阻塞。

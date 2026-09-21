@@ -18,6 +18,19 @@ import progress
 ADB='/data/shenghonghui/android-sdk/platform-tools/adb'
 
 
+def with_frame_context(request,run):
+    """Disclose source dimensions; never infer them from model image rendering."""
+    from PIL import Image
+    request=deepcopy(request)
+    lines=[]
+    for index,frame in enumerate(request.get('screenshots',[]),1):
+        with Image.open(Path(run)/frame) as image:width,height=image.size
+        lines.append(f'第{index}张：{width}×{height} 像素；框边界 0≤left<right≤{width}，0≤top<bottom≤{height}。')
+    if lines:
+        request['user_prompt']+='\n\n截图坐标说明（按图片发送顺序）：\n'+'\n'.join(lines)+'\n坐标使用对应原图像素；显示缩放不改变坐标范围，不要猜测设备分辨率。'
+    return request
+
+
 class RecoveryRun:
     def __init__(self, root, run):
         self.root,self.run=Path(root),Path(run).resolve()
@@ -50,7 +63,7 @@ class RecoveryRun:
         return episode,records
 
     def call(self,request):
-        request=deepcopy(request)
+        request=with_frame_context(request,self.run)
         # Pending requests may predate required-field declarations. Keep original
         # evidence immutable and make the newly sent schema strict-compatible.
         def strict_fields(schema):

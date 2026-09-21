@@ -85,3 +85,20 @@ def test_off_route_control_binds_its_actual_owner(tmp_path):
     assert m.bind_action_target(q,{'target':'改写的入口描述','action':'click','x':100,'y':100})['control_ref']=='open'
     assert m.bind_action_target(q,{'target':'不存在的入口','action':'click','x':60,'y':60})['status']=='unresolved'
     assert m.bind_action_target(q,{'target':'系统返回','action':'back','x':None,'y':None})['status']=='matched'
+
+
+def test_navigation_can_scroll_current_region_to_reach_goal(tmp_path):
+    import numpy as np
+    from PIL import Image
+    m,r,s=fixture()
+    frame=tmp_path/'panel.png'
+    Image.fromarray(np.random.default_rng(19).integers(0,256,(100,100,3),dtype=np.uint8)).save(frame)
+    r['main']['observations']=[{'image':str(frame)}]
+    s['observation']['image']=str(frame)
+    q=m.assemble_context(ROOT,r,s,'menu')
+    proposal={'target':'主体','action':'scroll','x':50,'y':10,'end_x':50,'end_y':90,'reason':'收起面板以到达菜单'}
+    binding=m.bind_action_target(q,proposal)
+    assert binding['status']=='matched'
+    assert binding['region_ref']=='main' and binding['working_region']=='menu'
+    proposal['end_y']=110
+    assert m.bind_action_target(q,proposal)['status']=='unresolved'

@@ -446,6 +446,10 @@ def _assemble_action_context(root, records, state, region_ref):
             for c in _assemble_local_context(root,records,state,rid)['backend_candidates']]
         request['source']['region']=owner
         request['allow_back']=True
+        images=records[owner].get('observations',[])
+        request['region_image']=images[-1].get('image') if images else None
+        request['region_target']=records[owner]['name']
+        request['allow_scroll']=bool(request['region_image'])
         request['source']['return_to']=region_ref  # Intended goal, never a claimed landing.
         request['navigation_advice']=True
         pr=Path(root)/'遍历prompt';part='动作/探索导航路线.prompt'

@@ -493,3 +493,9 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - region_functions动态上下文增加同区块、已完成/record任务控件上已执行且尚未被这些任务attempts覆盖的动作结果；不传未执行提案。补充结果纳入signature，有新证据才刷新，无额外证据时保留原签名形状。已有功能只披露名称供复用，不将旧completion/unconfirmed结论重新当证据；固定提示解释连续修改→确认回显可以合并理解，但不宣称持久保存。
 - 当前图由框架生成三次Luna功能请求，均0GUI：0610补充动作仍保留旧疑问；0611仅补连续证据解释仍失败；0612去掉旧总结后正确登记编辑并确认、面板回显，持久化未确认。使用region_functions.commit原入口登记0612，没有人工重写模型结论。原请求/失败回复保留，证据records/188_function_action_context_20260921。
 - 验证：新增后续同控件动作披露测试修改前失败；覆盖未投递排除、已被任务覆盖结果不重复、旧总结不污染请求及签名更新。`python -m pytest -q tests/test_region_function_inventory.py tests/test_stepwise_diagnostics.py --basetemp artifacts/tmp_tests/function_action_context_20260921/final`，31通过。后续自动调度仍需实跑观察。
+
+## 2026-09-21 导航准备允许当前区块滚动
+
+- 189实跑0613提出在Wake-up面板内向下拖动以露出Bedtime菜单，被bind_action_target以scroll outside routed task拒绝；0614纠错转none，额外发现后0617选择系统返回。问题是导航请求未设置allow_scroll/region_image，而普通区块任务已允许这种准备动作。
+- _assemble_action_context导航分支补当前来源区块的图片、名称和allow_scroll，沿用原图片定位、双端点位于区块内及非零位移检查，来源仍为当前区块、working_region仍为目标区块。导航提示解释寻找入口/收起面板可用scroll，不必先建滚动任务。没有编码面板名称、方向或坐标。
+- 验证：新导航滚动正例在改前unresolved，改后matched，越界仍拒绝；`python -m pytest -q tests/test_stepwise_resume_route.py tests/test_stepwise_navigation_shortcut.py tests/test_stepwise_region_tasks.py --basetemp artifacts/tmp_tests/navigation_scroll_20260921/green`，33通过。原0613图和知识快照由框架重组请求，绑定r0035、目标r0023通过，0HTTP/0GUI；这不是已实际执行拖动。证据records/190_navigation_scroll_20260921。首次测试误用了不存在的bind_action，改为真实bind_action_target后才确认红绿结果，日志分别保留。

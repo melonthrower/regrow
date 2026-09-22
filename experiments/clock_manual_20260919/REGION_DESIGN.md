@@ -224,3 +224,7 @@ Settings 的共享菜单仍为 r0003：r0001/c0002、r0010/c0049、r0022/c0081 �
 纠错并未忽略revise中的record_edit：原来合并后历史digest变化导致任务提交回滚。现先在事务内验证原历史请求仍有效，再应用显式修订，刷新同一历史截图的清点请求/digest，最后任务验收，失败不发布指针。原图、原回复保留，未绕过并发旧记录保护。
 40项聚焦测试通过（region_merge、historical_inventory、task_correction、prompt_semantics、local_region_discovery、shared_region_identity）。扩展旧test_region_registration有8项失败；用修改前3个模块的隔离副本对照同样8项失败，主要旧entry_name格式不兼容，未作为此次通过项。日志artifacts/tmp_tests/region_partition_20260922/。
 陌生读者查出同图标误合并风险和发现/更新空值冲突，修正并复核。真实Luna分区首测及后续失败均保留：第4版General/Security各输出公共区与当前内容区、均new；schema、身份标准化、登记预演通过。新Luna纠错在副本成功26->14控件、14任务清点完成。证据records/261_region_partition_20260922/。无GUI投递；未将旧整窗54控件/历史动作自动迁移至新内容区，原活动图不改，预演不是完整历史迁移完成。后续应按各控件历史截图核对迁移，不凭名字或编号范围猜测。独立读者+真实Luna验证偏好记入根AGENTS.md，作为以后遍历开发的持续要求。
+
+## 2026-09-22 活动任务中的恢复循环
+存在活动任务也可能反复进入恢复分支。连续重复的恢复/探索周期按稳定任务状态、控件清单和动作关系判断进展，不因观察措辞改写重置；任务 findings 的 domain/conditions 新增仍算进展。普通探索继续保留可见参数变化判据。检测后沿现有纠错切换路径处理，不将暂挂写成完成。
+验证：17 项局部测试通过（artifacts/tmp_tests/recovery_cycle_20260922/green2.log）；Joplin 保存的真实账本重放识别两步周期重复三次。陌生读者通过；Luna 只读历史也判定任务未完成、应停止重复 Wait。未投递新的 GUI 动作。证据 records/263_desktop_batch_20260922/joplin_recovery_loop/。运行中的冻结源码未覆盖。

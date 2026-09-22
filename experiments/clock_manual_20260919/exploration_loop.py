@@ -18,6 +18,8 @@ def progress_key(records, *, navigation=False):
             edges.append(json.dumps([a.get('control'),a.get('operation'),a.get('interactive_regions'),a.get('result',{}).get('exception')],sort_keys=True))
         rows[rid]={'controls':sorted(r.get('controls',{})),
             'tasks':{n:{k:t.get(k) for k in (('status','handling') if navigation else ('status','handling','result_evidence'))} for n,t in r.get('tasks',{}).items()},
+            'findings':{n:{f:{k:v.get(k) for k in ('domain','conditions')}
+                for f,v in t.get('findings',{}).items()} for n,t in r.get('tasks',{}).items()},
             'edges':sorted(set(edges)),
             'function_review':None if navigation else r.get('function_inventory',{}).get('evidence_digest'),
             # Keep visible value changes as progress; image paths/call IDs are not progress.
@@ -54,7 +56,7 @@ def detect(rows):
     for width in (1,2,3):
         window=rows[-3*width:]
         if len(window)!=3*width:continue
-        key='navigation_progress' if any(r.get('navigating') for r in window) else 'progress'
+        key='navigation_progress' if any(r.get('navigating') or r.get('mode') in ('recover','recover_scope','review_result') for r in window) else 'progress'
         if len({json.dumps([r['work'],r['task'],r.get(key,r['progress'])],sort_keys=True) for r in window})!=1:continue
         locations=[(r['position'],r['mode']) for r in window]
         if locations[:width]==locations[width:2*width]==locations[2*width:]:

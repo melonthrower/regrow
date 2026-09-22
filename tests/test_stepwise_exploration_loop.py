@@ -72,3 +72,30 @@ def test_active_parent_task_keeps_child_parameter_progress(tmp_path):
             r['r1']['controls']['c1']['observations'][-1]['state']=str(i)
         d.publish(run,'edit'+str(i),change)
         assert m.observe(run,str(i)) is None
+
+
+def test_active_task_recovery_cycle_ignores_reworded_observations(tmp_path):
+    run,q,d=setup(tmp_path);m=tasks().helper('exploration_loop')
+    for i in range(6):
+        def change(r,s,*args):
+            s.update(interactive_regions=['r1'] if i%2 else [],
+                     next_action_mode='explore' if i%2 else 'recover',
+                     active_task={'region':'r1','name':'Policy'})
+            r['r1']['controls']['c1']['observations'][-1]['state']='dialog recovered, wording '+str(i)
+        d.publish(run,'recover-active'+str(i),change)
+        result=m.observe(run,str(i))
+    assert result and result['cycle_length']==2
+
+
+def test_recovery_cycle_with_new_parameter_facts_is_progress(tmp_path):
+    run,q,d=setup(tmp_path);m=tasks().helper('exploration_loop')
+    for i in range(6):
+        def change(r,s,*args):
+            s.update(interactive_regions=['r1'] if i%2 else [],
+                     next_action_mode='explore' if i%2 else 'recover',
+                     active_task={'region':'r1','name':'Policy'})
+            r['r1']['controls']['c1']['observations'][-1]['state']='wording '+str(i)
+            r['r1']['tasks']['Policy']['findings']={'options':{
+                'domain':{'type':'enum','values':list(range(i+1))},'conditions':[]}}
+        d.publish(run,'recover-facts'+str(i),change)
+        assert m.observe(run,str(i)) is None

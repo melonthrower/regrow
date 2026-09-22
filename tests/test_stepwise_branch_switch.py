@@ -17,6 +17,7 @@ def fixture(tmp_path):
     (run/'execution_pending.json').write_text(json.dumps({'attempt':'a1'}))
     folder=run/'action_attempts/a1';folder.mkdir(parents=True,exist_ok=True);(folder/'receipt.json').write_text('{"exit_code":0}')
     frame=run/'fresh.png';frame.write_bytes(b'preserved-frame')
+    error=run/'calls/0675/http_error.json';error.parent.mkdir(parents=True,exist_ok=True);error.write_text('{"status":402}')
     return run,job,d,frame
 
 
@@ -59,7 +60,7 @@ def test_service_error_calls_branch_correction_once(tmp_path,monkeypatch):
     from tests.test_stepwise_task_correction import repair
     run,job,d,frame=fixture(tmp_path);m=repair();count=[]
     (run/'run_manifest.json').write_text('{"last_call":"0675"}')
-    folder=run/'calls/0675';folder.mkdir(parents=True);(folder/'http_error.json').write_text('{"status":402}')
+    folder=run/'calls/0675';folder.mkdir(parents=True,exist_ok=True);(folder/'http_error.json').write_text('{"status":402}')
     def call(q):
         count.append(q)
         if len(count)==1:raise subprocess.CalledProcessError(1,['call'])
@@ -93,3 +94,27 @@ def test_known_destination_of_failed_entry_is_not_independent(tmp_path):
     (run/'action_attempts/a1/binding.json').write_text(json.dumps({'region_ref':'r1','control_ref':'c1','task_region':'r1','task_name':'Policy'}))
     q=m.request(ROOT,run,job,frame,{'status':402},'0675')
     assert 'Other' not in q['response_schema']['properties']['next_region']['enum']
+
+
+def test_missing_service_evidence_cannot_open_switch(tmp_path):
+    run,job,d,frame=fixture(tmp_path);m=tasks().helper('branch_switch')
+    with pytest.raises(ValueError,match='requires recorded'):
+        m.request(ROOT,run,job,frame,{'message':'定位困难'},None)
+    assert (run/'execution_pending.json').exists()
+
+
+def test_loop_detector_calls_correction_and_reenters_discovery(tmp_path):
+    from tests.test_stepwise_task_correction import repair
+    run,job,d,frame=fixture(tmp_path)
+    (run/'pending_step.json').unlink();(run/'execution_pending.json').unlink()
+    loop=tasks().helper('exploration_loop');m=repair();calls=[]
+    for i in range(3):evidence=loop.observe(run,str(i))
+    def call(q):
+        calls.append(q)
+        assert q['switch_context']['trigger']['kind']=='exploration_loop'
+        return 'loop1',{'decision':'switch','next_region':'Other','reason':'三轮无进展，暂挂并继续其他区块'}
+    runner=m.Runner(ROOT,run,call,lambda p:p.write_bytes(frame.read_bytes()),lambda:4)
+    with pytest.raises(Exception) as error:loop.correct(runner,evidence)
+    assert getattr(error.value,'status',None)=='task_deferred'
+    assert len(calls)==1 and d.load(run)[2]['working_region']=='r2'
+    assert d.load(run)[2]['next_action_mode']=='discover'

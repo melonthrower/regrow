@@ -1,0 +1,63 @@
+"""Detect repeated settled traversal states without additional model calls."""
+import hashlib
+import json
+from pathlib import Path
+import importlib.util
+
+
+def helper(name):
+    spec=importlib.util.spec_from_file_location(name,Path(__file__).with_name(name+'.py'))
+    m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+
+
+def progress_key(records):
+    rows={}
+    for rid,r in records.items():
+        edges=[]
+        for a in r.get('actions',{}).values():
+            edges.append(json.dumps([a.get('control'),a.get('operation'),a.get('interactive_regions'),a.get('result',{}).get('exception')],sort_keys=True))
+        rows[rid]={'controls':sorted(r.get('controls',{})),
+            'tasks':{n:{k:t.get(k) for k in ('status','handling','result_evidence')} for n,t in r.get('tasks',{}).items()},
+            'edges':sorted(set(edges)),
+            # Keep visible value changes as progress; image paths/call IDs are not progress.
+            'values':{c:(v.get('observations') or [{}])[-1].get('state') for c,v in r.get('controls',{}).items()}}
+    return hashlib.sha256(json.dumps(rows,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+
+
+def observe(run,round_key):
+    run=Path(run);repair=helper('step_repair')
+    if any((run/p).exists() for p in ('pending_step.json','execution_pending.json','visual_navigation_pending.json')):return None
+    _,records,state=helper('discovery_step').load(run)
+    if state.get('next_action_mode') in ('recover','recover_scope','review_result'):return None
+    work=state.get('working_region')
+    if work not in records:return None
+    path=run/'exploration_loop.json'
+    ledger=repair.read(path) if path.exists() else {'history':[]}
+    if any(r['round']==str(round_key) for r in ledger['history']):return None
+    row={'round':str(round_key),'work':work,'task':state.get('active_task'),
+         'position':sorted(state.get('interactive_regions',[])),'mode':state.get('next_action_mode'),
+         'progress':progress_key(records)}
+    ledger['history']=(ledger['history']+[row])[-9:];repair.atomic(path,ledger)
+    return detect(ledger['history'])
+
+
+def detect(rows):
+    for width in (1,2,3):
+        window=rows[-3*width:]
+        if len(window)!=3*width:continue
+        if len({json.dumps([r['work'],r['task'],r['progress']],sort_keys=True) for r in window})!=1:continue
+        locations=[(r['position'],r['mode']) for r in window]
+        if locations[:width]==locations[width:2*width]==locations[2*width:]:
+            return {'kind':'exploration_loop','cycle_length':width,'repetitions':3,'history':window}
+    return None
+
+
+def correct(runner,evidence):
+    repair=helper('step_repair');_,records,state=helper('discovery_step').load(runner.run)
+    import uuid
+    job={'path':'repair_episodes/'+uuid.uuid4().hex+'/episode.json','stage':'action','attempt':None,
+        'request':{'source':{'region':state['working_region'],'task_region':state['working_region'],
+        'task_name':(state.get('active_task') or {}).get('name')}},'status':'initial','history':[],
+        'switch_trigger':evidence}
+    runner.save(job);repair.atomic(Path(runner.run)/runner.pointer_name,{'episode':job['path']})
+    runner.switch_branch(job)

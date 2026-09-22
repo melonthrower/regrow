@@ -17,6 +17,7 @@ import recover_loop
 import progress
 import step_repair
 import visual_backtrack
+import exploration_loop
 
 
 def foreground_window(transport):
@@ -98,6 +99,8 @@ def _run_step(root,run,out):
     navigation=visual_backtrack.resume_pending(transport,out/'current.png')
     if navigation:
         write_json(out/'result.json',{**navigation,'calls':calls});return
+    loop=exploration_loop.observe(run,str(out))
+    if loop:exploration_loop.correct(repair,loop)
     def route_recovery():
         if discovery_step.load(run)[2].get('next_action_mode') not in ('recover','recover_scope','review_result'):
             return False

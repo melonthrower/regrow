@@ -16,3 +16,15 @@
 首轮真实回复选择了原菜单：原实现只排除源/工作区块，遗漏入口已知目的。已根据图排除，不以 Clock 名称特判。原错误回复保留，不能算有效切换。
 
 本轮验证：29项聚焦测试通过（`tests/test_stepwise_branch_switch.py tests/test_stepwise_deferral.py tests/test_stepwise_repair_scope.py`），日志 `artifacts/tmp_tests/branch_switch_20260922/final2.log`；两模块 py_compile 通过。真实调用0691服务接受但选择原菜单，修正候选后0692服务接受并选择“Stopwatch 页面内容”；独立账本登记成功。2 HTTP、0 GUI，当前实际运行账本未被回放更改；未验证自动导航到 Stopwatch。原始证据分别保存在 records/203_branch_correction_20260922、records/204_branch_correction_candidates_20260922。
+
+## 2026-09-22：整支切换触发约束与循环接线
+
+整支暂挂/切换只接受两种框架证据：实际调用目录的 HTTP 错误回执，或 `exploration_loop.json` 中当前成立的三次重复路径。请求生成与登记均核对触发证据；模型不能通过自由文本创建授权条件。既有普通纠错的局部 defer 未扩展成此能力。
+
+`run_task_step` 在处理已有 pending 更新、视觉回溯之后，在新一轮发现/动作之前执行 `exploration_loop.observe`。最近九个轮次内，同一工作区块和任务，路径长度1/2/3连续重复三遍，且进展指纹不变时调用同一分支纠错入口。进展指纹包含区块/控件集合、任务状态与结果说明、去重后的动作目的关系、最新控件值状态；截图路径/调用号/重复动作编号不算进展。参数变化、任务推进重置重复判定。存在待处理步骤、待更新动作、待结算视觉回溯或正在恢复时不触发。重复轮次号不重复采样。
+
+这是保守的无进展检测：超过三步的长环、不断误造新身份、观察描述持续漂移可能漏检，不声称识别所有循环。当前在轮次边界检测，不把任意单次识别失败归为循环。
+
+纠错可以 switch 或 stop；只暂挂、不完成/删除任务。切换进入发现步，后续导航仍由原流程执行。纠错服务失败保留待处理记录，不递归请求。
+
+验证：35项聚焦测试通过，命令为 `python -m pytest tests/test_stepwise_exploration_loop.py tests/test_stepwise_branch_switch.py tests/test_stepwise_deferral.py tests/test_stepwise_repair_scope.py -q --basetemp artifacts/tmp_tests/branch_trigger_20260922/final`；日志同目录 final.log。包含检测→纠错调用→暂挂→发现的假环境接线；本次0新增模型调用、0 GUI，不代表实机循环恢复已验证。上一轮0692真实服务调用结论保持。

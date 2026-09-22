@@ -14,7 +14,21 @@ atomic=helper("step_repair").atomic
 read=helper("step_repair").read
 
 
+def trigger(run,job,failure,failed_call):
+    loop=job.get('switch_trigger')
+    if loop:
+        path=Path(run)/'exploration_loop.json'
+        if loop.get('kind')!='exploration_loop' or not path.exists():raise ValueError('unsupported branch switch trigger')
+        current=helper('exploration_loop').detect(read(path)['history'])
+        if current!=loop:raise ValueError('loop evidence changed or invalid')
+        return loop
+    path=Path(run)/'calls'/str(failed_call)/'http_error.json'
+    if not path.exists() or read(path)!=failure:raise ValueError('branch switch requires recorded model service error or exploration loop')
+    return {'kind':'model_service_error','call':failed_call,'error':failure}
+
+
 def request(root, run, job, frame, failure, failed_call):
+    cause=trigger(run,job,failure,failed_call)
     snapshot,records,state=discovery_step.load(run)
     source=job['request'].get('source',{})
     if job.get('attempt'):
@@ -36,7 +50,7 @@ def request(root, run, job, frame, failure, failed_call):
         if r.get('tasks') and not pending:continue
         candidates.setdefault(r['name'],[]).append((rid,pending))
     candidates={n:v[0] for n,v in candidates.items() if len(v)==1}
-    dynamic={'当前问题':{'失败步骤':job['stage'],'服务返回':failure,'失败调用':failed_call,
+    dynamic={'当前问题':{'失败步骤':job['stage'],'触发证据':cause,
              '已执行动作':job.get('attempt'),'说明':'本次放弃处理原请求；不要求推断被拒原因或补写原结果。'},
              '暂挂区块':[records[rid]['name'] for rid in sorted(excluded) if rid in records],
              '工作任务':source.get('task_name'),
@@ -50,7 +64,7 @@ def request(root, run, job, frame, failure, failed_call):
     return {'role':'branch_correction','stage':'branch_correction','system_prompt':prompt.read_text(),
         'user_prompt':text,'dynamic_prompt':text,'screenshots':[str(Path(frame).resolve())],
         'image_refs':[str(Path(frame).resolve())],'fixed_parts':[{'path':'纠错/暂挂分支并切换.prompt','text':prompt.read_text()}],
-        'response_schema':schema,'switch_context':{'snapshot':str(snapshot),'affected':affected,'excluded':sorted(r for r in excluded if r in records),'work':work,
+        'response_schema':schema,'switch_context':{'trigger':cause,'snapshot':str(snapshot),'affected':affected,'excluded':sorted(r for r in excluded if r in records),'work':work,
         'task':source.get('task_name'),'candidates':{n:rid for n,(rid,_) in candidates.items()},'failed_call':failed_call}}
 
 
@@ -58,7 +72,10 @@ def commit(run, job, q, reply, call):
     run=Path(run);jsonschema.validate(reply,q['response_schema'])
     if not reply['reason'].strip():raise ValueError('missing switch reason')
     if reply['decision']=='stop':return None
-    ctx=q['switch_context'];target=ctx['candidates'].get(reply['next_region'])
+    ctx=q['switch_context']
+    cause=ctx['trigger']
+    if trigger(run,job,cause.get('error'),cause.get('call'))!=cause:raise ValueError('trigger changed')
+    target=ctx['candidates'].get(reply['next_region'])
     if not target:raise ValueError('unknown independent branch')
     if str(discovery_step.load(run)[0])!=ctx['snapshot']:raise ValueError('knowledge changed before switch')
     if read(run/'pending_step.json')['episode']!=job['path']:raise ValueError('pending step changed')
@@ -73,7 +90,7 @@ def commit(run, job, q, reply, call):
     if execution.exists():shutil.copy2(execution,folder/'execution_pending.json')
     frame=folder/'current.png';shutil.copy2(q['screenshots'][0],frame)
     evidence={'episode':job['path'],'attempt':attempt,'failed_call':ctx['failed_call'],'switch_call':call,
-              'reason':reply['reason'],'status':'unresolved','archive':str(folder.relative_to(run))}
+              'trigger':cause,'reason':reply['reason'],'status':'unresolved','archive':str(folder.relative_to(run))}
     def mutate(records,state,snapshot,temp):
         for rid in ctx['excluded']:
             region=records[rid]
@@ -102,7 +119,7 @@ def correct(runner, job):
     job['branch_switch_attempted']=True;runner.save(job)
     folder=Path(runner.run)/Path(job['path']).parent
     frame=folder/'switch_current.png';runner.screenshot(frame)
-    failure=job['service_failure']
+    failure=job.get('service_failure',{'error':None,'call':None})
     q=request(runner.root,runner.run,job,frame,failure['error'],failure['call'])
     ref,reply=runner.call(q)
     return commit(runner.run,job,q,reply,ref)

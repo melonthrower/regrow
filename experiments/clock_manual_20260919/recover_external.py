@@ -18,6 +18,17 @@ import progress
 ADB='/data/shenghonghui/android-sdk/platform-tools/adb'
 
 
+def with_environment_scope(root,request):
+    """The traversal environment restriction applies to both GUI platforms."""
+    request=deepcopy(request)
+    path='平台/遍历环境只读.prompt'
+    if not any(part['path']==path for part in request['fixed_parts']):
+        text=(Path(root)/'遍历prompt'/path).read_text()
+        request['fixed_parts'].append({'path':path,'text':text})
+        request['system_prompt']+='\n\n'+text
+    return request
+
+
 def with_frame_context(request,run):
     """Disclose source dimensions; never infer them from model image rendering."""
     from PIL import Image
@@ -65,6 +76,7 @@ class RecoveryRun:
         return episode,records
 
     def call(self,request):
+        request=with_environment_scope(self.root,request)
         request=with_frame_context(request,self.run)
         # Pending requests may predate required-field declarations. Keep original
         # evidence immutable and make the newly sent schema strict-compatible.

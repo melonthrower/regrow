@@ -238,3 +238,9 @@ Settings 的共享菜单仍为 r0003：r0001/c0002、r0010/c0049、r0022/c0081 �
 ## 2026-09-22 循环历史区分登记轮次和新动作
 循环账本为最近动作保存后台动作引用；纠错上下文只在引用改变时说明有新动作。同一引用且摘要不变折叠为“本轮没有新增”；同一动作后续结果修订仍披露新结果，并说明不是新执行。旧账本缺引用时明确无法确认执行次数，不按轮次推算点击次数。未修改循环检测阈值；停止与区块完成仍分开。
 验证：28项局部测试通过（artifacts/tmp_tests/loop_action_history_20260922/final.log）；陌生读者指出的同动作结果更新遗漏已补齐并复核通过。真实Android Clock 0186保存请求重组后，Luna保存帧测试明确不再把三行Cancel记录推断为三次点击，回复schema通过；未发送GUI动作。证据records/266_loop_action_disclosure_20260922。运行中冻结源码保持原样。
+
+
+## 2026-09-22 桌面与安卓共用环境只读规则
+环境只读规则从桌面执行提示移至 `遍历prompt/平台/遍历环境只读.prompt`，由共享 `RecoveryRun.call` 在保存与发送请求前加入；桌面同样通过该入口。发现、任务提出、动作、更新、恢复和纠错均收到规则。系统显示/输入等支撑遍历的配置仅观察；文档缩放、绘图尺寸等业务内容参数仍可验证。已有修改任务通过 none + skip_task 暂挂，不改写历史为未执行；这是提示约束，不是执行器硬拦截。
+实际旧故障：Android Settings 0164 调节亮度，后续观察46%，原先83%；已暂停并保留0165更新，不猜测原始系统值、不伪造恢复。原因是安卓未收到只在桌面添加的环境限制。运行中的冻结源码未热改。
+验证：43项聚焦测试通过（test_stepwise_environment_scope、test_stepwise_desktop、test_recovery_discovery、test_stepwise_frame_context、test_unified_stepwise_recovery）；补齐旧恢复测试回复缺失的必填 skip_task。记录在 artifacts/tmp_tests/shared_environment_scope_20260922/final_result.txt。陌生读者复核通过；Luna独立读取0163/0164原截图和加入规则后的请求，分别输出record及none/skip_task，两份schema通过。证据 records/268_shared_environment_scope_20260922。保存帧测试未执行GUI，尚非新规则实机遵守证明。

@@ -96,7 +96,7 @@ def test_runner_hands_off_once_to_discovery_not_action_update(tmp_path,monkeypat
     calls=[];actions=[]
     def call(q):
         calls.append(q['stage']);number=f'{len(calls)+1:04d}';folder=run/'calls'/number;folder.mkdir()
-        if len(calls)==1:reply={'exception':'external_app','decision':'act','action':{'action':'back','target':'系统返回','x':None,'y':None,'reason':'返回','text':None,'end_x':None,'end_y':None},'framework_tool':None,'reason':'Chrome','handoff':'核验返回结果'}
+        if len(calls)==1:reply={'exception':'external_app','decision':'act','action':{'action':'back','target':'系统返回','x':None,'y':None,'reason':'返回','text':None,'end_x':None,'end_y':None,'skip_task':False},'framework_tool':None,'reason':'Chrome','handoff':'核验返回结果'}
         elif len(calls)==2:reply={'exception':'none','decision':'resume_exploration','action':None,'framework_tool':None,'reason':'Clock visible','handoff':'重新定位'}
         else:reply=discovery_reply()
         (folder/'request.json').write_text(json.dumps(q));(folder/'response.json').write_text(json.dumps(reply))

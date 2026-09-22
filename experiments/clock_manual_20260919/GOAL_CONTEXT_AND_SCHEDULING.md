@@ -44,3 +44,5 @@ python -m pytest tests/test_stepwise_goal_context.py tests/test_stepwise_task_re
 验证：15项no_route_discovery/resume_route/discovery_dispatch测试通过，日志artifacts/tmp_tests/foreground_navigation_20260922/final.log。旧no-route断言同步现有导航约定，dispatch假环境补齐exploration_loop隔离；未放宽实际运行校验。保存0067/0068帧回放生成action_ready且allow_back的菜单导航请求；实机进度单独保存在records/224_foreground_navigation_20260922，不以离线测试代替。
 
 2026-09-22 用户环境保护范围：OSWorld平台prompt禁止修改熄屏/锁屏/睡眠/电源/显示/输入/会话等影响遍历设置，只读查看后取消。旧任务范围复核也能record这些禁止修改；已知自动锁屏任务已按用户指令转record，历史保留。恢复三项已改设置并读回，熄屏Never未变，下一轮重新发现。20项task/desktop测试通过；实机恢复与暂停运行源政策同步见records/225_environment_scope_20260922。当前是模型规则和范围复核，不宣称执行器语义硬拦截已完备。
+
+2026-09-22 环境只读规则改为影响原则与正反例，不再枚举配置清单；DesktopRun.call统一追加到任务提出、动作、更新、恢复等桌面请求，旧任务范围复核保留记录变更权限。暂停运行源的两份prompt同步并保留前版于records/226_environment_examples_20260922。4项desktop检查通过，未恢复遍历或新增模型调用。网页当前paused_by_user且blocker/repair为空；最近错误仍是0088/0091/0092自动锁屏同区块相似开关定位冲突，不能说所属区块筛选已解决同区块消歧。

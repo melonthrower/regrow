@@ -30,7 +30,8 @@
 | state | 当前可见状态，例如选中、禁用、空值，不把操作推测写成状态 |
 | possible_operation | 可能执行的功能；尚未验证时明确使用“可能” |
 | uncertainty | 本控件的未确认事项，功能未知与身份疑问分别说明 |
-| bbox / icon_bbox | 控件整体框 / 独立图标框；无独立图标或无法可靠定位时相应填null |
+| bbox / click_bbox | 身份识别框（含标签等上下文）/ 实际点击框；均为整屏坐标，无法确定的框填null |
+| icon_bbox | 独立图标框，仅作外观记录；没有独立图标填null |
 | identity / previous_name / identity_evidence | 与旧控件的对应关系，填法见第3部分 |
 
 行号只表达本次回复中的归属。例如regions只有一个区块时，其控件region_index都为0；不是历史区块编号。每个字段都按schema提供；无疑问的字符串字段可填空字符串。

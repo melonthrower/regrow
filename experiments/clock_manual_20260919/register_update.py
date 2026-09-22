@@ -48,7 +48,7 @@ def label(control):
 
 def rebase(value, old_base, new_base):
     """Only path-bearing evidence fields; never rewrite descriptive text."""
-    keys = {'crop','control_crop','icon_crop','before_image','after_image','evidence_dir','image','source_image','icon_image','execution_dir'}
+    keys = {'crop','control_crop','icon_crop','before_image','after_image','evidence_dir','image','source_image','icon_image','click_image','execution_dir'}
     if isinstance(value, list):
         return [rebase(v, old_base, new_base) for v in value]
     if not isinstance(value, dict):
@@ -338,6 +338,10 @@ def save_region_images(records, region_refs, reply, call_ref, run, image_ref, sn
                 visual=crop(r,cid,proposal['bbox']);icon=crop(r,cid+'_icon',proposal['icon_bbox'])
                 if visual:v.update(image=visual['image'],source_image=visual['source_image'])
                 if icon:v.update(icon_image=icon['image'],source_image=icon['source_image'])
+                if 'click_bbox' in proposal:
+                    click=crop(r,cid+'_click',proposal['click_bbox'])
+                    v.update(bbox=deepcopy(proposal['bbox']),click_bbox=deepcopy(proposal['click_bbox']),
+                             click_image=click['image'] if click else None)
 
 
 def commit_discovery(root, run, graph_ref):

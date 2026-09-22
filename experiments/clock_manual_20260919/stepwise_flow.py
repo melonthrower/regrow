@@ -135,6 +135,8 @@ def control_observation(proposal, evidence, image=None, icon_image=None):
     return {'text':proposal.get('text',''), 'icon_description':proposal.get('icon_appearance',''),
             'state':proposal.get('state',''), 'possible_operation':proposal.get('possible_operation',''),
             'uncertainty':proposal.get('uncertainty',''), 'image':image, 'icon_image':icon_image,
+            'bbox':deepcopy(proposal.get('bbox')),
+            **({'click_bbox':deepcopy(proposal['click_bbox'])} if 'click_bbox' in proposal else {}),
             'evidence':deepcopy(evidence)}
 
 
@@ -269,7 +271,8 @@ def _assemble_local_context(root, records, state, region_ref):
             if matching:
                 v=matching[-1]
                 backend.append({'id':cid,'name':c['name'],'image':v['image'],
-                                'icon_description':v['icon_description']})
+                                'icon_description':v['icon_description'],
+                                **{k:v[k] for k in ('bbox','click_bbox') if k in v}})
     ready=interactive and state.get('next_action_mode')=='explore'
     if not ready:lines.append('当前不生成本区块点击请求；等待处理已登记的运行分支。')
     dynamic='\n'.join(lines)

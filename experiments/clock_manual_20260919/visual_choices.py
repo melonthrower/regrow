@@ -1,4 +1,4 @@
-"""Disclose image-match alternatives for one model choice; never persist Region boxes."""
+"""Disclose image-match alternatives for one model choice; keep recognition and click bounds separate."""
 from copy import deepcopy
 from pathlib import Path
 import importlib.util
@@ -7,6 +7,20 @@ import importlib.util
 def matcher():
     spec=importlib.util.spec_from_file_location('choice_match',Path(__file__).with_name('image_match.py'))
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+
+
+def click_box(control, identity_box):
+    """Project the observation's click area from a matched identity crop."""
+    if identity_box is None:return None
+    if 'click_bbox' not in control:return identity_box  # Historical single-box observation.
+    source=control.get('bbox');target=control.get('click_bbox')
+    if not source or not target:return None
+    keys=('left','top','right','bottom')
+    a=[source[k] for k in keys];b=[target[k] for k in keys]
+    if not (a[0]<=b[0]<b[2]<=a[2] and a[1]<=b[1]<b[3]<=a[3]):return None
+    scale=((identity_box[2]-identity_box[0])/(a[2]-a[0]),
+           (identity_box[3]-identity_box[1])/(a[3]-a[1]))
+    return [round(identity_box[i%2]+(b[i]-a[i%2])*scale[i%2]) for i in range(4)]
 
 
 def match_control(control, frame):
@@ -21,6 +35,11 @@ def match_control(control, frame):
                         if left<=v['box'][0] and top<=v['box'][1] and v['box'][2]<=right and v['box'][3]<=bottom]
             if not candidates:return {**hit,'accepted':False,'box':None,'candidates':[], 'reason':'outside confirmed owner Region'}
             hit={**hit,**candidates[0],'candidates':candidates}
+    def project(item):
+        identity=item.get('box')
+        return {**item,'identity_box':identity,'box':click_box(control,identity)}
+    hit={**project(hit),'candidates':[project(v) for v in hit.get('candidates',[]) if click_box(control,v.get('box'))]}
+    if hit.get('box') is None:hit['accepted']=False
     return hit
 
 

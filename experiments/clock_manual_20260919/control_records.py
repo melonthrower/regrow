@@ -3,7 +3,7 @@
 def extend_schema(schema, required=False):
     item=schema['properties']['controls']['items']
     item['properties'].update(name={'type':'string'},list_group={'type':'string'})
-    if required:item['required']=list(dict.fromkeys(item['required']+['name','list_group']))
+    if required:item['required']=list(dict.fromkeys(item['required']+['name','list_group','click_bbox']))
     return schema
 
 

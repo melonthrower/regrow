@@ -3,6 +3,7 @@ from pathlib import Path
 import image_match
 import numpy as np
 from visual_backtrack import choose_position
+from visual_choices import click_box
 from PIL import Image
 
 
@@ -14,7 +15,8 @@ def context(snapshot,records,binding,request):
         def observation_image(rows):
             matches=[o for o in rows if o.get('evidence',{}).get('observation')==observation and o.get('image')]
             return str((snapshot/'regions'/region/matches[-1]['image']).resolve()) if matches else None
-        return {'region':region,'control':control,'name':r['controls'][control]['name'],
+        row=next((o for o in reversed(r['controls'][control]['observations']) if o.get('evidence',{}).get('observation')==observation and o.get('image')), {})
+        return {**{k:row[k] for k in ('bbox','click_bbox') if k in row},'region':region,'control':control,'name':r['controls'][control]['name'],
                 'region_image':observation_image(r['observations']),
                 'image':observation_image(r['controls'][control]['observations']), 'frame':str(frame)}
     source=target(rid,cid,binding['observation_ref'],request['image_refs'][0]);targets=[]
@@ -42,6 +44,7 @@ def locate(target,before,after):
         control=choose_position(image_match.locate(target['image'],before),image_match.locate(target['image'],after),*sizes)
         region=choose_position(image_match.locate(target['region_image'],before),image_match.locate(target['region_image'],after),*sizes)
         if not region:return None
+        if not control and 'click_bbox' in target:return None
         if not control:
             # Focus borders may change while the field content and owner remain.
             # Keep the same matcher/uniqueness and relative-position checks.
@@ -52,6 +55,7 @@ def locate(target,before,after):
                 content=np.asarray(image.crop((dx,dy,w-dx,h-dy)))
             control=choose_position(image_match.SceneMatcher(before).locate_pixels(content),
                                     image_match.SceneMatcher(after).locate_pixels(content),*sizes)
+        control=click_box(target,control)
         if not control:return None
         x,y=(control[0]+control[2])//2,(control[1]+control[3])//2
         if not (region[0]<=x<region[2] and region[1]<=y<region[3]):return None

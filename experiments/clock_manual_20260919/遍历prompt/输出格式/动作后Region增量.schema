@@ -146,7 +146,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "description": "识别身份的框，包含相关标签与控件；整屏坐标。"
           },
           "icon_bbox": {
             "anyOf": [
@@ -191,6 +192,38 @@
               "c0006",
               "c0007"
             ]
+          },
+          "click_bbox": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "left": {
+                    "type": "integer"
+                  },
+                  "top": {
+                    "type": "integer"
+                  },
+                  "right": {
+                    "type": "integer"
+                  },
+                  "bottom": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "left",
+                  "top",
+                  "right",
+                  "bottom"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "实际可操作区域的框；整屏坐标。不把旁边的说明文字当点击位置，无法确定填null。"
           }
         },
         "required": [

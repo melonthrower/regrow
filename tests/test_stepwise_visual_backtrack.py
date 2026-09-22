@@ -93,6 +93,7 @@ def test_known_route_keeps_automatic_priority(monkeypatch):
 def test_runner_auto_route_makes_no_model_call(tmp_path,monkeypatch):
     module(monkeypatch)
     import run_task_step as runner
+    monkeypatch.setattr(runner.exploration_loop,"observe",lambda *a:None)
     run=tmp_path/'run';run.mkdir()
     (run/'run_manifest.json').write_text(json.dumps({'device':'fake','app':'test.app'}))
     (run/'knowledge_current.json').write_text('{}')
@@ -110,6 +111,7 @@ def test_runner_auto_route_makes_no_model_call(tmp_path,monkeypatch):
 def test_luna_unknown_navigation_entry_requests_discovery(tmp_path,monkeypatch):
     module(monkeypatch)
     import run_task_step as runner
+    monkeypatch.setattr(runner.exploration_loop,"observe",lambda *a:None)
     run=tmp_path/'run';run.mkdir()
     (run/'run_manifest.json').write_text(json.dumps({'device':'fake','app':'test.app'}))
     (run/'knowledge_current.json').write_text('{}')
@@ -126,3 +128,14 @@ def test_luna_unknown_navigation_entry_requests_discovery(tmp_path,monkeypatch):
     runner._run_step(ROOT,run,tmp_path/'round')
     assert state['next_action_mode']=='discover' and '侧栏入口' in state['correction_context']
     assert json.loads((tmp_path/'round/result.json').read_text())['gui_actions']==0
+
+
+def test_replay_clicks_operation_area_not_identity_center(tmp_path,monkeypatch):
+    m,run,records,state,t,q=setup(tmp_path,monkeypatch)
+    records['a']['controls']['c']['observations'][0].update(
+        bbox={'left':0,'top':0,'right':100,'bottom':100},
+        click_bbox={'left':70,'top':20,'right':90,'bottom':80})
+    seen=[]
+    monkeypatch.setattr(m.actions,'execute',lambda t,p,f:seen.append(p) or {'exit_code':0})
+    m.try_step(t,q,run/'current.png')
+    assert (seen[0]['x'],seen[0]['y'])==(26,20)

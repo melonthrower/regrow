@@ -7,6 +7,7 @@ from PIL import Image
 import action_commands as actions
 import discovery_step as discovery
 import image_match
+from visual_choices import click_box
 import progress
 from register_update import read, write_json
 
@@ -76,9 +77,9 @@ def shortcut_match(snapshot,records,state,edge,frame):
     row=next((v for v in reversed(r['controls'][cid]['observations'])
               if v.get('image') and v.get('evidence',{}).get('observation')==evidence.get('before_observation')),None)
     if not row:return None
-    box=locate_control(path(row['image']),before,frame)
+    box=click_box(row,locate_control(path(row['image']),before,frame))
     if box is None:return None
-    if same_surface(before,frame):return {'box':box,'basis':'historical_source_surface','image':str(path(row['image']))}
+    if same_surface(before,frame):return {'box':box,'basis':'historical_source_surface','image':str(path(row['image'])),**{k:row[k] for k in ('bbox','click_bbox') if k in row}}
     # A region seen behind a modal cannot become actionable from one matching icon.
     if source not in state.get('interactive_regions',[]):return None
     observed=state.get('observation') or {}
@@ -86,13 +87,13 @@ def shortcut_match(snapshot,records,state,edge,frame):
     if observed_frame:observed_frame=Path(snapshot).parent.parent/observed_frame
     if (cid in observed.get('control_refs',[]) and observed_frame
             and same_surface(observed_frame,frame)):
-        return {'box':box,'basis':'current_observed_surface_and_control','image':str(path(row['image']))}
+        return {'box':box,'basis':'current_observed_surface_and_control','image':str(path(row['image'])),**{k:row[k] for k in ('bbox','click_bbox') if k in row}}
     region=next((v for v in reversed(r.get('observations',[]))
                  if v.get('image') and v.get('evidence',{}).get('observation')==evidence.get('before_observation')),None)
     if not region:return None
     region_box=locate_control(path(region['image']),before,frame)
     if region_box and region_box[0]<=box[0]<box[2]<=region_box[2] and region_box[1]<=box[1]<box[3]<=region_box[3]:
-        return {'box':box,'basis':'observed_foreground_region_and_control','image':str(path(row['image']))}
+        return {'box':box,'basis':'observed_foreground_region_and_control','image':str(path(row['image'])),**{k:row[k] for k in ('bbox','click_bbox') if k in row}}
     return None
 
 
@@ -129,8 +130,8 @@ def try_step(transport, request, frame):
               'text':None,'end_x':None,'end_y':None,'reason':'复用图中已验证导航边'}
     if proposal['action']=='click':
         control=records[source]['controls'][edge['source_control']]
-        row={'image':shortcut['image']} if shortcut else next((v for v in reversed(control['observations']) if v.get('image')),None)
-        box=locate_control(resolve(row['image']),before,frame) if row else None
+        row=shortcut if shortcut else next((v for v in reversed(control['observations']) if v.get('image')),None)
+        box=click_box(row,locate_control(resolve(row['image']),before,frame)) if row else None
         if box is None:return fail('历史入口无法按外观和相对位置唯一定位，动作未执行')
         proposal.update(target=control['name'],x=(box[0]+box[2])//2,y=(box[1]+box[3])//2)
     write_json(folder/'proposal.json',proposal)
@@ -139,7 +140,7 @@ def try_step(transport, request, frame):
         if not shortcut_match(snapshot,records,state,edge,frame):return fail('投递前后续入口依据发生变化，动作未执行')
     elif not same_surface(before,frame):return fail('投递前画面变化，动作未执行')
     if proposal['action']=='click':
-        box=locate_control(resolve(row['image']),before,frame)
+        box=click_box(row,locate_control(resolve(row['image']),before,frame))
         if box is None or not(box[0]<=proposal['x']<box[2] and box[1]<=proposal['y']<box[3]):return fail('投递前入口位置变化，动作未执行')
     event['status']='dispatching';write_json(run/'visual_navigation_pending.json',event)
     write_json(folder/'dispatch.json',event)

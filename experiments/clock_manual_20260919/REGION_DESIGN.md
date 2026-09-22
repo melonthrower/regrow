@@ -131,3 +131,11 @@ object和completion是Luna基于已有证据登记的语义描述，框架检查
 补充执行边界：普通/恢复动作均输出target、action、x、y、reason、text、end_x、end_y；后三项仅输入/滚动时使用，其余填null，保持结构化接口格式固定。任务提案统一click/scroll，旧tap任务重识别时保留进度。恢复回复exception=none时，框架强制resume_exploration，不执行回复中附带的动作；屏保等应用内显示不能仅因没有控件就作为异常退出。
 
 本轮验证：123项离线检查通过；实机6次HTTP（1次400、5次成功）、2次GUI。关闭Got it成功，但旧循环随后多执行了返回，未登记屏保；新增none门禁已用call0024真实回复离线回放验证，尚未重新进行实机恢复。当前已回Clock主界面并完成发现，菜单工作未完成。详情及限制见上述records/040报告。
+
+## 控件识别框与点击框（2026-09-22）
+
+同一次控件观察保存 `bbox`（身份识别框，含必要标签）与 `click_bbox`（实际操作框），均为来源整屏坐标；`image` 裁识别图，`click_image` 裁操作区域，随观察证据保存在对应Region中。独立图标仅作外观附件，不充当点击区域。识别图匹配当前屏幕后，框架按匹配位置与尺度映射操作框；普通动作候选、自动回溯和输入框重定位使用操作框。扩大识别框不会扩大可点击范围。不能确定操作框时填null，不以标签区域代替。
+
+发现与更新使用相同两框说明；历史单框记录不改写，后续重新观察补齐。框不参与持久身份编号判定，也不是当前实时坐标；当前动作仍使用当前整屏坐标。本次只实现两框保存与消费，未改变视觉候选对模型动作的既有绑定规则。
+
+验证：`tests/test_stepwise_control_boxes.py`、`test_stepwise_visual_choices.py`、`test_stepwise_visual_backtrack.py`、`test_stepwise_input_target.py` 共26项离线通过。修正回溯测试中漏隔离的探索循环观察器（旧模拟knowledge指针为空，与本次两框无关）。原Settings截图手工提供两框重放，正确匹配Automatic Screen Lock行和对应开关；测试与日志在 `artifacts/tmp_tests/control_two_boxes_20260922/`。未调用Luna、未执行GUI、未证明模型两框输出准确率。

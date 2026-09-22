@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import uuid
+import subprocess
 import jsonschema
 import importlib.util
 
@@ -141,6 +142,12 @@ class Runner:
         self.save(job);atomic(self.run/self.pointer_name,{'episode':job['path']})
         raise Paused('repair_pending',reason)
 
+    def switch_after_service_failure(self,job):
+        decision=helper('branch_switch').correct(self,job)
+        if decision:
+            raise Paused('task_deferred','纠错已暂挂服务失败分支；重新发现后继续独立区块')
+        raise Paused('correction_blocked','服务失败分支未切换；保留未完成记录')
+
     def perform(self,stage,q=None,attempt=None):
         job=pending(self.run,self.pointer_name)
         if job is None:
@@ -149,6 +156,8 @@ class Runner:
                  'status':'initial','repairs':0,'observations':0,'history':[],'seen':[],'supplements':[]}
             self.save(job);atomic(self.run/self.pointer_name,{'episode':job['path']})
         elif stage!=job['stage']:raise Paused('correction_blocked','必须先处理尚未完成的步骤：'+job['stage'])
+        if job.get('service_failure'):
+            self.switch_after_service_failure(job)
         if job['status']=='blocked':
             last=read(self.run/'calls'/job['call']/'response.json') if job.get('call') else {}
             if last.get('resolution')=='edit_record' and self.adapters.edit_proposal(self.run,job,last.get('record_edit')):
@@ -186,7 +195,15 @@ class Runner:
                 q=request(self.root,job,self.adapters.context(self.run,job))
                 job['repairs']+=1;self.save(job)
             else:q=job['request']
-            ref,reply=self.call(q)  # Service/code exceptions propagate; pending job survives.
+            try:
+                ref,reply=self.call(q)
+            except subprocess.CalledProcessError:
+                manifest=Path(self.run)/'run_manifest.json'
+                failed=read(manifest).get('last_call') if manifest.exists() else None
+                evidence=Path(self.run)/'calls'/str(failed)/'http_error.json'
+                if not evidence.exists():raise
+                job['service_failure']={'call':failed,'error':read(evidence)};self.save(job)
+                self.switch_after_service_failure(job)
             job['call']=ref;job['history'].append({'call':ref,'role':q.get('role')})
             try:
                 if repairing:

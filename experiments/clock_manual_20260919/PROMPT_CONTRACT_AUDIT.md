@@ -531,3 +531,7 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 57项聚焦离线通过：tests/test_stepwise_shared_controls.py tests/test_stepwise_entry_evidence.py tests/test_region_registration.py tests/test_stepwise_region_tasks.py tests/test_stepwise_task_loop_handoff.py；日志artifacts/tmp_tests/shared_controls_20260922/final.log。新测试覆盖单一存储、结果更新共享、状态隔离、任务不复制、冲突、未执行拒绝及同区观察不冒充跨区关系。
 - records/200_shared_controls_20260922/register_links.py基于a0005/a0067真实同目的地证据，监督显式关联r0003.c0008与r0023.c0095，发布shared-controls-menu-20260922独立快照；所有原任务/动作结果/跳转及a0165待更新停点未变。0HTTP/0GUI。真实样例与生成上下文在该目录。不是Luna自动关系判定，也未解决服务拒绝或Hide/Show自动对应。
 - 当前物理设计、接口及未覆盖范围见SHARED_CONTROLS.md。
+
+## 2026-09-22：服务失败后的纠错分支切换
+
+模型服务错误不再只能重试原步骤：有明确HTTP错误证据时，调用一次专用纠错手册选择独立区块，暂挂未完成更新并回发现步。旧动作不得重投或伪结算。候选还排除该入口已验证目的，避免换名后仍留在失败分支。合同与测试边界见 `BRANCH_SWITCH.md`。

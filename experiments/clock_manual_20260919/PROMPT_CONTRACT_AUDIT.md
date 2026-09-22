@@ -578,3 +578,6 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 22项聚焦测试通过（artifacts/tmp_tests/task_end_20260922/green2.log），包含只观察选项即可由既有settle_task完成parameter任务；两模块语法检查通过。测试首次临时目录缺失及一次误填测试文件名均保留日志，之后更正通过。保存帧模型验证见records/215_task_end_probe_20260922，模型结果另记，不冒充新GUI轨迹。
 
 215保存帧实模型：5HTTP/0GUI。0001自然提出只查看选项、不切换保存的parameter任务；0002/0003测试样例名称不一致，不计端到端通过。修正样例后0004只查看选项done、0005明确切换目标pending，均经既有settle_task内存结算接受，schema通过。未改真实图、未验证持续实跑。
+
+## 2026-09-22：空图首次发现的null合同闭环
+216新Clock首次发现0001按发送schema输出focus_presence=null，却被commit和registration_diagnostics各自重建的string schema拒绝，纠错0002/0003受原null schema约束无法修复，0探索GUI后停止。schema工厂现在统一接收focus_present，发送、commit、聚合诊断使用相同条件；不是让模型猜一个不存在的定位区块。17项聚焦测试通过，含create_run空图→请求→原提交→登记的贯穿用例，日志artifacts/tmp_tests/empty_discovery_20260922/green2.log。Clock旧失败保留；用户改为先跑OSWorld Settings，未恢复Clock。

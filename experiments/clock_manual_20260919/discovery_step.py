@@ -19,13 +19,14 @@ def registration():
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 
 
-def schema(root,mode):
+def schema(root,mode,focus_present=True):
     value=json.loads((Path(root)/'遍历prompt/输出格式/首屏观察.schema').read_text())
     for key in ('regions','controls'):
         item=value['properties'][key]['items']
         item['properties'].update(previous_name={'type':['string','null']},identity={'type':'string','enum':['same','new','uncertain']},identity_evidence={'type':'string'})
         item['required']+=['previous_name','identity','identity_evidence']
-    value['properties']['focus_presence']={'type':'string','enum':['interactive','not_interactive','uncertain']}
+    value['properties']['focus_presence']=({'type':'string','enum':['interactive','not_interactive','uncertain']}
+        if focus_present else {'type':'null','description':'本轮没有指定定位区块'})
     value['required'].append('focus_presence')
     value['properties']['controls']['maxItems']=8 if mode=='local' else 0
     if mode=='local':value['properties']['regions']['maxItems']=1
@@ -88,10 +89,8 @@ def prepare(root,records,state,frame):
              '省略的候选数量':plan.get('omitted_candidates',0)}
     if plan.get('foreground_check'):
         dynamic['前景归属核对']={'候选独立区块':records[plan['foreground_check']['region']]['name'],'说明':plan['foreground_check']['reason']}
-    response_schema=reg.sibling('control_records').extend_schema(schema(root,plan['mode']),required=True)
+    response_schema=reg.sibling('control_records').extend_schema(schema(root,plan['mode'],focus is not None),required=True)
     reg.sibling('region_identity').extend_schema(response_schema,required=True)
-    if focus is None:
-        response_schema['properties']['focus_presence']={'type':'null','description':'本轮没有指定定位区块'}
     response_schema['properties']['foreground']['required']+=['exception','recovery_handoff']
     response_schema['properties']['foreground']['properties']['exception']['enum']=['none','blocking_popup','unexpected_exit','external_app','unclassified']
     return {'pipeline_step':'discovery','role':'observation','stage':'discovery','system_prompt':'\n\n'.join(p['text'] for p in parts),
@@ -163,7 +162,8 @@ def await_discovery(run, frame, evidence):
 def commit(root, run, call_ref):
     reg=registration();run=Path(run).resolve();call=run/'calls'/call_ref
     request,reply=reg.sibling('step_repair').submission(run,call_ref);ctx=request['discovery_context']
-    jsonschema.validate(reply,schema(root,ctx['mode']))
+    contract=schema(root,ctx['mode'],ctx.get('focus') is not None)
+    jsonschema.validate(reply,contract)
     _,known,current=load(run)
     if current.get('next_action_mode')!='discover':raise ValueError('not awaiting discovery')
     frame=current['pending_frame']
@@ -184,7 +184,7 @@ def commit(root, run, call_ref):
     request,reply,audit=reg.sibling('region_identity').prepare(run,request,reply)
     ctx=request['discovery_context']
     if audit:reg.write_json(call/'visual_identity.json',{'matches':audit,'effective_candidate':reply})
-    reg.sibling('registration_diagnostics').check('discovery',{**request,'response_schema':schema(root,ctx['mode'])},reply,known)
+    reg.sibling('registration_diagnostics').check('discovery',{**request,'response_schema':contract},reply,known)
     validate_identity(reply)
     for r in reply['regions']:
         if r['identity']=='same':

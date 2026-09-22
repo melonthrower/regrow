@@ -139,3 +139,19 @@ def test_recovery_retains_task_even_when_external_action_owner_differs(tmp_path,
     runner=mod('recover_external').RecoveryRun.__new__(mod('recover_external').RecoveryRun);runner.run=run
     episode,_=runner.state()
     assert episode['working_region']=='task-region' and episode['trigger_region']=='r1'
+
+
+def test_empty_graph_discovery_accepts_its_null_focus_contract(tmp_path):
+    import json
+    from PIL import Image
+    frame=tmp_path/'frame.png';Image.new('RGB',(50,80),'white').save(frame)
+    run=mod('app_launcher').create_run(tmp_path/'runs','com.example.clock','Clock','emulator-test',frame)
+    m=mod('discovery_step');q=m.request_from_run(ROOT,run)
+    assert q['response_schema']['properties']['focus_presence']['type']=='null'
+    reply=discovery_reply();reply['focus_presence']=None;reply['controls']=[]
+    reply['regions'][0].update(identity='new',previous_name=None)
+    call=run/'calls/0001';call.mkdir();(call/'request.json').write_text(json.dumps(q));(call/'response.json').write_text(json.dumps(reply))
+    m.commit(ROOT,run,'0001')
+    _,records,state=m.load(run)
+    assert len(records)==1 and state['interactive_regions']
+    assert all(not r.get('actions') for r in records.values())

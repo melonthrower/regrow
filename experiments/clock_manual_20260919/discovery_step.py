@@ -222,6 +222,8 @@ def commit(root, run, call_ref):
             if state.get('required_control') and state['required_control'] not in state['observation']['control_refs']:
                 state.update(next_action_mode='review_result',reason='route_control_unconfirmed')
             state.pop('inspection_region',None);state.pop('required_control',None)
+        if ctx['mode']=='local' and state['next_action_mode']=='explore' and state.get('working_region') not in refs:
+            state['reason']='navigation_from_foreground'
         state['handoff_summary']=reply['foreground']['description']
         if state['next_action_mode']!='discover':state.pop('pending_frame',None)
     return publish(run,'discovery-'+call_ref,mutate)
@@ -230,6 +232,12 @@ def commit(root, run, call_ref):
 def schedule_local_inspection(records,state):
     target=state['working_region'];refs=state['interactive_regions']
     route=registration().sibling('stepwise_flow').shortest_known_path(records,state,target,require_control=False)
+    if refs and target not in refs and (not route or route[0]['operation']=='back'):
+        # Foreground is identified. Back needs no control crop or task inventory.
+        # Let the ordinary navigation agent choose; this does not assert a destination.
+        state.pop('inspection_region',None);state.pop('required_control',None)
+        state.update(next_action_mode='explore',reason='navigation_from_foreground',phase='ready_for_next_action')
+        return
     if target in refs:
         state['inspection_region']=target;state.pop('required_control',None)
     elif route:

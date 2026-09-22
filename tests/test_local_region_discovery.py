@@ -48,3 +48,20 @@ def test_discovery_and_action_reader_share_old_operation_resolution(tmp_path):
  (p/'dispatch.json').write_text(json.dumps({'source_region':'r0','source_control':'c0','action':{'kind':'tap'}}))
  m.resolve_action_operations(r,tmp_path)
  assert r['r0']['actions']['a1']['operation']=='tap'
+
+
+def test_known_foreground_without_route_can_choose_back_without_control_inventory():
+ m=mod('discovery_step')
+ regions={'goal':{'controls':{},'actions':{},'transitions':[]},'menu':{'controls':{},'actions':{},'transitions':[]}}
+ state={'working_region':'goal','interactive_regions':['menu'],'observation':{'control_refs':[]},'inspection_region':'goal','required_control':'stale'}
+ m.schedule_local_inspection(regions,state)
+ assert state['next_action_mode']=='explore'
+ assert state['reason']=='navigation_from_foreground'
+ assert 'inspection_region' not in state and 'required_control' not in state
+
+
+def test_navigation_precedes_foreground_task_inventory():
+ m=mod('region_tasks')
+ state={'next_action_mode':'explore','interactive_regions':['menu'],'reason':'navigation_from_foreground'}
+ base={'navigation_advice':True,'action_ready':True}
+ assert m.attach(ROOT,{'goal':{},'menu':{}},state,'goal',base) is base

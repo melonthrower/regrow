@@ -72,7 +72,7 @@ def request(root,job,context):
     prompt=Path(root)/'遍历prompt/纠错/步骤纠正.prompt'
     edit={'type':'object','properties':{n:{'type':'string'} for n in ('region','control','field','before','after','evidence')},
           'required':['region','control','field','before','after','evidence'],'additionalProperties':False}
-    fields={'blocked_by':{'type':'string','enum':['none','blocking_popup','unexpected_exit','external_app','control_not_visible','binding_conflict','review_required']},'reason':{'type':'string'},'resolution':{'type':'string','enum':['revise','observe','edit_record','defer','blocked']},
+    fields={'blocked_by':{'type':'string','enum':['none','blocking_popup','unexpected_exit','external_app','control_not_visible','binding_conflict','model_response_parse_error','review_required']},'reason':{'type':'string'},'resolution':{'type':'string','enum':['revise','observe','edit_record','defer','blocked']},
             'proposal':{'anyOf':[deepcopy(original['response_schema']),{'type':'null'}]},
             'record_edit':{'anyOf':[edit,{'type':'array','items':edit},{'type':'null'}]}}
     if job['stage']=='task_proposal':fields['proposal']['anyOf'][0]['properties']['operations']['items']['properties']['control'].pop('enum',None)
@@ -81,6 +81,7 @@ def request(root,job,context):
              '相关记录与可用能力':context,'被拒绝回复':job.get('candidate'),'具体校验错误':job.get('error'),'框架错误分类':job.get('blocked_by','none'),
              '执行状态':'动作已执行，只能修复登记，禁止重做动作' if job.get('attempt') else '本步骤未执行动作',
              '本次修复历史':job['history'],'补充观察':job.get('supplements',[]),
+             '模型回复解析错误':job.get('parse_failure'),
              '图片说明':'前面的图片仍为原请求证据；追加图片仅用于稍后的补充观察，不能代替原动作后图。'}
     if context.get('失败对象') and context.get('失败对象',{}).get('控件')==context.get('任务目标',{}).get('控件') and original.get('source',{}).get('region')==original.get('source',{}).get('task_region',original.get('source',{}).get('region')):
         dynamic['原动态上下文']='继续下方失败对象对应的原任务；遵守所列任务目的、动作类型和本轮约束。无关任务历史已省略。'
@@ -114,6 +115,18 @@ class Runner:
         self.pointer_name=pointer_name
 
     def save(self,job):atomic(self.run/job['path'],job)
+
+    def repair_parse_failure(self,job):
+        manifest=self.run/'run_manifest.json'
+        failed=read(manifest).get('last_call') if manifest.exists() else None
+        path=self.run/'calls'/str(failed)/'parse_error.json'
+        if not path.exists():return False
+        detail=read(path)
+        job.update(status='repair',candidate=None,blocked_by='model_response_parse_error',
+                   parse_failure={'call':failed,**detail},error='模型回复解析错误：'+detail['reason'])
+        job['history'].append({'call':failed,'error':job['error']})
+        self.save(job)
+        return True
 
     def stop(self,job,reason):
         if not isinstance(reason,str):reason=json.dumps(reason,ensure_ascii=False)
@@ -176,6 +189,8 @@ class Runner:
                     self.adapters.observe(self,job)
                     if job['stage']=='action' and job['request'].get('action_ready'):
                         job['status']='initial';self.save(job);continue
+                except subprocess.CalledProcessError:
+                    if not self.repair_parse_failure(job):raise
                 except (ValueError,jsonschema.ValidationError) as error:
                     job['error']=diagnostic(error);job['history'].append({'observation_error':diagnostic(error)})
                 job['status']='repair';self.save(job);continue
@@ -201,7 +216,9 @@ class Runner:
             except subprocess.CalledProcessError:
                 manifest=Path(self.run)/'run_manifest.json'
                 failed=read(manifest).get('last_call') if manifest.exists() else None
-                evidence=Path(self.run)/'calls'/str(failed)/'http_error.json'
+                folder=Path(self.run)/'calls'/str(failed)
+                if self.repair_parse_failure(job):continue
+                evidence=folder/'http_error.json'
                 if not evidence.exists():raise
                 job['service_failure']={'call':failed,'error':read(evidence)};self.save(job)
                 self.switch_branch(job)

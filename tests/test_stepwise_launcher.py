@@ -23,9 +23,10 @@ def test_new_run_has_empty_knowledge_and_no_clock_history(tmp_path,modules):
     assert list((snapshot/'regions').iterdir())==[]
     assert not (first/'graph_snapshots/0003.json').exists()
     assert (first/'call_once.py').is_file()
+    assert json.loads((first/'run_manifest.json').read_text())['framework_source']==str(ROOT.resolve())
 
 
-def test_block_reason_names_the_missing_control(tmp_path,modules):
+def test_notice_names_the_missing_control_without_blocking(tmp_path,modules):
     from tests.test_stepwise_progress import fixture
     _,progress=modules
     r,path=fixture(tmp_path)
@@ -33,9 +34,9 @@ def test_block_reason_names_the_missing_control(tmp_path,modules):
     path.write_text(json.dumps(r))
     statefile=path.parents[2]/'runtime_state.json';state=json.loads(statefile.read_text())
     state.update(interactive_regions=['menu'],observation={'control_refs':[]});statefile.write_text(json.dumps(state))
-    block=progress.snapshot(tmp_path)['blocker']
-    assert block['code']=='task_control_unlocated' and 'Settings' in block['reason']
-    assert block['region']=='溢出菜单' and block['tasks']==['查看设置']
+    result=progress.snapshot(tmp_path)
+    assert result['blocker'] is None
+    assert result['localization_notice']=={'region':'溢出菜单','controls':['Settings']}
 
 
 def test_application_selection_preserves_old_runs_and_reobserves_resume(tmp_path,modules):

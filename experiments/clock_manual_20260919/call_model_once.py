@@ -3,6 +3,10 @@ import json,sys,time
 RUN=Path(__file__).resolve().parent; ROOT=next(p for p in RUN.parents if (p/'gui_rewalk').is_dir());sys.path.insert(0,str(ROOT))
 from gui_rewalk.src.core.explore import agent as transport
 from gui_rewalk.src.core.explore.api_config import load_explore_api_config,local_explore_api_config_path
+manifest=json.loads((RUN/'run_manifest.json').read_text())
+source=Path(manifest.get('framework_source',ROOT/'experiments/clock_manual_20260919'))
+sys.path.insert(0,str(source))
+from model_reply_parse import parse,ReplyParseError
 call=RUN/'calls'/sys.argv[1];request=json.loads((call/'request.json').read_text())
 def save(p,v):
  with p.open('x') as f:json.dump(v,f,ensure_ascii=False,indent=2)
@@ -15,7 +19,13 @@ def post(*args,**kwargs):
  count+=1;kwargs['json']['max_output_tokens']=6500
  with (RUN/'events.jsonl').open('a') as f:f.write(json.dumps({'type':'model_request_started','call':call.name,'model':'gpt-5.6-luna'})+'\n')
  start=time.time();response=original(*args,**kwargs);save(call/'http.json',{'status':response.status_code,'seconds':time.time()-start})
- if response.ok:save(call/'raw_response.json',response.json())
+ if response.ok:
+  body=response.json();save(call/'raw_response.json',body)
+  try:result=parse(body)
+  except ReplyParseError as error:
+   save(call/'parse_error.json',error.detail);raise
+  normalized={**body,'output_text':json.dumps(result,ensure_ascii=False)}
+  response.json=lambda:normalized
  else:save(call/'http_error.json',{'status':response.status_code,'body':response.text.replace(cfg.api_key,'[credential]').replace(cfg.base_url,'[endpoint]')})
  return response
 transport.requests.post=post

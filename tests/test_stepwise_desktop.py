@@ -75,3 +75,25 @@ def test_screenshot_stops_after_three_invalid_responses(tmp_path,monkeypatch):
  t=m.DesktopRun.__new__(m.DesktopRun);t.endpoint='http://test'
  with pytest.raises(ValueError):t.screenshot(tmp_path/'frame.png')
  assert len(calls)==3 and not (tmp_path/'frame.png').exists()
+
+
+@pytest.mark.parametrize('exhausted',[False,True])
+def test_screenshot_transport_failure_retries_reads_only(tmp_path,monkeypatch,exhausted):
+ from io import BytesIO
+ from PIL import Image
+ from types import SimpleNamespace
+ m=mod('desktop_transport');buf=BytesIO();Image.new('RGB',(8,8)).save(buf,format='PNG');calls=[]
+ def get(*a,**k):
+  calls.append(a)
+  if exhausted or len(calls)==1:raise m.requests.exceptions.ChunkedEncodingError('incomplete image')
+  return SimpleNamespace(content=buf.getvalue(),raise_for_status=lambda:None)
+ monkeypatch.setattr(m.requests,'get',get);monkeypatch.setattr(m.time,'sleep',lambda _:None)
+ monkeypatch.setattr(m.requests,'post',lambda *a,**k:pytest.fail('capture must not send actions'))
+ t=m.DesktopRun.__new__(m.DesktopRun);t.endpoint='http://test'
+ if exhausted:
+  with pytest.raises(m.requests.exceptions.ChunkedEncodingError):t.screenshot(tmp_path/'frame.png')
+  assert len(calls)==3
+ else:
+  t.screenshot(tmp_path/'frame.png');assert len(calls)==2
+  assert (tmp_path/'frame.png').read_bytes()==buf.getvalue()
+ assert json.loads((tmp_path/'frame.png.capture.json').read_text())['failures'][0]['error_type']=='ChunkedEncodingError'

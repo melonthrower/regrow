@@ -56,7 +56,13 @@ class DesktopRun(RecoveryRun):
         from PIL import Image
         path=Path(path);failures=[]
         for attempt in range(3):
-            r=requests.get(self.endpoint+'/screenshot',timeout=15);r.raise_for_status()
+            try:
+                r=requests.get(self.endpoint+'/screenshot',timeout=15);r.raise_for_status()
+            except (requests.exceptions.ChunkedEncodingError,requests.exceptions.ConnectionError,requests.exceptions.Timeout) as error:
+                failures.append({'attempt':attempt+1,'error_type':type(error).__name__,'error':'screenshot transfer incomplete'})
+                path.with_name(path.name+'.capture.json').write_text(json.dumps({'failures':failures},indent=2))
+                if attempt==2:raise
+                time.sleep(.3);continue
             try:
                 with Image.open(BytesIO(r.content)) as image:
                     if image.format!='PNG':raise ValueError('OSWorld screenshot is not PNG')

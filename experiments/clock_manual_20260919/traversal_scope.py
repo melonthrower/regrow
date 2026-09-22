@@ -63,7 +63,7 @@ def exclude_known_external(run,records=None,state=None):
 
 
 def skip_prohibited(run,request,proposal,call):
-    """Retire an explicitly prohibited task without recording a GUI attempt."""
+    """Defer a restricted task or prerequisite without erasing the exploration gap."""
     if not proposal.get('skip_task'):return False
     if proposal.get('action')!='none' or not proposal.get('reason','').strip():
         raise ValueError('跳过任务使用none，并说明违反哪项当前限制')
@@ -73,10 +73,14 @@ def skip_prohibited(run,request,proposal,call):
     discovery=helper('discovery_step');_,records,state=discovery.load(run)
     task=records.get(rid,{}).get('tasks',{}).get(name)
     if task is None:raise ValueError('当前请求没有可跳过的探索任务')
-    if task.get('scope_exclusion',{}).get('source_call')==call:return True
+    if task.get('deferral',{}).get('source_call')==call:return True
     def mutate(records,state,*args):
-        records[rid]['tasks'][name]=record_only(records[rid]['tasks'][name],proposal['reason'],
-            {'policy':'traversal_restriction','source_call':call,'action_executed':False})
+        task=records[rid]['tasks'][name]
+        task.setdefault('scope_history',[]).append({k:deepcopy(task[k]) for k in ('handling','status','reason','blocker','deferral') if k in task})
+        task.update(handling='defer',status='blocked',
+                    blocker={'condition':'review_required','source_call':call,'reason':proposal['reason']},
+                    deferral={'reason':proposal['reason'],'source_call':call,'action_executed':False,
+                              'retry_when':'前置条件或允许范围变化后重新评估；仅重新定位不恢复'})
         if state.get('active_task')=={'region':rid,'name':name}:state.pop('active_task',None)
     discovery.publish(run,'scope-skip-'+uuid.uuid4().hex,mutate)
     return True

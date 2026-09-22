@@ -16,13 +16,16 @@ def setup(tmp_path):
     return run,q,scope,d
 
 
-def test_prohibited_task_is_recorded_and_another_remains_schedulable(tmp_path):
+def test_prohibited_task_is_deferred_and_another_remains_schedulable(tmp_path):
     run,q,scope,d=setup(tmp_path)
     before=deepcopy(d.load(run)[1]['r1']['actions']);obs=deepcopy(d.load(run)[2]['observation'])
     assert scope.skip_prohibited(run,q,{'action':'none','skip_task':True,'reason':'任务要求修改熄屏配置，违反当前只读限制'},'call')
     _,records,state=d.load(run);t=records['r1']['tasks']['change']
-    assert t['status']=='record_only' and t['handling']=='record' and t['attempts']==['old']
-    assert t['scope_exclusion']['policy']=='traversal_restriction'
+    assert t['status']=='blocked' and t['handling']=='defer' and t['attempts']==['old']
+    assert t['blocker']['condition']=='review_required'
+    assert t['deferral']['reason']=='任务要求修改熄屏配置，违反当前只读限制'
+    assert t['deferral']['source_call']=='call'
+    assert not tasks().coverage(records['r1'])['complete']
     assert t['scope_history'][0]['status']=='pending'
     assert records['r1']['actions']==before and state['observation']==obs
     assert 'active_task' not in state and state['next_action_mode']=='explore'
@@ -73,3 +76,17 @@ def test_runner_continues_after_skip_without_rediscovery_or_gui(tmp_path,monkeyp
 def test_action_schema_is_accepted_by_strict_model_output_contract():
     m=tasks().helper('action_commands');schema=m.schema()
     assert set(schema['properties'])==set(schema['required'])
+
+
+def test_forbidden_prerequisite_stays_blocked_after_reobservation(tmp_path):
+    run,q,scope,d=setup(tmp_path)
+    reason='灰色入口可能依赖总开关；本轮禁止修改该连接条件，尚未验证依赖关系'
+    proposal={'action':'none','skip_task':True,'reason':reason}
+    assert scope.skip_prohibited(run,q,proposal,'call')
+    _,records,state=d.load(run)
+    records['r1']['controls']['c1']['observations']=[{'image':'new.png','evidence':{'source_call':'next'}}]
+    tasks().helper('task_deferral').resume_localized(records,['r1'],'next',{'exception':'none'})
+    assert records['r1']['tasks']['change']['status']=='blocked'
+    assert records['r1']['tasks']['change']['deferral']['reason']==reason
+    assert scope.skip_prohibited(run,q,proposal,'call')
+    assert len(d.load(run)[1]['r1']['tasks']['change']['scope_history'])==1

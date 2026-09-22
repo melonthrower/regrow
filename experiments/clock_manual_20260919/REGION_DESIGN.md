@@ -244,3 +244,5 @@ Settings 的共享菜单仍为 r0003：r0001/c0002、r0010/c0049、r0022/c0081 �
 环境只读规则从桌面执行提示移至 `遍历prompt/平台/遍历环境只读.prompt`，由共享 `RecoveryRun.call` 在保存与发送请求前加入；桌面同样通过该入口。发现、任务提出、动作、更新、恢复和纠错均收到规则。系统显示/输入等支撑遍历的配置仅观察；文档缩放、绘图尺寸等业务内容参数仍可验证。已有修改任务通过 none + skip_task 暂挂，不改写历史为未执行；这是提示约束，不是执行器硬拦截。
 实际旧故障：Android Settings 0164 调节亮度，后续观察46%，原先83%；已暂停并保留0165更新，不猜测原始系统值、不伪造恢复。原因是安卓未收到只在桌面添加的环境限制。运行中的冻结源码未热改。
 验证：43项聚焦测试通过（test_stepwise_environment_scope、test_stepwise_desktop、test_recovery_discovery、test_stepwise_frame_context、test_unified_stepwise_recovery）；补齐旧恢复测试回复缺失的必填 skip_task。记录在 artifacts/tmp_tests/shared_environment_scope_20260922/final_result.txt。陌生读者复核通过；Luna独立读取0163/0164原截图和加入规则后的请求，分别输出record及none/skip_task，两份schema通过。证据 records/268_shared_environment_scope_20260922。保存帧测试未执行GUI，尚非新规则实机遵守证明。
+
+实机续跑补充：records/269_settings_scope_resume_20260922 从暂停的Settings原图续跑，旧manifest备份，新冻结源仅更新本次规则；其他三路未热改。0166–0170实际发送请求含共享规则；0168自主修复功能约束引用。0169尝试点击Display size and text，0170仅确认亮度浮层消失、仍在Display，不能说已到达目标页。当前证明接线和续跑正常，尚未遇到新修改任务验证实机跳过。旧亮度修改事实完整保留。

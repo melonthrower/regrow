@@ -27,6 +27,8 @@ def normalize(proposal):
 def validate(proposal):
     import jsonschema
     jsonschema.validate(proposal,schema())
+    if proposal.get("skip_task") and (proposal["action"]!="none" or not proposal.get("reason","").strip()):
+        raise ValueError("跳过任务使用none，并说明违反哪项当前限制")
     commands(normalize(proposal))
 
 

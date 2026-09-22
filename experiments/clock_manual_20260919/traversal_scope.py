@@ -60,3 +60,23 @@ def exclude_known_external(run,records=None,state=None):
             if state.get('active_task')=={'region':rid,'name':name}:state.pop('active_task',None)
     discovery.publish(run,'external-scope-'+uuid.uuid4().hex,mutate)
     return True
+
+
+def skip_prohibited(run,request,proposal,call):
+    """Retire an explicitly prohibited task without recording a GUI attempt."""
+    if not proposal.get('skip_task'):return False
+    if proposal.get('action')!='none' or not proposal.get('reason','').strip():
+        raise ValueError('跳过任务使用none，并说明违反哪项当前限制')
+    if (Path(run)/'execution_pending.json').exists():
+        raise ValueError('已有执行尚未结算，不能跳过结果登记')
+    source=request.get('source',{});rid=source.get('task_region');name=source.get('task_name')
+    discovery=helper('discovery_step');_,records,state=discovery.load(run)
+    task=records.get(rid,{}).get('tasks',{}).get(name)
+    if task is None:raise ValueError('当前请求没有可跳过的探索任务')
+    if task.get('scope_exclusion',{}).get('source_call')==call:return True
+    def mutate(records,state,*args):
+        records[rid]['tasks'][name]=record_only(records[rid]['tasks'][name],proposal['reason'],
+            {'policy':'traversal_restriction','source_call':call,'action_executed':False})
+        if state.get('active_task')=={'region':rid,'name':name}:state.pop('active_task',None)
+    discovery.publish(run,'scope-skip-'+uuid.uuid4().hex,mutate)
+    return True

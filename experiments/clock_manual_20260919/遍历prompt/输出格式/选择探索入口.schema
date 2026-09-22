@@ -49,6 +49,10 @@
         "integer",
         "null"
       ]
+    },
+    "skip_task": {
+      "type": "boolean",
+      "description": "仅当前任务违反明确的遍历限制时为true，搭配none和具体原因；普通定位困难不跳过。省略视为false。"
     }
   },
   "required": [

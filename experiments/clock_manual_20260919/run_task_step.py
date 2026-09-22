@@ -18,6 +18,7 @@ import progress
 import step_repair
 import visual_backtrack
 import exploration_loop
+import traversal_scope
 
 
 def foreground_window(transport):
@@ -148,6 +149,10 @@ def _run_step(root,run,out):
     accepted=resumed if resumed and resumed['stage']=='action' else repair.perform('action',q)
     result=accepted['result'];q=result['request'];ref=result['call'];proposal=result['proposal'];binding=result['binding']
     write_json(out/'binding.json',binding)
+    if traversal_scope.skip_prohibited(run,q,proposal,ref):
+        write_json(out/'result.json',{'status':'ready_next_round','calls':calls,'gui_actions':0,
+                   'skipped_task':q['source'].get('task_name'),'reason':proposal['reason']})
+        transport.account['status']='ready_next_round';transport.save();return
     # Repairs can consume the reserve; never deliver without result-call capacity.
     if transport.account['http_started']>=transport.account['max_http']:
         raise step_repair.Paused('ready_next_round','动作尚未执行，下一轮重新核对目标后继续')

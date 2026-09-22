@@ -19,7 +19,7 @@ def fixture(tmp_path):
     result={'foreground':{'description':'Browser','evidence':'image','uncertainty':''},'regions':[],'controls':[],'excluded':[],'uncertainties':['policy not seen'],
         'action_result':{'exception':'external_app','description':'Browser opened, policy unconfirmed','evidence':'images'},'previous_regions':[{'name':'Menu','state':'not_visible','evidence':'image'}],
         'working_context':{'region_name':'Menu','preserve_record':True,'reason':'unfinished'},
-        'exploration_update':{'entry_name':'Policy','attempt_status':'executed','outcome':'unconfirmed','evidence':'records'},'handoff_summary':'Menu remains unfinished'}
+        'exploration_update':{'attempt_status':'executed','outcome':'unconfirmed','evidence':'records'},'handoff_summary':'Menu remains unfinished'}
     for p,d in [('calls/0001/response.json',result),('action_attempts/a1/receipt.json',{'exit_code':0}),('graph_snapshots/0001.json',graph)]:
         (run/p).write_text(json.dumps(d))
     return run,graph,result

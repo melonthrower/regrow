@@ -437,7 +437,7 @@ def _assemble_action_context(root, records, state, region_ref):
                 current=(edge['source_region'] in state['interactive_regions'] and edge['source_control'] in state['observation'].get('control_refs',[]))
                 status='本轮已有定位，仍需核对当前截图' if current else '历史入口，尚未确认当前可操作'
                 lines.append(f"- 「{control['name']}」｜所属：{owner['name']}｜已知去向：{records[edge['target_region']]['name']}｜{status}"+(f"｜外观：{appearance}" if appearance else ''))
-            lines.append('后续入口不是必做顺序；当前已登记且定位可靠时可以直接选择。仅看见相似图标或入口未登记到当前前景时，用none请求发现，不猜坐标。')
+            lines.append('后续入口不是必做顺序；当前截图中目标位置与作用可靠时可直接选择，不要求已登记。只看见相似图标、无法确认对象或作用时，用none请求发现，不猜坐标。')
 
     else:
         lines.append('当前图中尚未记录到达路径；请根据截图自行寻找入口，执行后再确认实际落点。')

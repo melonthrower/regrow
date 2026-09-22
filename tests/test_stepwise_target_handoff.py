@@ -26,7 +26,7 @@ def test_action_and_repair_receive_same_target_observation(tmp_path):
     d.publish(run,'target-observation',seed)
     _,records,state=d.load(run);q['source']['observation']=state['observation']['id']
     q.update(action_ready=True,backend_candidates=[{'id':'c1','name':'Policy'}],user_prompt='任务',dynamic_prompt='任务')
-    m=tasks().helper('target_observation');m.attach(q,records)
+    m=tasks().helper('target_observation');q=m.attach(q,records)
     assert '顶部文字入口' in q['user_prompt']
     ctx=tasks().helper('repair_stages').context(run,{'stage':'action','request':q})
     assert ctx['区块'][0]['控件'][0]['目标观察']==q['target_observations'][0]['目标观察']

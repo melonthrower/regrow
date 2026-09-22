@@ -38,6 +38,13 @@ def observe(run,round_key):
     row={'round':str(round_key),'work':work,'task':state.get('active_task'),
          'position':sorted(state.get('interactive_regions',[])),'mode':state.get('next_action_mode'),
          'progress':progress_key(records)}
+    last=state.get('last_action_result',{})
+    action=records.get(last.get('region'),{}).get('actions',{}).get(last.get('action'))
+    if action:
+        owner=records[last['region']]
+        row['recent_action']={'区块':owner['name'],
+            '目标':owner.get('controls',{}).get(action.get('control'),{}).get('name') or action.get('association',{}).get('target','未关联控件'),
+            '动作':action.get('operation'),'结果':action.get('result',{})}
     ledger['history']=(ledger['history']+[row])[-9:];repair.atomic(path,ledger)
     return detect(ledger['history'])
 

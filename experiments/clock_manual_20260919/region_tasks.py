@@ -43,6 +43,7 @@ def plan_request(root,records,state,rid):
     schema['properties']['operations']['items']['properties']['control']['enum']=[c['name'] for c in region['controls'].values()]+['']
     visible=set(state.get('observation',{}).get('control_refs',[]))
     dynamic={'区块':region['name'],'描述':region['description'],
+        '描述来源':'已有区块记录，可能来自更早观察；当前对象与状态以截图为准。图片匹配定位不重新确认语义，登记名中的实例与本图不一致时，不把当前对象的任务绑定给历史实例；用partial说明需重新辨认的控件与归属缺口。',
         '补充清点原因':region.get('task_inventory',{}).get('review',{}).get('reason',''),
         '控件':[{'name':c['name'],'目标观察':helper('target_observation').describe(c,state.get('observation',{}).get('id')),
                  '当前定位':'本轮已定位，仍需看图核对' if cid in visible else '本轮未定位，仅为历史记录',

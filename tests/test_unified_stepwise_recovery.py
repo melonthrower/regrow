@@ -13,7 +13,7 @@ def test_recovery_uses_same_action_schema_as_exploration():
 
 
 def decision(exception='blocking_popup',mode='act',action=None,tool=None):
-    if action:action={**{'text':None,'end_x':None,'end_y':None},**action}
+    if action:action={**{'text':None,'end_x':None,'end_y':None,'skip_task':False},**action}
     return {'exception':exception,'decision':mode,'action':action,'framework_tool':tool,'reason':'明确关闭入口','handoff':'查看下一张截图确认是否清除'}
 
 
@@ -40,6 +40,7 @@ def test_new_exceptions_route_without_registering_external_regions():
     m=tasks().helper('update_step')
     for name in ['blocking_popup','unexpected_exit','external_app','unclassified']:
         r=reply(name)
+        r['exploration_update'].pop('entry_name')  # Removed from the current wire schema.
         assert m.route_update(ROOT,r,{'exit_code':0})['next_action_mode']=='recover'
 
 

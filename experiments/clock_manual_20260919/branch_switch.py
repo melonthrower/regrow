@@ -27,6 +27,22 @@ def trigger(run,job,failure,failed_call):
     return {'kind':'model_service_error','call':failed_call,'error':failure}
 
 
+def readable_trigger(cause,records):
+    if cause.get('kind')!='exploration_loop':return cause
+    def name(ref):return records.get(ref,{}).get('name','历史区块（当前记录无法解析名称）')
+    rows=[];previous=None
+    for row in cause['history']:
+        task=row.get('task') or {}
+        rows.append({'所在区块':[name(r) for r in row.get('position',[])],
+            '工作区块':name(row.get('work')),'工作任务':task.get('name') if isinstance(task,dict) else task,
+            '进展':'此段起点；后续与此比较' if previous is None else ('记录摘要未变化' if row.get('progress')==previous else '记录摘要发生变化'),
+            '最近动作':row.get('recent_action','旧记录未提供动作摘要，不能推断执行了什么')})
+        previous=row.get('progress')
+    return {'类型':'探索循环','重复次数':cause['repetitions'],'循环长度':cause['cycle_length'],
+        '判定依据':'框架比较控件、任务状态、动作关系、功能整理及参数状态；连续重复位置且上述记录无变化。不是仅按点击次数判断。',
+        '近期经过':rows}
+
+
 def request(root, run, job, frame, failure, failed_call):
     cause=trigger(run,job,failure,failed_call)
     snapshot,records,state=discovery_step.load(run)
@@ -50,7 +66,7 @@ def request(root, run, job, frame, failure, failed_call):
         if r.get('tasks') and not pending:continue
         candidates.setdefault(r['name'],[]).append((rid,pending))
     candidates={n:v[0] for n,v in candidates.items() if len(v)==1}
-    dynamic={'当前问题':{'失败步骤':job['stage'],'触发证据':cause,
+    dynamic={'当前问题':{'失败步骤':job['stage'],'触发证据':readable_trigger(cause,records),
              '已执行动作':job.get('attempt'),'说明':'本次放弃处理原请求；不要求推断被拒原因或补写原结果。'},
              '暂挂区块':[records[rid]['name'] for rid in sorted(excluded) if rid in records],
              '工作任务':source.get('task_name'),

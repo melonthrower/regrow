@@ -224,5 +224,7 @@ def project(records,state):
     for cid,rid in proof.get('controls',{}).items():
         c=records.get(rid,{}).get('controls',{}).get(cid)
         if c and c['observations']:
-            row=dict(c['observations'][-1]);row['evidence']={**row.get('evidence',{}),'observation':proof['observation']}
+            row=dict(c['observations'][-1]);row['semantic_source']=row.get('semantic_source',dict(row.get('evidence',{})))
+            row['visual_only']=True
+            row['evidence']={**row.get('evidence',{}),'observation':proof['observation']}
             c['observations']=c['observations']+[row]

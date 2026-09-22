@@ -83,7 +83,8 @@ def test_off_route_control_binds_its_actual_owner(tmp_path):
     assert binding['status']=='matched'
     assert binding['region_ref']=='middle' and binding['working_region']=='menu'
     assert m.bind_action_target(q,{'target':'改写的入口描述','action':'click','x':100,'y':100})['control_ref']=='open'
-    assert m.bind_action_target(q,{'target':'不存在的入口','action':'click','x':60,'y':60})['status']=='unresolved'
+    unregistered=m.bind_action_target(q,{'target':'未登记的关闭位置','action':'click','x':60,'y':60})
+    assert unregistered['status']=='matched' and unregistered['control_ref'] is None
     assert m.bind_action_target(q,{'target':'系统返回','action':'back','x':None,'y':None})['status']=='matched'
 
 

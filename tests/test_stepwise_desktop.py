@@ -132,7 +132,7 @@ def test_screenshot_retries_http500_without_sending_actions(tmp_path,monkeypatch
 
 def test_foreground_connection_failure_is_unknown_not_fatal(monkeypatch):
  m=mod('desktop_transport');t=m.DesktopRun.__new__(m.DesktopRun);t.package='Clock';t.window_class='clocks'
- def failed(argv):raise m.requests.exceptions.ConnectionError('reset')
+ def failed(argv,**kwargs):raise m.requests.exceptions.ConnectionError('reset')
  monkeypatch.setattr(t,'command',failed)
  value=t.foreground_window()
  assert value['与目标应用一致'] is None and value['窗口记录']==''
@@ -141,6 +141,6 @@ def test_foreground_connection_failure_is_unknown_not_fatal(monkeypatch):
 
 def test_foreground_configuration_failure_is_not_hidden(monkeypatch):
  m=mod('desktop_transport');t=m.DesktopRun.__new__(m.DesktopRun);t.package='Clock'
- def failed(argv):raise m.requests.exceptions.InvalidURL('bad config')
+ def failed(argv,**kwargs):raise m.requests.exceptions.InvalidURL('bad config')
  monkeypatch.setattr(t,'command',failed)
  with pytest.raises(m.requests.exceptions.InvalidURL):t.foreground_window()

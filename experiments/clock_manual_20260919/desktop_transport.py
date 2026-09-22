@@ -6,6 +6,7 @@ import subprocess
 import time
 import requests
 from recover_external import RecoveryRun
+from desktop_capture import display_capture,publish_frame
 
 
 def receipt(body):
@@ -42,11 +43,12 @@ class DesktopRun(RecoveryRun):
     platform='desktop'
 
     def configure(self,manifest):
+        self.manifest=manifest
         self.endpoint=manifest['desktop']['controller'];self.launch_command=manifest['desktop']['launch_command']
         self.window_class=manifest['desktop']['window_class']
 
-    def command(self,argv):
-        r=requests.post(self.endpoint+'/execute',json={'command':argv,'shell':False},timeout=90);r.raise_for_status();return receipt(r.json())
+    def command(self,argv,timeout=90):
+        r=requests.post(self.endpoint+'/execute',json={'command':argv,'shell':False},timeout=timeout);r.raise_for_status();return receipt(r.json())
 
     def send_command(self,code):
         return self.command(['python','-c','import pyautogui,time; '+code])
@@ -56,6 +58,11 @@ class DesktopRun(RecoveryRun):
         from PIL import Image
         import progress
         path=Path(path);started=time.monotonic();attempt=0
+        container=getattr(self,'manifest',{}).get('desktop',{}).get('container')
+        source='guest_http'
+        preferred=Path(self.run)/'capture_backend.json' if getattr(self,'run',None) else None
+        if preferred and preferred.exists():
+            source=json.loads(preferred.read_text()).get('source','guest_http') if container else 'guest_http'
         def report(status,error_type=None):
             row={'status':status,'failures':attempt,'elapsed_seconds':round(time.monotonic()-started,1)}
             if error_type:row['error_type']=error_type
@@ -68,7 +75,19 @@ class DesktopRun(RecoveryRun):
             except progress.CapturePaused:
                 report('paused');raise
             error_type=None
+            if container and (source=='qemu_display' or attempt>=3):
+                try:
+                    content=display_capture(container)
+                    path.write_bytes(content)
+                    path.with_name(path.name+'.source.json').write_text(json.dumps({'source':'qemu_display'}))
+                    publish_frame(getattr(self,'run',None),path,'qemu_display')
+                    if preferred:preferred.write_text(json.dumps({'source':'qemu_display','reason':'guest screenshot service failed'}))
+                    if attempt:report('recovered')
+                    return
+                except (subprocess.SubprocessError,OSError,ValueError) as error:
+                    error_type='display_'+type(error).__name__
             try:
+                if error_type:raise requests.exceptions.ConnectionError(error_type)
                 r=requests.get(self.endpoint+'/screenshot',timeout=15);r.raise_for_status()
             except requests.exceptions.SSLError:raise
             except (requests.exceptions.ChunkedEncodingError,requests.exceptions.ConnectionError,requests.exceptions.Timeout) as error:
@@ -88,6 +107,8 @@ class DesktopRun(RecoveryRun):
                     if not evidence.exists():evidence.write_bytes(r.content)
             if error_type is None:
                 path.write_bytes(r.content)
+                path.with_name(path.name+'.source.json').write_text(json.dumps({'source':'guest_http'}))
+                publish_frame(getattr(self,'run',None),path,'guest_http')
                 if attempt:report('recovered')
                 return
             attempt+=1;report('waiting',error_type)
@@ -101,7 +122,7 @@ class DesktopRun(RecoveryRun):
     def foreground_window(self):
         code="import subprocess,re; root=subprocess.check_output(['xprop','-root','_NET_ACTIVE_WINDOW'],text=True); window=re.search(r'0x[0-9a-fA-F]+',root).group(); print(subprocess.check_output(['xprop','-id',window,'WM_CLASS','_NET_WM_NAME'],text=True))"
         try:
-            result=self.command(['python','-c',code])
+            result=self.command(['python','-c',code],timeout=5)
         except requests.exceptions.SSLError:raise
         except (requests.exceptions.ConnectionError,requests.exceptions.Timeout,requests.exceptions.ChunkedEncodingError) as error:
             return {'目标应用':self.package,'与目标应用一致':None,'窗口记录':'',

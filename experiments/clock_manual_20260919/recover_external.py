@@ -51,6 +51,8 @@ class RecoveryRun:
     def screenshot(self,path):
         result=self.adb(['exec-out','screencap','-p'])
         result.check_returncode();path.write_bytes(result.stdout)
+        from desktop_capture import publish_frame
+        publish_frame(getattr(self,'run',None),path,'adb')
 
     def state(self):
         snapshot=self.run/read(self.run/'knowledge_current.json')['snapshot']

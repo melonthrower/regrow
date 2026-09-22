@@ -201,3 +201,10 @@ Settings 的共享菜单仍为 r0003：r0001/c0002、r0010/c0049、r0022/c0081 �
 实机后续：诊断性启动后的现场中，0035由Luna点击系统概览窗口缩略图，0036确认Clocks前景并resume_exploration，0037进入发现。验证了恢复提示能指导替代操作与三步流程衔接；不等同于新启动命令独立完成整个故障恢复，也未证明原应用退出根因。
 
 2026-09-23 前景辅助读取断线：Clock已完成0051更新后，下一轮foreground_window的只读execute连接重置，尚无新GUI投递。DesktopRun只将此读取的临时连接失败/超时/断流返回为窗口信息未知并附错误类型，继续截图核验；不把未知写为目标应用确认，不重试动作，配置/证书错误仍报告。27项desktop/progress局部离线通过，日志artifacts/tmp_tests/foreground_read_20260922/green.log；证据records/253_clock_foreground_read_20260922。仅部署Clock暂停副本后续跑，Settings运行副本未热改。
+
+## 2026-09-23 框架取图、网页缓存与已投递断点
+框架独立采集截图；progress_window的/frame.png只读当前run的live_frame.png（尚无缓存时读取initial.png），不再代理VM截图。页面明确显示最近缓存观察而非实时投屏；关闭浏览器不改变取图或调度。Android/桌面采集成功后原子发布缓存，缓存写失败不使已取得的动作观察失效。
+桌面manifest.desktop.container登记目标本地OSWorld容器名/ID，configure保留manifest；guest截图连续三次临时故障后，通过该容器QEMU监视器读取显示帧，保持完整原图像素，不发送GUI动作。成功后run/capture_backend.json记住备用来源，后续轮次直接使用；两种取图都失败仍等待并允许暂停。新取图模块desktop_capture.py；每张图的source.json记录来源。容器关联必须来自实际创建/连接记录，不按应用名推断。没有容器配置时保留guest重试，不能宣称已有备用接线。
+已投递动作有成功receipt但缺after.png/update_request时，resume_update_request只补截图并复用build_attempt_update构造更新请求，再进入原第三步；普通执行也调用同一构造函数。缺成功回执仍不重发。既有after图和窗口证据保留；旧图缺同期窗口证据时标未知，不拿当前窗口混配旧图。
+陌生读者查出configure漏传manifest、旧窗口证据覆盖、网页回调仍称实时三项，均修正后复核通过。47项聚焦离线测试通过（capture_pipeline、desktop、progress、resume_route、unified recovery）。实机Settings原接口真实3次超时后52.4秒取得QEMU显示帧，网页字节与缓存一致；Clock备用显示读取同样通过。证据records/255_capture_pipeline_20260923/，审查与测试日志artifacts/tmp_tests/capture_pipeline_20260923/。后续真实断点更新结果另记。
+实机断点验证完成：Settings a0132补采后进入更新并提交，pending解除，action_attempts数量保持132、receipt哈希未变，本轮0GUI；Clock普通轮2HTTP/1GUI成功updated。辅助前台读取单独限时5秒，临时失败保持unknown，GUI投递仍90秒；独立读者对此复核通过。两路旧观察服务器已替换为缓存读取服务器，原端口不变，均未启动额外的VM截图轮询线程。

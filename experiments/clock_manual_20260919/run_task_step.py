@@ -48,6 +48,55 @@ def system_action_changed(action, before, after, before_window=None, after_windo
     return not visual_backtrack.same_surface(before,after)
 
 
+def build_attempt_update(root,transport,folder):
+    run=transport.run
+    snapshot,records,state=discovery_step.load(run)
+    binding=read(folder/'binding.json');proposal=read(folder/'proposal.json');receipt=read(folder/'receipt.json')
+    after_window=read(folder/'after_window.json')
+    owner=records[binding['region_ref']];work=records[binding['working_region']]
+    dynamic={'动作后前台应用证据':after_window,'目标应用':transport.package,'工作区块':work['name'],'实际来源区块':owner['name'],
+        '实际入口':'系统返回' if proposal['action']=='back' else owner['name'] if proposal['action'] in ('scroll','wait') else owner['controls'][binding['control_ref']]['name'] if binding.get('control_ref') in owner['controls'] else proposal['target'],
+        '动作意图':proposal,'实际动作':receipt.get('executed_steps', [proposal]),'回执':receipt,
+        '登记说明':'保留工作区块，按实际前后图登记落点；系统返回属于来源区块，无控件，不为它新建控件。'}
+    if binding.get('association'):
+        dynamic['控件关联待核对']=binding['association']
+        dynamic['登记说明']+=' 本动作已按模型坐标执行，控件身份尚未确认；不要把候选当事实。仍可见的实际控件按普通更新登记名称及点击框，空白关闭不虚构控件。'
+    if binding.get('task_name'):
+        dynamic['本轮探索任务']=binding['task_name']
+        if binding.get('preparatory_action'):dynamic['准备动作说明']='本动作与原定控件或动作不同，选择时被视为准备。请依据原任务目标和实际结果判断：仅满足准备条件时pending；已取得目标要求的直接反馈时可done，并写明证据及限制。准备标签不是结果结论。'
+        task=records[binding.get('task_region',binding['region_ref'])]['tasks'][binding['task_name']]
+        from history_context import task_goal
+        dynamic['任务目标']=task_goal(task)
+    from region_tasks import coverage
+    progress_now=coverage(owner)
+    dynamic['来源区块已有任务']=[{'name':n,'action':t.get('action'),'control':owner['controls'].get(t.get('control'),{}).get('name'),
+        'status':'done' if n in progress_now['done'] else 'record_only' if n in progress_now['record_only'] else t.get('status')}
+        for n,t in owner.get('tasks',{}).items()]
+    import related_task_results
+    dynamic['同次动作可核对的其他任务']=related_task_results.candidates(owner,binding.get('control_ref'),proposal['action'],binding.get('task_name') if binding.get('task_region',binding['region_ref'])==binding['region_ref'] else None)
+    from region_identity import candidates
+    dynamic['当前截图视觉匹配到的既有区块']=candidates(records,snapshot,folder/'after.png')
+    from update_step import known_regions
+    dynamic['已知区块']=known_regions(records,state,binding,dynamic['当前截图视觉匹配到的既有区块'])
+    u=build_update_request(root,dynamic,[str((folder/n).relative_to(run)) for n in ['before.png','after.png']])
+    write_json(folder/'update_request.json',u)
+    return u
+
+
+def resume_update_request(root,transport,folder):
+    receipt=read(folder/'receipt.json')
+    if receipt.get('exit_code')!=0:raise ValueError('delivery not confirmed; do not retry')
+    if (folder/'update_request.json').exists():return read(folder/'update_request.json')
+    # A confirmed action awaits observation, never another delivery.
+    fresh=not (folder/'after.png').exists()
+    if fresh:transport.screenshot(folder/'after.png')
+    if not (folder/'after_window.json').exists():
+        evidence=window_evidence(foreground_window(transport),transport.package) if fresh else {
+            '与目标应用一致':None,'来源':'已保存动作后截图缺少同期窗口证据，仅依据该截图核验'}
+        write_json(folder/'after_window.json',evidence)
+    return build_attempt_update(root,transport,folder)
+
+
 def _run_step(root,run,out):
     root,run,out=Path(root).resolve(),Path(run).resolve(),Path(out).resolve()
     out.mkdir(parents=True,exist_ok=False)
@@ -97,8 +146,8 @@ def _run_step(root,run,out):
         receipt=read(run/'execution_pending.json');attempt=receipt['attempt'];folder=run/'action_attempts'/attempt
         if (folder/'commit.json').exists():
             (run/'execution_pending.json').unlink()
-        elif (folder/'update_request.json').exists() and (folder/'receipt.json').exists() and read(folder/'receipt.json').get('exit_code')==0:
-            job=repair.perform('update',read(folder/'update_request.json'),attempt)
+        elif (folder/'receipt.json').exists() and read(folder/'receipt.json').get('exit_code')==0:
+            job=repair.perform('update',resume_update_request(root,transport,folder),attempt)
             write_json(folder/'commit.json',job['result']);(run/'execution_pending.json').unlink()
             write_json(out/'result.json',{'status':'updated','calls':calls,'attempt':attempt,'gui_actions':0})
             transport.account['status']='paused_after_update';transport.save();return
@@ -206,33 +255,7 @@ def _run_step(root,run,out):
     transport.screenshot(folder/'after.png')
     after_window=window_evidence(foreground_window(transport),transport.package)
     write_json(folder/'after_window.json',after_window)
-    owner=records[binding['region_ref']];work=records[binding['working_region']]
-    dynamic={'动作后前台应用证据':after_window,'目标应用':transport.package,'工作区块':work['name'],'实际来源区块':owner['name'],
-        '实际入口':'系统返回' if proposal['action']=='back' else owner['name'] if proposal['action'] in ('scroll','wait') else owner['controls'][binding['control_ref']]['name'] if binding.get('control_ref') in owner['controls'] else proposal['target'],
-        '动作意图':proposal,'实际动作':receipt.get('executed_steps', [proposal]),'回执':receipt,
-        '登记说明':'保留工作区块，按实际前后图登记落点；系统返回属于来源区块，无控件，不为它新建控件。'}
-    if binding.get('association'):
-        dynamic['控件关联待核对']=binding['association']
-        dynamic['登记说明']+=' 本动作已按模型坐标执行，控件身份尚未确认；不要把候选当事实。仍可见的实际控件按普通更新登记名称及点击框，空白关闭不虚构控件。'
-    if binding.get('task_name'):
-        dynamic['本轮探索任务']=binding['task_name']
-        if binding.get('preparatory_action'):dynamic['准备动作说明']='本动作与原定控件或动作不同，选择时被视为准备。请依据原任务目标和实际结果判断：仅满足准备条件时pending；已取得目标要求的直接反馈时可done，并写明证据及限制。准备标签不是结果结论。'
-        task=records[binding.get('task_region',binding['region_ref'])]['tasks'][binding['task_name']]
-        from history_context import task_goal
-        dynamic['任务目标']=task_goal(task)
-    from region_tasks import coverage
-    progress_now=coverage(owner)
-    dynamic['来源区块已有任务']=[{'name':n,'action':t.get('action'),'control':owner['controls'].get(t.get('control'),{}).get('name'),
-        'status':'done' if n in progress_now['done'] else 'record_only' if n in progress_now['record_only'] else t.get('status')}
-        for n,t in owner.get('tasks',{}).items()]
-    import related_task_results
-    dynamic['同次动作可核对的其他任务']=related_task_results.candidates(owner,binding.get('control_ref'),proposal['action'],binding.get('task_name') if binding.get('task_region',binding['region_ref'])==binding['region_ref'] else None)
-    from region_identity import candidates
-    dynamic['当前截图视觉匹配到的既有区块']=candidates(records,snapshot,folder/'after.png')
-    from update_step import known_regions
-    dynamic['已知区块']=known_regions(records,state,binding,dynamic['当前截图视觉匹配到的既有区块'])
-    u=build_update_request(root,dynamic,[str((folder/n).relative_to(run)) for n in ['before.png','after.png']])
-    write_json(folder/'update_request.json',u)
+    u=build_attempt_update(root,transport,folder)
     pointer=repair.perform('update',u,attempt)['result']
     write_json(folder/'commit.json',pointer)
     (run/'execution_pending.json').unlink(missing_ok=True)

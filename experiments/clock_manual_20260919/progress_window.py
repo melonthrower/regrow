@@ -86,7 +86,11 @@ def server(run,mirror,port=0,runner=None,hub=None):
                         value.update(status='running',phase=None,phase_label=None,current_task=None,detail='本轮正在启动或收尾')
                     body=json.dumps(value,ensure_ascii=False).encode();mime='application/json; charset=utf-8'
                 elif path=='/frame.png':
-                    with urlopen(mirror+'/frame.png',timeout=20) as response:body=response.read()
+                    active_run,_=active()
+                    if not active_run:self.send_error(503,'No traversal frame yet');return
+                    cached=Path(active_run)/'live_frame.png'
+                    if not cached.exists():cached=Path(active_run)/'screenshots/initial.png'
+                    body=cached.read_bytes()
                     mime='image/png'
                 else:self.send_error(404);return
                 self.send_response(200);self.send_header('Content-Type',mime);self.send_header('Cache-Control','no-store')

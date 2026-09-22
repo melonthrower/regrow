@@ -416,7 +416,8 @@ def _assemble_action_context(root, records, state, region_ref):
            f"「{target['name']}」当前不可交互；以下入口为历史记录，请按附图核对。",
            '附图为保存帧，不证明设备此刻状态；执行前仍需核对。', '',
            f"待继续探索区块：{target['name']}", target['description']]
-    lines.extend(['', '前往待继续区块的路径：'])
+    lines.extend(['当前观察说明：'+str(state.get('observation',{}).get('foreground',{}).get('description','')),
+                  '若目标入口被当前菜单或面板接管，先选择关闭、返回等必要导航动作；不必先证明目标入口已能点击。', '', '前往待继续区块的路径：'])
     if path:
         lines.append(f'最短已知路径（{len(path)} 步）：')
         for i,edge in enumerate(path,1):

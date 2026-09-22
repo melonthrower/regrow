@@ -179,6 +179,7 @@ def commit(root, run, call_ref):
         return publish(run,'exception-'+call_ref,recover)
     if ctx['mode']=='local' and reply['focus_presence']!='interactive':
         def expand(records,state,snapshot,temp):
+            if offer_foreground_navigation(records,state,ctx['focus'],reply):return
             state.update(discovery_mode='relocate',reason='local_position_unconfirmed',interactive_regions=[],observation=None)
         return publish(run,'expand-discovery-'+call_ref,expand)
     request,reply,audit=reg.sibling('region_identity').prepare(run,request,reply)
@@ -229,6 +230,24 @@ def commit(root, run, call_ref):
         state['handoff_summary']=reply['foreground']['description']
         if state['next_action_mode']!='discover':state.pop('pending_frame',None)
     return publish(run,'discovery-'+call_ref,mutate)
+
+
+def offer_foreground_navigation(records,state,focus,reply):
+    """A blocked route entry is not a prerequisite for choosing a navigation action."""
+    if reply.get('focus_presence')!='not_interactive':return False
+    observation=state.get('observation')
+    if not observation or observation.get('image')!=state.get('pending_frame'):return False
+    refs=[r for r in state.get('interactive_regions',[]) if r!=focus and r in records]
+    # Prefer the already identified child foreground over its visible parent container.
+    parents={records[r].get('parent_region') for r in refs}
+    refs=[r for r in refs if r not in parents]
+    if not refs:return False
+    state.update(interactive_regions=refs,next_action_mode='explore',reason='navigation_from_foreground',
+                 phase='ready_for_next_action',handoff_summary=reply['foreground'].get('description',''))
+    state['observation']={**observation,'foreground':reply['foreground'],
+                          'uncertainties':reply.get('uncertainties',[])}
+    for key in ('inspection_region','required_control','discovery_mode','pending_frame'):state.pop(key,None)
+    return True
 
 
 def schedule_local_inspection(records,state):

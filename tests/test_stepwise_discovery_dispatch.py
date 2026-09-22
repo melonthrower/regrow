@@ -22,6 +22,7 @@ def test_discovery_routes_before_action_context(tmp_path, monkeypatch, entry, mo
     def discover(*args, **kwargs): state['next_action_mode'] = mode
     monkeypatch.setattr(m.discovery_step, 'run_stage', discover)
     monkeypatch.setattr(m.step_repair, 'pending', lambda run: None)
+    monkeypatch.setattr(m.exploration_loop, 'observe', lambda *args: None)
     def perform(*args): state['next_action_mode'] = 'discover'
     monkeypatch.setattr(m.step_repair, 'Runner', lambda *args: SimpleNamespace(perform=perform))
     def assemble(*args):

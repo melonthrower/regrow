@@ -38,3 +38,7 @@ python -m pytest tests/test_stepwise_goal_context.py tests/test_stepwise_task_re
 ```
 
 073 最终实测：Clock 保存帧1次实际调用自主选择输入，未执行GUI；Markor关闭弹窗→重新发现→恢复暂挂任务；Settings a0011打开搜索页、a0012输入wifi并显示结果，0058更新接受；Broccoli局部完成后调度到About the app并登记，仍需补当前可用区块定位。Settings中途发现的参数续接/误回溯问题已修正，第二次归档错误重试关联后验证通过。未运行全框架回归；未宣称四应用遍历完成。
+
+## 2026-09-22 已识别前景中的导航准备
+局部定位明确not_interactive，且同一截图的上轮观察已有其他区块时，offer_foreground_navigation保留目标，排除不可交互的目标入口区块，优先保留已识别子区块而非其背景父容器，进入普通action_selection。动作上下文说明当前遮挡及必要关闭/返回准备，不要求先定位目标入口；不指定具体点击或把正常菜单归异常。未知前景、不同帧或uncertain仍走发现。动作后仍按更新登记实际落点，不假定返回目的地。
+验证：15项no_route_discovery/resume_route/discovery_dispatch测试通过，日志artifacts/tmp_tests/foreground_navigation_20260922/final.log。旧no-route断言同步现有导航约定，dispatch假环境补齐exploration_loop隔离；未放宽实际运行校验。保存0067/0068帧回放生成action_ready且allow_back的菜单导航请求；实机进度单独保存在records/224_foreground_navigation_20260922，不以离线测试代替。

@@ -49,3 +49,29 @@ def test_existing_executor_dispatches_desktop_without_adb(tmp_path):
  assert t.sent==['pyautogui.click(12,24)']
  assert t.account['gui_started']==1 and r['exit_code']==0
  assert r['executed_steps'][0]['action']=='click'
+
+
+def test_screenshot_retries_bad_image_without_actions(tmp_path,monkeypatch):
+ from io import BytesIO
+ from PIL import Image
+ from types import SimpleNamespace
+ m=mod('desktop_transport');buf=BytesIO();Image.new('RGB',(8,8)).save(buf,format='PNG')
+ replies=iter([b'',b'\x89PNGbroken',buf.getvalue()]);calls=[]
+ def get(*a,**k):
+  calls.append(a);return SimpleNamespace(content=next(replies),status_code=200,raise_for_status=lambda:None)
+ monkeypatch.setattr(m.requests,'get',get);monkeypatch.setattr(m.time,'sleep',lambda _:None)
+ t=m.DesktopRun.__new__(m.DesktopRun);t.endpoint='http://test'
+ t.screenshot(tmp_path/'frame.png')
+ assert len(calls)==3 and (tmp_path/'frame.png').read_bytes()==buf.getvalue()
+ assert len(json.loads((tmp_path/'frame.png.capture.json').read_text())['failures'])==2
+
+
+def test_screenshot_stops_after_three_invalid_responses(tmp_path,monkeypatch):
+ from types import SimpleNamespace
+ m=mod('desktop_transport');calls=[]
+ def get(*a,**k):
+  calls.append(a);return SimpleNamespace(content=b'bad',status_code=200,raise_for_status=lambda:None)
+ monkeypatch.setattr(m.requests,'get',get);monkeypatch.setattr(m.time,'sleep',lambda _:None)
+ t=m.DesktopRun.__new__(m.DesktopRun);t.endpoint='http://test'
+ with pytest.raises(ValueError):t.screenshot(tmp_path/'frame.png')
+ assert len(calls)==3 and not (tmp_path/'frame.png').exists()

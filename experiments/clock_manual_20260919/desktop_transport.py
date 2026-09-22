@@ -52,9 +52,23 @@ class DesktopRun(RecoveryRun):
         return self.command(['python','-c','import pyautogui,time; '+code])
 
     def screenshot(self,path):
-        r=requests.get(self.endpoint+'/screenshot',timeout=15);r.raise_for_status()
-        if not r.content.startswith(b'\x89PNG'):raise ValueError('OSWorld screenshot is not PNG')
-        Path(path).write_bytes(r.content)
+        from io import BytesIO
+        from PIL import Image
+        path=Path(path);failures=[]
+        for attempt in range(3):
+            r=requests.get(self.endpoint+'/screenshot',timeout=15);r.raise_for_status()
+            try:
+                with Image.open(BytesIO(r.content)) as image:
+                    if image.format!='PNG':raise ValueError('OSWorld screenshot is not PNG')
+                    image.verify()
+            except (OSError,ValueError,SyntaxError) as error:
+                evidence=path.with_name(path.name+f'.invalid-{attempt+1}.bin')
+                evidence.write_bytes(r.content)
+                failures.append({'attempt':attempt+1,'bytes':len(r.content),'error':str(error),'response':evidence.name})
+                path.with_name(path.name+'.capture.json').write_text(json.dumps({'failures':failures},indent=2))
+                if attempt==2:raise ValueError('OSWorld returned invalid screenshots on three read attempts') from error
+                time.sleep(.3);continue
+            path.write_bytes(r.content);return
 
     def foreground_window(self):
         code="import subprocess,re; root=subprocess.check_output(['xprop','-root','_NET_ACTIVE_WINDOW'],text=True); window=re.search(r'0x[0-9a-fA-F]+',root).group(); print(subprocess.check_output(['xprop','-id',window,'WM_CLASS','_NET_WM_NAME'],text=True))"

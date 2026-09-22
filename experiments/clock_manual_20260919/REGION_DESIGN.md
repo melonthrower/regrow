@@ -199,3 +199,5 @@ Settings 的共享菜单仍为 r0003：r0001/c0002、r0010/c0049、r0022/c0081 �
 桌面重启以独立会话启动目标、断开stdin，保留短启动诊断（PID、两秒后的退出码及末尾日志），避免把shell成功解释成应用已恢复；最终仍由截图观察确认。Clock历史进程消失根因未证实，不能声称此改动已经根治退出。诊断人工启动与原自主恢复分开记录；原stopped episode备份后显式重新开放，让Luna看新图继续恢复。
 验证：34项desktop/progress/unified recovery离线测试通过，包含重复重启反馈后的恢复、只发一次重启、执行回执披露。日志artifacts/tmp_tests/clock_recovery_20260922/green.log，现场证据records/251_clock_recovery_20260922/。没有改变Settings运行中副本。
 实机后续：诊断性启动后的现场中，0035由Luna点击系统概览窗口缩略图，0036确认Clocks前景并resume_exploration，0037进入发现。验证了恢复提示能指导替代操作与三步流程衔接；不等同于新启动命令独立完成整个故障恢复，也未证明原应用退出根因。
+
+2026-09-23 前景辅助读取断线：Clock已完成0051更新后，下一轮foreground_window的只读execute连接重置，尚无新GUI投递。DesktopRun只将此读取的临时连接失败/超时/断流返回为窗口信息未知并附错误类型，继续截图核验；不把未知写为目标应用确认，不重试动作，配置/证书错误仍报告。27项desktop/progress局部离线通过，日志artifacts/tmp_tests/foreground_read_20260922/green.log；证据records/253_clock_foreground_read_20260922。仅部署Clock暂停副本后续跑，Settings运行副本未热改。

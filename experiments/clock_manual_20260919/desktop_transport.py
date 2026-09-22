@@ -100,7 +100,12 @@ class DesktopRun(RecoveryRun):
 
     def foreground_window(self):
         code="import subprocess,re; root=subprocess.check_output(['xprop','-root','_NET_ACTIVE_WINDOW'],text=True); window=re.search(r'0x[0-9a-fA-F]+',root).group(); print(subprocess.check_output(['xprop','-id',window,'WM_CLASS','_NET_WM_NAME'],text=True))"
-        result=self.command(['python','-c',code])
+        try:
+            result=self.command(['python','-c',code])
+        except requests.exceptions.SSLError:raise
+        except (requests.exceptions.ConnectionError,requests.exceptions.Timeout,requests.exceptions.ChunkedEncodingError) as error:
+            return {'目标应用':self.package,'与目标应用一致':None,'窗口记录':'',
+                    '读取错误':type(error).__name__+'：前景辅助信息暂不可用，以当前截图核验','来源':'OSWorld X11 read failed'}
         raw=result.stdout.decode();return {'目标应用':self.package,'与目标应用一致':self.window_class.casefold() in raw.casefold() if result.returncode==0 else None,'窗口记录':raw,'读取错误':result.stderr.decode() if result.returncode else '', '来源':'OSWorld X11 active window WM_CLASS/title'}
 
     def restart_commands(self):

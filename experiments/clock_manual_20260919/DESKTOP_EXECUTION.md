@@ -1,0 +1,13 @@
+# 临时逐步遍历器：OSWorld桌面接入
+
+2026-09-22：复用OSWorld /execute与/screenshot接口，在同一run_progress_session→run_task_step→发现/动作/更新流程内切换平台适配器。原Android路径保留；未改原gui_rewalk遍历内核。
+
+manifest.platform=desktop时加载desktop_transport.DesktopRun。desktop提供controller、launch_command、window_class；root/run账本同Android格式，桌面run放desktop_runs，避免Android应用选择器把桌面端当ADB设备。当前启动证据和现有网页入口见records/217_osworld_settings_20260922。网页沿用progress_window及图视图。
+
+支持原八种动作的桌面映射：点击、双击、长按、替换ASCII文本、滚轮、Esc、等待、不投递。坐标为整屏。back仅Esc，不表示任意页面返回；滚动端点表达方向幅度，不拖控件。不扩展hover/任意热键/Unicode输入。输入沿用先聚焦、视觉核对、Ctrl+A、替换及原回执；每个底层命令扣GUI预算，OSWorld非零退出不算成功，投递不自动重试。
+
+截图和X11活动窗口归属用于结果核对；窗口记录不是像素/业务效果证明。异常重启只针对manifest声明的目标应用，不重启VM。平台prompt由transport附加并保存，恢复动态平台由Android改为桌面；公共Android说明改为条件说明。系统设置目标内部设置不因设备级语义自动排除，但关闭远程会话、网络、系统或账号凭据更改仅记录，保护实验现场。
+
+离线30项聚焦测试通过，覆盖桌面命令/非零退出/平台prompt/执行记账与原Android输入恢复，日志artifacts/tmp_tests/desktop_stepwise_20260922/green2.log。初版测试导入路径问题在测试夹具中修正，失败日志保留。四模块语法检查通过。实跑使用217冻结源，现有OSWorld5007，未清理旧窗口、未重置系统设置；是否完成模型动作闭环见运行结果，不能仅凭本页宣称已全应用通过。
+
+实机首段：217的a0001点击搜索图标后搜索框出现，0005更新成功；随后a0002/a0003也已结算，自动继续。首次窗口归属读取因VM无xdotool返回未知（未伪称归属）；当前源码改为xprop读取，独立只读实机探针已得到Settings WM_CLASS并确认匹配。运行中冻结源未热替换，当前段仍保留未知窗口证据，下一段使用修正。修改后仍30项聚焦测试通过，final.log。

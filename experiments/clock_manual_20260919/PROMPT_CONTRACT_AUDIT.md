@@ -581,3 +581,8 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 
 ## 2026-09-22：空图首次发现的null合同闭环
 216新Clock首次发现0001按发送schema输出focus_presence=null，却被commit和registration_diagnostics各自重建的string schema拒绝，纠错0002/0003受原null schema约束无法修复，0探索GUI后停止。schema工厂现在统一接收focus_present，发送、commit、聚合诊断使用相同条件；不是让模型猜一个不存在的定位区块。17项聚焦测试通过，含create_run空图→请求→原提交→登记的贯穿用例，日志artifacts/tmp_tests/empty_discovery_20260922/green2.log。Clock旧失败保留；用户改为先跑OSWorld Settings，未恢复Clock。
+
+## 2026-09-22：OSWorld Settings同流程接入
+平台适配与边界见DESKTOP_EXECUTION.md。公共动作说明不再宣称所有运行都为Android；桌面prompt说明Esc/滚轮/替换输入及目标范围，Settings自身系统项不按第三方应用的设备设置外跳规则跳过。30项聚焦离线测试及语法检查通过。217首次全局发现已按null合同成功登记，后续实跑状态单独留存。
+
+217桌面实机：首三轮均updated，a0001搜索入口出现输入框并登记；运行继续，非全图完成。发现VM缺xdotool，窗口归属原样未知；当前源码改用已存在的xprop，独立实机读回Settings归属，运行冻结版未热替换。最终30项测试通过，记录final.log及window_probe_fixed.json。

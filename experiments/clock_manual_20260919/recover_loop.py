@@ -70,7 +70,7 @@ def run(root,transport,out,call,repair=None):
         with Image.open(observations/'current.png') as before,Image.open(target) as after:
             if before.size!=after.size:raise ValueError('recovery frame dimensions changed')
             if proposal and proposal['action'] not in ('back','wait','none'):
-                actions.commands(proposal)
+                actions.commands(proposal,getattr(transport,"platform","android"))
                 x,y=proposal['x'],proposal['y']
                 if not (0<=x<before.width and 0<=y<before.height):raise ValueError('target outside frame')
                 if proposal['action']=='scroll' and not(0<=proposal['end_x']<before.width and 0<=proposal['end_y']<before.height):raise ValueError('scroll outside frame')
@@ -81,13 +81,15 @@ def run(root,transport,out,call,repair=None):
         episode['actions'].append(row);save()
         try:
             if tool:
-                result=transport.adb(['shell','cmd','package','resolve-activity','--brief',transport.package]);result.check_returncode()
-                argv=policy.restart_commands(transport.package,result.stdout.decode().strip().splitlines()[-1])
+                if getattr(transport,'platform','android')=='desktop':argv=transport.restart_commands()
+                else:
+                    result=transport.adb(['shell','cmd','package','resolve-activity','--brief',transport.package]);result.check_returncode()
+                    argv=policy.restart_commands(transport.package,result.stdout.decode().strip().splitlines()[-1])
                 if transport.account['gui_started']+len(argv)>transport.account['max_gui_commands']:raise ValueError('GUI budget exhausted')
                 reg.write_json(observations/'restart_dispatch.json',{'commands':argv,'issuer':issuer})
                 receipts=[]
                 for command in argv:
-                    transport.account['gui_started']+=1;transport.save();result=transport.adb(command)
+                    transport.account['gui_started']+=1;transport.save();result=transport.send_command(command) if getattr(transport,"platform","android")=="desktop" else transport.adb(command)
                     receipt={'exit_code':result.returncode,'stdout':result.stdout.decode(),'stderr':result.stderr.decode()}
                     if 'Error:' in receipt['stdout']+receipt['stderr']:receipt['exit_code']=1
                     receipts.append(receipt);reg.write_json(observations/'restart_receipts.json',receipts)

@@ -30,7 +30,10 @@ def validate(proposal):
     commands(normalize(proposal))
 
 
-def commands(proposal):
+def commands(proposal,platform="android"):
+    if platform=="desktop":
+        from desktop_transport import commands as desktop_commands
+        return desktop_commands(proposal)
     p=normalize(proposal);kind=p['action']
     if kind not in ACTIONS:raise ValueError('unsupported Android action: '+kind)
     if kind=='back':return [['shell','input','keyevent','4']]
@@ -54,7 +57,8 @@ def commands(proposal):
 def execute(transport,proposal,folder,*,input_context=None):
     """Shared receipts and command accounting; delivery is never semantic success."""
     folder=Path(folder);folder.mkdir(parents=True,exist_ok=True)
-    argv=commands(proposal)
+    platform=getattr(transport,"platform","android")
+    argv=commands(proposal,platform)
     if transport.account['gui_started']+len(argv)>transport.account['max_gui_commands']:raise ValueError('GUI command budget exhausted')
     def save(name,data):(folder/name).write_text(json.dumps(data,ensure_ascii=False,indent=2)+'\n')
     save('dispatch.json',{'action':proposal,'commands':argv,'status':'dispatching'})
@@ -65,7 +69,7 @@ def execute(transport,proposal,folder,*,input_context=None):
         transport.account['gui_started']+=1;transport.save()
         save('pending_command.json',{'command':command,'step':step})
         try:
-            result=transport.adb(command)
+            result=transport.send_command(command) if platform=="desktop" else transport.adb(command)
             receipt={'exit_code':result.returncode,'stdout':result.stdout.decode(),'stderr':result.stderr.decode()}
         except BaseException:
             save('receipt.json',{'exit_code':None,'semantic_result':'unverified','executed_steps':steps});raise
@@ -104,7 +108,7 @@ def execute(transport,proposal,folder,*,input_context=None):
         if transport.account['gui_started']+3>transport.account['max_gui_commands']:
             return finish(False,'已匹配输入目标，但剩余GUI额度不足以重新聚焦并输入')
         target=decision['target'];x,y=decision['x'],decision['y']
-        if send(['shell','input','tap',str(x),str(y)],{'action':'click','x':x,'y':y,**target,'route_attempt':decision['route_attempt']})['exit_code']!=0:return finish(False)
+        if send(commands({**proposal,'action':'click','x':x,'y':y},platform)[0],{'action':'click','x':x,'y':y,**target,'route_attempt':decision['route_attempt']})['exit_code']!=0:return finish(False)
         time.sleep(2);transport.screenshot(folder/'after_retarget.png')
         selected=next(t for t in input_context['targets'] if all(t[k]==target[k] for k in target))
         decision=resolve({'source':selected,'targets':[]},folder/'after_focus.png',folder/'after_retarget.png')

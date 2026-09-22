@@ -21,6 +21,7 @@ import exploration_loop
 
 
 def foreground_window(transport):
+    if hasattr(transport,"foreground_window"):return transport.foreground_window()
     import re
     result=transport.adb(['shell','dumpsys','window'])
     if result.returncode!=0:return None
@@ -30,6 +31,7 @@ def foreground_window(transport):
 
 def window_evidence(window, target):
     """Expose actual window ownership; system overlays still need visual context."""
+    if isinstance(window,dict):return window
     import re
     match=re.search(r'\bu\d+\s+([A-Za-z0-9_.]+)/[^\s}]+',window or '')
     package=match.group(1) if match else None
@@ -48,7 +50,11 @@ def system_action_changed(action, before, after, before_window=None, after_windo
 def _run_step(root,run,out):
     root,run,out=Path(root).resolve(),Path(run).resolve(),Path(out).resolve()
     out.mkdir(parents=True,exist_ok=False)
-    transport=RecoveryRun.__new__(RecoveryRun)
+    manifest=read(run/"run_manifest.json")
+    if manifest.get("platform")=="desktop":
+        from desktop_transport import DesktopRun
+        transport=DesktopRun.__new__(DesktopRun);transport.configure(manifest)
+    else:transport=RecoveryRun.__new__(RecoveryRun)
     transport.root=root;transport.run=run;transport.ledger=out/'budget.json'
     manifest=read(run/'run_manifest.json');transport.device=manifest['device'];transport.package=manifest['app']
     transport.account={'max_http':6,'max_gui_commands':6,'http_started':0,'gui_started':0,'status':'running'};transport.save()
@@ -171,7 +177,7 @@ def _run_step(root,run,out):
             repair.reject_action(fresh,proposal,ref,'投递前目标定位发生变化；动作尚未执行，请核对当前截图')
     elif proposal['action']=='back' and system_action_changed(proposal['action'],folder/'before.png',folder/'pre_dispatch.png',selection_window,foreground_window(transport)):
         repair.reject_action({**q,'screenshots':[str(folder/'pre_dispatch.png')],'image_refs':[str(folder/'pre_dispatch.png')]},proposal,ref,'投递前前景画面变化；返回动作尚未执行，请重新核对')
-    try:command_list=commands(proposal)  # Validate platform support before charging or tapping.
+    try:command_list=commands(proposal,getattr(transport,"platform","android"))  # Validate platform support before charging or tapping.
     except ValueError as error:
         write_json(out/'result.json',{'status':'unsupported_action','reason':str(error),'calls':calls,'gui_actions':0})
         transport.account['status']='paused_unsupported_action';transport.save();return

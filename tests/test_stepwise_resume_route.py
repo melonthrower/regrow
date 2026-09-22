@@ -112,3 +112,16 @@ def test_navigation_discloses_recent_attempt_facts():
     assert '最近已执行动作及实际结果' in q['user_prompt']
     assert '菜单再次打开，未到达目标' in q['user_prompt']
     assert '不再原样重复' in q['user_prompt']
+
+
+def test_navigation_input_and_scroll_need_no_task_or_crop(tmp_path):
+    from PIL import Image
+    m,r,s=fixture();frame=tmp_path/'frame.png';Image.new('RGB',(200,200)).save(frame)
+    s['observation']['image']=str(frame)
+    q=m.assemble_context(ROOT,r,s,'menu')
+    q.update(region_image=None,backend_candidates=[])
+    for action in ['input_text','scroll']:
+        p={'action':action,'target':'search or list','x':30,'y':40,'text':'World','end_x':30,'end_y':100}
+        assert m.bind_action_target(q,p)['status']=='matched'
+    p={'action':'scroll','target':'list','x':30,'y':40,'end_x':300,'end_y':100}
+    assert m.bind_action_target(q,p)['status']=='unresolved'

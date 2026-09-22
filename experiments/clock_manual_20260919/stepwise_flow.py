@@ -462,7 +462,8 @@ def _assemble_action_context(root, records, state, region_ref):
         images=records[owner].get('observations',[])
         request['region_image']=images[-1].get('image') if images else None
         request['region_target']=records[owner]['name']
-        request['allow_scroll']=bool(request['region_image'])
+        request['allow_scroll']=True
+        request['allow_input']=True
         request['source']['return_to']=region_ref  # Intended goal, never a claimed landing.
         request['navigation_advice']=True
         pr=Path(root)/'遍历prompt';part='动作/探索导航路线.prompt'
@@ -578,6 +579,20 @@ def _bind_action_target(request, proposal):
         return {**base,'status':'matched','basis':'Region-owned observation wait'}
     if proposal.get('action') == 'none':
         return {**base, 'status':'no_action'}
+    if proposal.get('action')=='scroll' and request.get('navigation_advice'):
+        from PIL import Image
+        from pathlib import Path
+        frames=request.get('image_refs',[])
+        if len(frames)!=1 or not Path(frames[0]).is_file():
+            return {**base,'status':'unresolved','reason':'current screenshot is missing'}
+        coords=[proposal.get(k) for k in ('x','y','end_x','end_y')]
+        if any(type(v) is not int for v in coords):
+            return {**base,'status':'unresolved','reason':'scroll needs integer start and end coordinates'}
+        with Image.open(frames[0]) as frame:width,height=frame.size
+        x,y,ex,ey=coords
+        if not (0<=x<width and 0<=ex<width and 0<=y<height and 0<=ey<height) or (x,y)==(ex,ey):
+            return {**base,'status':'unresolved','reason':'scroll coordinates outside screenshot or no displacement'}
+        return {**base,'status':'matched','model_grounded':True,'basis':'navigation scroll uses model coordinates in current screenshot'}
     if proposal.get('action')=='scroll':
         if not request.get('allow_scroll'):
             return {**base,'status':'unresolved','reason':'scroll is outside the routed task'}
@@ -594,7 +609,7 @@ def _bind_action_target(request, proposal):
         if not (left<=x<right and left<=ex<right and top<=y<bottom and top<=ey<bottom) or (x,y)==(ex,ey):
             return {**base,'status':'unresolved','reason':'swipe leaves Region or has no displacement'}
         return {**base,'status':'matched','basis':'both swipe endpoints lie in matched Region'}
-    if proposal.get('action')=='input_text' and (not request.get('allow_input') or not isinstance(proposal.get('text'),str)):
+    if proposal.get('action')=='input_text' and (not (request.get('allow_input') or request.get('navigation_advice')) or not isinstance(proposal.get('text'),str)):
         return {**base,'status':'unresolved','reason':'input is outside the routed task'}
     if proposal.get('action') not in ('tap','click','double_click','long_press','input_text'):
         return {**base, 'status':'unresolved', 'reason':'unsupported operation'}

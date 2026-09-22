@@ -213,3 +213,7 @@ Settings 的共享菜单仍为 r0003：r0001/c0002、r0010/c0049、r0022/c0081 �
 发现步已确认正常前景但历史路径required_control未在局部观察出现时，保留working_region，进入explore/navigation_from_foreground，不再转review_result触发应用恢复。历史路径仅作建议，允许从当前标签或菜单寻找入口。导航提示区分途经菜单与无关遮挡，并从动作账本披露最近六次成功投递的实际结果；不把单次未跳转解释为入口永久失效。
 无活动任务的导航/恢复循环使用稳定清单、任务状态和动作关系比较，忽略观察措辞、参数显示与功能摘要改写；活动任务包括父任务在子编辑器操作仍保留参数进展。恢复阶段不再跳过循环观察，有未结算投递仍不触发。重复一至三步位置三次后沿原纠错/切换分支处理，不自动写完成。纠错说明同步披露此判据。
 验证：44项局部测试通过，日志artifacts/tmp_tests/navigation_loop_20260922/final2.log；Settings原0533回复在隔离副本真实commit回放进入explore。陌生读者指出跨编辑器参数进展误伤，已限定无active_task并补测试。保存帧实际Luna调用：Settings选择Security；Clock首测仍关菜单，补最近动作披露后二测选择双击Keyboard Shortcuts。schema和动作解析通过；未发送GUI动作，未证明实际到达目标。全部原运行保持暂停。证据records/257_navigation_loop_20260922/。
+
+## 2026-09-22 导航动作空间与普通执行共用
+导航使用现有共享ACTIONS/schema/平台执行器（click、double_click、long_press、input_text、scroll、back、wait、none），不再因缺独立输入任务拒绝input_text；导航scroll由当前整图坐标核验，不依赖历史Region裁图匹配。仍检查文本类型、截图存在、坐标边界与滚动位移，环境保护规则保留。固定导航提示同步加入搜索输入正例，删除一律关闭前景和不允许提前输入的冲突表述。未增加benchmark中尚未实现的新动作类型，不宣称覆盖全部benchmark。
+验证30项局部通过（resume_route、prompt_semantics、input_target、list_input），日志artifacts/tmp_tests/navigation_actions_20260922/final.log。Clock原0190回复现在通过绑定流程，仍如实保留控件关联未确认，由更新补登记；执行器生成点击、Ctrl+A、写入World，离线未投递GUI。证据records/259_navigation_actions_20260922。Settings实机a0136已进入Security，视觉回放打开Cipher列表，a0137进入后续更新；并非本次输入改动的GUI验证。

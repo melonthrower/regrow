@@ -636,4 +636,10 @@ def _bind_action_target(request, proposal):
                     'basis':'model selected one disclosed appearance candidate; current image reconfirmed its bounds'}
         return {**base,'status':'matched','control_ref':hits[0]['id'],
                 'basis':'unique strong visual match at model point; target wording differed' if point_binding else 'exact description and unique crop match in supplied frame; live check still required'}
-    return {**base,'status':'unresolved','reason':('当前候选表没有目标 '+str(proposal.get('target')) if not diagnostics else '多个登记对象同时符合，需区分身份' if len(hits)>1 else '目标未能对应：'+'；'.join(diagnostics))}
+    reason=('当前候选表没有目标 '+str(proposal.get('target')) if not diagnostics else '多个登记对象同时符合，需区分身份' if len(hits)>1 else '目标未能对应：'+'；'.join(diagnostics))
+    if not target:return {**base,'status':'unresolved','reason':'missing target description'}
+    return {**base,'status':'matched','model_grounded':True,
+            'basis':'execute model coordinates; recorded control association remains unconfirmed',
+            'association':{'status':'unconfirmed','target':proposal['target'],'x':x,'y':y,
+                           'candidates':[{'region':c.get('region_ref',base['region_ref']),'control':c['id']} for c in named],
+                           'reason':reason}}

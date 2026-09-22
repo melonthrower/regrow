@@ -20,13 +20,22 @@ def test_rephrased_click_uses_unique_strong_visual_match(tmp_path):
     assert bound['basis']=='unique strong visual match at model point; target wording differed'
 
 
-def test_known_name_wrong_point_and_blank_space_do_not_bind(tmp_path):
+def test_known_name_conflict_and_blank_space_execute_without_false_binding(tmp_path):
     q=request(tmp_path);m=load()
-    assert m.bind_action_target(q,{'target':'返回','action':'click','x':40,'y':40})['status']=='unresolved'
-    assert m.bind_action_target(q,{'target':'关闭菜单外空白','action':'click','x':90,'y':90})['status']=='unresolved'
-    assert m.bind_action_target(q,{'target':'','action':'click','x':40,'y':40})['status']=='unresolved'
+    assert m.bind_action_target(q,{'target':'返回','action':'click','x':40,'y':40})['control_ref'] is None
+    assert m.bind_action_target(q,{'target':'关闭菜单外空白','action':'click','x':90,'y':90})['control_ref'] is None
+    assert m.bind_action_target(q,{'target':'','action':'click','x':40,'y':40})['control_ref'] is None
 
 
 def test_ambiguous_registered_objects_do_not_get_arbitrary_identity(tmp_path):
     q=request(tmp_path);m=load();q['backend_candidates'].append({**q['backend_candidates'][0],'id':'duplicate','name':'另一个名称'})
-    assert m.bind_action_target(q,{'target':'样式选择','action':'click','x':40,'y':40})['status']=='unresolved'
+    assert m.bind_action_target(q,{'target':'样式选择','action':'click','x':40,'y':40})['control_ref'] is None
+
+
+def test_coordinate_fallback_keeps_evidence_and_rejects_invalid_position(tmp_path):
+    q=request(tmp_path);m=load()
+    p={'target':'关闭菜单外空白','action':'click','x':90,'y':90,'reason':'关闭菜单'}
+    b=m.bind_action_target(q,p)
+    assert b['status']=='matched' and b['control_ref'] is None
+    assert b['association']['status']=='unconfirmed' and b['association']['target']==p['target']
+    assert m.bind_action_target(q,{**p,'x':-1})['status']=='unresolved'

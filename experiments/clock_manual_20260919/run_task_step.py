@@ -129,9 +129,7 @@ def _run_step(root,run,out):
         if q['stage']=='task_proposal':
             write_json(out/'result.json',{'status':'task_proposal','calls':calls,'gui_actions':0})
             transport.account['status']='paused_after_rediscovery';transport.save();return
-    if q.get('needs_task_inspection'):
-        resumed=repair.repair_unlocated(q,'原任务的控件缺少当前定位；请核对任务、已登记控件与截图，选择定向补观察或暂挂。')
-        q=current()
+    # Missing historical localization is advisory; Luna can choose a preparation action from the frame.
     if q['stage']=='function_registration':
         repair.perform('function_registration',q);q=current()
         if q['stage']=='function_registration':
@@ -176,13 +174,10 @@ def _run_step(root,run,out):
     transport.screenshot(folder/'pre_dispatch.png')
     if proposal['action'] in ('tap','click','double_click','long_press','scroll','input_text'):
         fresh={**q,'image_refs':[str(folder/'pre_dispatch.png')],'screenshots':[str(folder/'pre_dispatch.png')]}
-        if binding.get('model_grounded'):
-            from visual_backtrack import same_surface
-            if not same_surface(folder/'before.png',folder/'pre_dispatch.png'):
-                repair.reject_action(fresh,proposal,ref,'投递前画面已变化，需要根据新截图重新选择动作')
-        check=bind_action_target(fresh,proposal);write_json(folder/'pre_dispatch_binding.json',check)
-        if check['status']!='matched' or check['control_ref']!=binding['control_ref']:
-            repair.reject_action(fresh,proposal,ref,'投递前目标定位发生变化；动作尚未执行，请核对当前截图')
+        from visual_backtrack import same_surface
+        if not same_surface(folder/'before.png',folder/'pre_dispatch.png'):
+            repair.reject_action(fresh,proposal,ref,'投递前画面已变化，需要根据新截图重新选择动作')
+        write_json(folder/'pre_dispatch_binding.json',binding)
     elif proposal['action']=='back' and system_action_changed(proposal['action'],folder/'before.png',folder/'pre_dispatch.png',selection_window,foreground_window(transport)):
         repair.reject_action({**q,'screenshots':[str(folder/'pre_dispatch.png')],'image_refs':[str(folder/'pre_dispatch.png')]},proposal,ref,'投递前前景画面变化；返回动作尚未执行，请重新核对')
     try:command_list=commands(proposal,getattr(transport,"platform","android"))  # Validate platform support before charging or tapping.
@@ -213,9 +208,12 @@ def _run_step(root,run,out):
     write_json(folder/'after_window.json',after_window)
     owner=records[binding['region_ref']];work=records[binding['working_region']]
     dynamic={'动作后前台应用证据':after_window,'目标应用':transport.package,'工作区块':work['name'],'实际来源区块':owner['name'],
-        '实际入口':'系统返回' if proposal['action']=='back' else owner['name'] if proposal['action'] in ('scroll','wait') else owner['controls'][binding['control_ref']]['name'],
+        '实际入口':'系统返回' if proposal['action']=='back' else owner['name'] if proposal['action'] in ('scroll','wait') else owner['controls'][binding['control_ref']]['name'] if binding.get('control_ref') in owner['controls'] else proposal['target'],
         '动作意图':proposal,'实际动作':receipt.get('executed_steps', [proposal]),'回执':receipt,
         '登记说明':'保留工作区块，按实际前后图登记落点；系统返回属于来源区块，无控件，不为它新建控件。'}
+    if binding.get('association'):
+        dynamic['控件关联待核对']=binding['association']
+        dynamic['登记说明']+=' 本动作已按模型坐标执行，控件身份尚未确认；不要把候选当事实。仍可见的实际控件按普通更新登记名称及点击框，空白关闭不虚构控件。'
     if binding.get('task_name'):
         dynamic['本轮探索任务']=binding['task_name']
         if binding.get('preparatory_action'):dynamic['准备动作说明']='本动作与原定控件或动作不同，选择时被视为准备。请依据原任务目标和实际结果判断：仅满足准备条件时pending；已取得目标要求的直接反馈时可done，并写明证据及限制。准备标签不是结果结论。'

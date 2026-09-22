@@ -111,16 +111,7 @@ def snapshot(run):
     blocker=None
     if runtime['status']=='interrupted':
         blocker={**runtime.get('failure',{'code':'execution_interrupted','reason':'上轮执行中断，尚未确认的结果不能视为完成。','next':'检查最近调用与运行日志后再继续。'}),'tasks':[]}
-    else:
-        for rid in state.get('interactive_regions',[]):
-            region=regions[rid];visible=set((state.get('observation') or {}).get('control_refs',[]))
-            pending=[(n,t) for n,t in region.get('tasks',{}).items() if t.get('status')=='pending' and t.get('handling')=='explore']
-            missing=[(n,t) for n,t in pending if t.get('control') and t['control'] not in visible]
-            if missing and len(missing)==len(pending):
-                names=[region['controls'][t['control']]['name'] for n,t in missing]
-                blocker={'code':'task_control_unlocated','region':region['name'],'tasks':[n for n,t in missing],
-                    'reason':'待探索控件尚未在当前观察中定位：'+'、'.join(names),'next':'下一步会补充该区块定位；同一画面已补查仍无结果时保留缺口并暂停。'}
-                break
+    # Missing recorded localization is advisory, not an execution blocker.
     if blocker is None and state.get('next_action_mode')=='review_result':
         blocker={'code':'observation_needs_review','tasks':[],'reason':'当前观察或返回路径尚未确认。','next':'先复核观察，不能直接执行任务。'}
     spec=importlib.util.spec_from_file_location('progress_details',Path(__file__).with_name('progress_details.py'))

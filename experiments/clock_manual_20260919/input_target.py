@@ -10,6 +10,7 @@ from PIL import Image
 def context(snapshot,records,binding,request):
     """One known click edge plus a previously successful input; no inferred routes."""
     snapshot=Path(snapshot);rid=binding['region_ref'];cid=binding['control_ref']
+    if cid is None:return None  # Direct input at model coordinates; no guessed historical route.
     def target(region,control,observation,frame):
         r=records[region]
         def observation_image(rows):

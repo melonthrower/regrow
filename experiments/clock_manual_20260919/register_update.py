@@ -167,7 +167,8 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     else:
         records={ref:rebase(r,run,snapshot/f'regions/{ref}') for ref,r in flow.region_records(graph).items()}
 
-    if source not in records or (not ordinary_back and not ordinary_scroll and control not in records[source]['controls']):
+    coordinate_action=control is None and binding.get('association',{}).get('status')=='unconfirmed'
+    if source not in records or (not coordinate_action and not ordinary_back and not ordinary_scroll and control not in records[source]['controls']):
         raise ValueError('action source control is missing from its Region')
     owner = records[source]
     aliases={old['id']:rid for rid,r in records.items() for old in r.get('merged_records',[])}
@@ -193,7 +194,22 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     old_control_refs=visibility.locate_retained(records,[{'region':rid,'state':'changed_interactive'} for rid in region_refs],call_ref,snapshot,
         run/edge['after_image'] if edge.get('after_image') else None,sibling('image_match')) if region_refs else []
 
+    # A fresh model observation may resolve identity, never a nearest-control guess.
+    association=deepcopy(binding.get('association'))
+    if coordinate_action and association:
+        matches=[]
+        for cid,c in owner['controls'].items():
+            if c['name'].casefold()!=association['target'].strip().casefold():continue
+            for observed in c.get('observations',[]):
+                box=observed.get('click_bbox') or observed.get('bbox')
+                if (observed.get('evidence',{}).get('source_call')==call_ref and box
+                        and box['left']<=association['x']<box['right'] and box['top']<=association['y']<box['bottom']):
+                    matches.append(cid);break
+        if len(matches)==1:
+            control=matches[0];edge['source_control']=control
+            association.update(status='confirmed_by_update',control=control,source_call=call_ref)
     a=rebase(flow.action_record(edge),run,snapshot/f'regions/{source}')
+    if association:a['association']=association
     a['result']=deepcopy(reply['action_result'])
     a['evidence'].update(result_call=call_ref,before_regions=before['region_refs'])
     a['interactive_regions']=region_refs

@@ -19,6 +19,7 @@ def progress_key(records):
         rows[rid]={'controls':sorted(r.get('controls',{})),
             'tasks':{n:{k:t.get(k) for k in ('status','handling','result_evidence')} for n,t in r.get('tasks',{}).items()},
             'edges':sorted(set(edges)),
+            'function_review':r.get('function_inventory',{}).get('evidence_digest'),
             # Keep visible value changes as progress; image paths/call IDs are not progress.
             'values':{c:(v.get('observations') or [{}])[-1].get('state') for c,v in r.get('controls',{}).items()}}
     return hashlib.sha256(json.dumps(rows,sort_keys=True,ensure_ascii=False).encode()).hexdigest()

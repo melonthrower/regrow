@@ -214,3 +214,12 @@ def test_unlimited_session_keeps_accounting_and_pause(tmp_path,monkeypatch):
     result=m.run_session(ROOT,tmp_path,out,'auto',step)
     assert result['status']=='paused_by_user' and len(calls)==25
     assert result['http_started']==150 and result['gui_started']==150
+
+
+def test_missing_localization_is_not_reported_as_execution_blocker(tmp_path):
+    region,path=fixture(tmp_path)
+    region['tasks']={'inspect':{'control':'one','handling':'explore','status':'pending'}}
+    path.write_text(json.dumps(region))
+    state_path=path.parents[2]/'runtime_state.json';state=json.loads(state_path.read_text())
+    state.update(interactive_regions=['menu'],observation={'control_refs':[]});state_path.write_text(json.dumps(state))
+    assert module().snapshot(tmp_path)['blocker'] is None

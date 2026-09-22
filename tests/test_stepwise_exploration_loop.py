@@ -33,3 +33,14 @@ def test_changing_parameter_is_progress(tmp_path):
     for i in range(4):
         d.publish(run,'value'+str(i),lambda r,s,*a:r['r1']['controls']['c1']['observations'][-1].update(state=str(i)))
         assert m.observe(run,str(i)) is None
+
+
+def test_function_catalog_review_counts_as_progress(tmp_path):
+    run,q,d=setup(tmp_path);m=tasks().helper('exploration_loop')
+    m.observe(run,'1');m.observe(run,'2')
+    d.publish(run,'functions',lambda r,s,*a:r['r1'].update(function_inventory={'evidence_digest':'new-evidence'}))
+    assert m.observe(run,'3') is None
+    # A timestamp/call change alone is not new evidence.
+    old=m.progress_key(d.load(run)[1])
+    d.publish(run,'same',lambda r,s,*a:r['r1']['function_inventory'].update(source_call='another'))
+    assert m.progress_key(d.load(run)[1])==old

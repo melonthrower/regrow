@@ -68,8 +68,6 @@ def accept_candidate(root,run,job):
     if stage=='function_registration':return helper('region_functions').commit(root,run,ref)
     if stage=='update':return helper('register_update').commit_update(root,run,None,ref,job['attempt'])
     if stage=='action':
-        if job['request'].get('needs_task_inspection'):
-            raise BindingConflict('原任务控件缺少当前定位；请比较截图、框架落点与历史来源按钮，落点不符时observe重新定位，不把按钮和展开后的菜单互相改名')
         q,proposal=helper('step_repair').submission(run,ref)
         jsonschema.validate(proposal,q['response_schema']);helper('action_commands').validate(proposal)
         proposal=helper('action_commands').normalize(proposal)

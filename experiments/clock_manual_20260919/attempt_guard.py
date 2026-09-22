@@ -20,6 +20,7 @@ def check(run, records, binding, proposal, frame=None):
         try:
             old=json.loads((folder/'proposal.json').read_text());owner=json.loads((folder/'binding.json').read_text())
         except (OSError,ValueError):continue
+        if binding.get('control_ref') is None and (old.get('target'),old.get('x'),old.get('y'))!=(proposal.get('target'),proposal.get('x'),proposal.get('y')):continue
         same_action=(old.get('action')==proposal['action'] or {old.get('action'),proposal['action']}<= {'click','tap','double_click'})
         if same_action and (owner.get('region_ref'),owner.get('control_ref'),old.get('text'))==(binding['region_ref'],binding.get('control_ref'),proposal.get('text')):
             if same_surface(folder/'before.png',frame):

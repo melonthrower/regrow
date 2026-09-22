@@ -374,3 +374,31 @@ def test_region_owned_scroll_uses_binding_not_result_label(tmp_path):
     assert all('a2' not in c['action_refs'] for c in owner['controls'].values())
     assert any(e['attempt']=='a2' and e['source_control'] is None for e in owner['transitions'])
     assert m.commit_update(ROOT,run,'graph_snapshots/0001.json','0002','a2')==pointer
+
+
+@pytest.mark.parametrize('resolved',[False,True])
+def test_unassociated_coordinate_click_keeps_evidence_without_wrong_control(tmp_path,resolved):
+    m=module();run,g,r=fixture(tmp_path);g['action_edges']=[]
+    (run/'graph_snapshots/0001.json').write_text(json.dumps(g))
+    association={'status':'unconfirmed','target':'outside blank','x':90,'y':90,'candidates':[]}
+    (run/'action_attempts/a1/binding.json').write_text(json.dumps({'status':'matched','region_ref':'r1','control_ref':None,'observation_ref':'o1','association':association}))
+    (run/'action_attempts/a1/dispatch.json').write_text(json.dumps({'source_region':'r1','source_control':None,'source_call':'choice','action':{'action':'click','target':'outside blank','x':90,'y':90}}))
+    (run/'calls/0001/request.json').write_text(json.dumps({'screenshots':['before.png','after.png']}))
+    for name in ['before.png','after.png']:(run/name).write_bytes(b'evidence reference only')
+    if resolved:
+        from PIL import Image
+        for name in ['before.png','after.png']:Image.new('RGB',(200,200),'white').save(run/name)
+        r['action_result']['exception']='none'
+        r['regions']=[{'name':'Menu','previous_name':'Menu','parent_index':None,'description':'menu','reason':'visible','bbox':None}]
+        r['controls']=[{'text':'outside blank','previous_name':'','region_index':0,'icon_appearance':'','state':'visible','possible_operation':'close','uncertainty':'','bbox':{'left':70,'top':70,'right':110,'bottom':110},'icon_bbox':None}]
+        (run/'calls/0001/response.json').write_text(json.dumps(r))
+    p=invoke(m,run);region=read_region(run,p)
+    if resolved:
+        cid=region['actions']['a1']['control']
+        assert cid and region['controls'][cid]['name']=='outside blank'
+        assert region['actions']['a1']['association']['status']=='confirmed_by_update'
+        assert region['controls'][cid]['action_refs']==['a1']
+        return
+    assert region['actions']['a1']['control'] is None
+    assert region['actions']['a1']['association']==association
+    assert all(not c['action_refs'] for c in region['controls'].values())

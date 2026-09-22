@@ -230,6 +230,8 @@ Settings 的共享菜单仍为 r0003：r0001/c0002、r0010/c0049、r0022/c0081 �
 验证：17 项局部测试通过（artifacts/tmp_tests/recovery_cycle_20260922/green2.log）；Joplin 保存的真实账本重放识别两步周期重复三次。陌生读者通过；Luna 只读历史也判定任务未完成、应停止重复 Wait。未投递新的 GUI 动作。证据 records/263_desktop_batch_20260922/joplin_recovery_loop/。运行中的冻结源码未覆盖。
 
 ## 2026-09-22 批次初始化顺序与窗口恢复
+
+2026-09-22 启动等待超时：批次 `records/267_launch_observation_retry_20260922/prepare_android.py` 对已发送的 `am start -W` 等待超时保存原始部分回执，再沿原前景/权限归属和截图核验继续；不重发启动、不将超时算作成功。其他命令失败和明确启动 Error 保持拒绝。四例模拟探针通过（`artifacts/tmp_tests/android_launch_observation_20260922/probe.py`、`green.log`），陌生读者审查通过。SMS 实机确实发生 wait_timeout，后续识别到同任务内的权限请求，并完成两次 Luna 回复；但系统无响应弹窗期间再次发生投递前目标变化而停止，尚未正常进入主界面。证据 `records/267_launch_observation_retry_20260922/live_observation_validation.json`。此次只更改批次初始化脚本，已运行应用的冻结源不变。
 本轮批次脚本 `records/264_startup_retry_20260922/prepare_android.py` 在清理目标应用前等待 Android 用户为 RUNNING_UNLOCKED，避免在用户解锁阶段启动目标。Broccoli 的原日志明确记录启动后被 clearApplicationUserData 停止；同一已解锁实例按新顺序重置启动后，前景和截图确认进入食谱主页。冷启动等待路径仍待后续补跑核验，不能外推其他启动失败的原因。
 桌面 `prepare.py` 对匹配目标但异常小的窗口只请求一次最大化，随后重新观察尺寸才准入。Calc 原窗口24×26，实机最大化后已显示完整表格；正常尺寸窗口不改。两项各自的局部模拟检查及陌生读者复核通过；证据分别在 artifacts/tmp_tests/android_unlock_20260922、tiny_window_20260922，以及本批 broccoli_unlock_probe、libreoffice_calc/startup_diagnostic。这些是初始化验证，不是应用遍历完成；补跑使用新记录，旧失败和现场证据保留。
 

@@ -179,3 +179,22 @@ def test_http_run_buttons_require_token_and_support_pause(tmp_path,monkeypatch):
         assert error.value.code==409 and len(launches)==1
         with urlopen(Request(url+'/pause',method='POST',headers={'X-Run-Token':token})) as response:assert json.load(response)['pause_requested']
     finally:app.shutdown();app.server_close();thread.join()
+
+
+def test_task_purpose_is_visible_without_blocking(tmp_path):
+    region,path=fixture(tmp_path)
+    region['tasks']={'查看设置':{'control':'one','handling':'explore','status':'pending','reason':'未知选项；看到选项与当前值即可，不要求修改'}}
+    path.write_text(json.dumps(region))
+    assert module().snapshot(tmp_path)['tasks'][0]['purpose']==region['tasks']['查看设置']['reason']
+
+
+def test_session_uses_run_budget(tmp_path,monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT))
+    import run_progress_session as m
+    (tmp_path/'run_manifest.json').write_text(json.dumps({'session_limits':{'max_http':120,'max_gui_commands':120,'max_rounds':80}}))
+    def step(root,run,folder):
+        folder.mkdir()
+        (folder/'budget.json').write_text(json.dumps({'http_started':6,'gui_started':2}))
+        (folder/'result.json').write_text(json.dumps({'status':'updated'}))
+    result=m.run_session(ROOT,tmp_path,tmp_path/'auto','auto',step)
+    assert result['status']=='budget_limit' and result['http_started']==120 and len(result['rounds'])==20

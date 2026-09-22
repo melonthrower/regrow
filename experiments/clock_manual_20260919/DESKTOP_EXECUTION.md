@@ -11,3 +11,5 @@ manifest.platform=desktop时加载desktop_transport.DesktopRun。desktop提供co
 离线30项聚焦测试通过，覆盖桌面命令/非零退出/平台prompt/执行记账与原Android输入恢复，日志artifacts/tmp_tests/desktop_stepwise_20260922/green2.log。初版测试导入路径问题在测试夹具中修正，失败日志保留。四模块语法检查通过。实跑使用217冻结源，现有OSWorld5007，未清理旧窗口、未重置系统设置；是否完成模型动作闭环见运行结果，不能仅凭本页宣称已全应用通过。
 
 实机首段：217的a0001点击搜索图标后搜索框出现，0005更新成功；随后a0002/a0003也已结算，自动继续。首次窗口归属读取因VM无xdotool返回未知（未伪称归属）；当前源码改为xprop读取，独立只读实机探针已得到Settings WM_CLASS并确认匹配。运行中冻结源未热替换，当前段仍保留未知窗口证据，下一段使用修正。修改后仍30项聚焦测试通过，final.log。
+
+2026-09-22 续跑与任务展示：progress把任务reason原文作为purpose展示“探索目的与完成条件”，与受阻原因分开；不生成或补写结束条件。run_manifest.session_limits可为当前run指定每段max_http/max_gui_commands/max_rounds，缺省仍30/30/20；每轮预留6的预算保护不变，预算不进Luna prompt。Settings续段218设120/120/80，保留原图与217冻结证据，新冻结源含xprop修正。14项progress及details测试通过（artifacts/tmp_tests/settings_continue_20260922/green.log）；网页API已读取真实reason。首次续跑截图接口返回非PNG，在GUI投递前停止（1 HTTP、0 GUI）；随后独立读取PNG正常，保留失败并重新开始，最终结果以session账本为准。

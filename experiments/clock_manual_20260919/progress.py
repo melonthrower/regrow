@@ -141,5 +141,5 @@ def snapshot(run):
             'description':a.get('result',{}).get('description','具体结果尚未观察'),
             'exception':a.get('result',{}).get('exception','none'),'evidence':a.get('result',{}).get('evidence','')}
             for a in actions.values()],
-        'tasks':[{'name':name,'status':(work.get('tasks',{}).get(t.get('equivalent_to'),{}).get('status','pending') if t.get('handling')=='equivalent' else t.get('status')),'handling':t.get('handling'),'reason':(t.get('deferral',{}).get('reason') or t.get('result_evidence') or t.get('reason','')) if t.get('status')=='blocked' else ''} for name,t in work.get('tasks',{}).items()],
+        'tasks':[{'name':name,'status':(work.get('tasks',{}).get(t.get('equivalent_to'),{}).get('status','pending') if t.get('handling')=='equivalent' else t.get('status')),'handling':t.get('handling'),'purpose':t.get('reason',''),'reason':(t.get('deferral',{}).get('reason') or t.get('result_evidence') or t.get('reason','')) if t.get('status')=='blocked' else ''} for name,t in work.get('tasks',{}).items()],
         'next_mode':state.get('next_action_mode'),'snapshot':pointer['snapshot']}

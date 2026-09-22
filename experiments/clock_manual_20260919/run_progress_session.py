@@ -8,11 +8,16 @@ from run_task_step import run_step
 def run_session(root,run,out,mode,step=run_step):
     out=Path(out);out.mkdir(parents=True,exist_ok=False)
     account={'mode':mode,'status':'running','http_started':0,'gui_started':0,'max_http':30,'max_gui_commands':30,'rounds':[]}
+    manifest=Path(run)/'run_manifest.json'
+    limits=json.loads(manifest.read_text()).get('session_limits',{}) if manifest.exists() else {}
+    for key in ('max_http','max_gui_commands'):
+        if key in limits:account[key]=int(limits[key])
+    account['max_rounds']=int(limits.get('max_rounds',20))
     pause=out.with_suffix('.pause')
     def save():
         target=out/'session.json';temp=out/'session.tmp';temp.write_text(json.dumps(account,ensure_ascii=False,indent=2));temp.replace(target)
     save()
-    for index in range(20):
+    for index in range(account['max_rounds']):
         if pause.exists():account['status']='paused_by_user';break
         # Reserve the existing round's full allowance; never exceed session limits.
         if account['http_started']+6>account['max_http'] or account['gui_started']+6>account['max_gui_commands']:

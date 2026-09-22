@@ -103,3 +103,45 @@ def test_no_exception_hands_off_without_executing_proposed_back():
     result=p.resolve(raw)
     assert result['decision']=='resume_exploration' and result['action'] is None
     assert raw['action']['action']=='back'  # Preserve the model's original reply as evidence.
+
+
+def test_restart_history_discloses_restriction_and_feedback():
+    import json
+    p=tasks().helper('recovery')
+    q=p.build_request(ROOT,{'actions':[{'framework_tool':'restart_app','execution_feedback':[{'stdout':'pid 42'}]}],
+        'framework_feedback':'Already restarted; choose another recovery'},'Clock','World','exit','frame.png')
+    d=json.loads(q['user_prompt'])
+    assert '已使用' in d['重启工具状态']
+    assert d['框架反馈']=='Already restarted; choose another recovery'
+    assert 'pid 42' in q['user_prompt']
+
+
+def test_repeated_restart_replans_instead_of_stopping(tmp_path,monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from PIL import Image
+    from tests.test_region_registration import fixture,invoke,module as regmodule
+    loop=tasks().helper('recover_loop');run,_,_=fixture(tmp_path);invoke(regmodule(),run)
+    (run/'run_manifest.json').write_text('{}');events=[]
+    class Transport:
+        package='Clock';account={'gui_started':0,'max_gui_commands':6}
+        def save(self):pass
+        def screenshot(self,path):Image.new('RGB',(100,100),'blue').save(path)
+        def adb(self,argv):
+            events.append(argv)
+            if argv[:3]==['shell','cmd','package']:return SimpleNamespace(stdout=b'Clock/.Main',check_returncode=lambda:None)
+            return SimpleNamespace(returncode=0,stdout=b'launch accepted',stderr=b'')
+    t=Transport();t.run=run
+    discovery=loop.helper('discovery_step');original=loop.helper
+    monkeypatch.setattr(loop,'helper',lambda n:discovery if n=='discovery_step' else original(n))
+    monkeypatch.setattr(discovery,'await_discovery',lambda *a:None)
+    monkeypatch.setattr(discovery,'run_stage',lambda *a,**k:None)
+    monkeypatch.setattr(loop.time,'sleep',lambda n:None)
+    replies=[decision(exception='unexpected_exit',tool='restart_app'),decision(exception='unexpected_exit',tool='restart_app'),decision(exception='none',mode='resume_exploration')]
+    requests=[]
+    def call(q):requests.append(q);return str(len(requests)),replies.pop(0)
+    result=loop.run(ROOT,t,tmp_path,call)
+    assert result['status']=='paused_after_recovery_discovery'
+    assert len(requests)==3 and t.account['gui_started']==2
+    assert '重复请求未执行' in requests[-1]['user_prompt']
+    assert 'launch accepted' in requests[-1]['user_prompt']

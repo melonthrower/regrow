@@ -106,7 +106,7 @@ class DesktopRun(RecoveryRun):
     def restart_commands(self):
         # Close only this application process, then launch its configured entry.
         return [f'import subprocess; subprocess.run(["pkill","-x",{self.launch_command[0][:15]!r}],check=False)',
-                f'import subprocess; subprocess.Popen({self.launch_command!r},stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)']
+                f'import subprocess,tempfile,time,json; log=tempfile.TemporaryFile(); child=subprocess.Popen({self.launch_command!r},stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True); time.sleep(2); code=child.poll(); log.seek(0,2); size=log.tell(); log.seek(max(0,size-2000)); print(json.dumps(dict(pid=child.pid,exit_code=code,startup_log=log.read().decode(errors="replace")))); raise SystemExit(code if code else 0)']
 
     def call(self,request):
         return super().call(prepare_request(self.root,request))

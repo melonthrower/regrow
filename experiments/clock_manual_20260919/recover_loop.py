@@ -21,10 +21,10 @@ def run(root,transport,out,call,repair=None):
     path=folder/'episode.json'
     episode=reg.read(path) if path.exists() else {'actions':[],'status':'running','handoff':state.get('recovery_handoff',''),'source_call':state.get('source_call')}
     def save():reg.write_json(path,episode)
-    if episode['status'] in ('stopped','review_execution'):return {'status':episode['status'],'gui_actions':0,'episode':str(path)}
+    if episode['status'] in ('stopped','review_execution'):return {'status':episode['status'],'gui_actions':0,'episode':str(path),'reason':episode.get('reason')}
     if episode['actions'] and episode['actions'][-1]['delivery'] in ('dispatching','unconfirmed'):
         episode['status']='review_execution';save()
-        return {'status':'review_execution','gui_actions':0,'episode':str(path)}
+        return {'status':'review_execution','gui_actions':0,'episode':str(path),'reason':episode.get('reason')}
     save();work=records.get(state.get('working_region'),{}).get('name','待重新定位')
     trigger=state.get('handoff_summary',state.get('reason',''))
     initial=transport.account['gui_started']
@@ -51,7 +51,7 @@ def run(root,transport,out,call,repair=None):
             episode['status']='awaiting_discovery';save()
             discovery.run_stage(root,transport.run,call,repair=repair)
             episode['status']='discovery_complete';save()
-            return {'status':'paused_after_recovery_discovery','gui_actions':transport.account['gui_started']-initial,'episode':str(path)}
+            return {'status':'paused_after_recovery_discovery','gui_actions':transport.account['gui_started']-initial,'episode':str(path),'reason':episode.get('reason')}
         if reply['decision']=='stop' or index>=4:
             episode.update(status='stopped',reason=reply['reason'] if reply['decision']=='stop' else 'recovery action limit reached');save();break
         restarted=any(a.get('framework_tool')=='restart_app' for a in episode['actions'])
@@ -60,7 +60,11 @@ def run(root,transport,out,call,repair=None):
         if reply['exception']=='external_app' and returns>=2 and not restarted:
             tool='restart_app';proposal=None;issuer='framework'
         if tool and restarted:
-            episode.update(status='stopped',reason='restart already used in this episode');save();break
+            episode['rejected_restarts']=episode.get('rejected_restarts',0)+1
+            episode['framework_feedback']='重启工具本次已使用，重复请求未执行。请结合启动回执和截图判断：可等待启动、关闭系统概览或切回已有窗口；没有允许的恢复办法时stop并说明具体原因。'
+            if episode['rejected_restarts']>=2:
+                episode.update(status='stopped',reason='已反馈重启限制，但模型仍重复请求；未再次重启应用。需检查启动回执及当前窗口。');save();break
+            save();continue
         if proposal and episode['actions']:
             last=episode['actions'][-1]
             same={k:v for k,v in proposal.items() if k!='reason'}=={k:v for k,v in last.get('action',{}).items() if k!='reason'}
@@ -97,8 +101,9 @@ def run(root,transport,out,call,repair=None):
             else:receipt=actions.execute(transport,proposal,observations/'execution')
         except BaseException:
             row['delivery']='unconfirmed';episode['status']='review_execution';save();raise
+        if tool:row['execution_feedback']=receipts
         row['delivery']='executed_receipt_zero' if receipt['exit_code']==0 else 'delivery_exception';save()
         manifest=reg.read(transport.run/'run_manifest.json');manifest['actual_recovery_actions']=manifest.get('actual_recovery_actions',0)+1;reg.write_json(transport.run/'run_manifest.json',manifest)
         if receipt['exit_code']!=0:episode['status']='review_execution';save();break
         time.sleep(2)
-    return {'status':episode['status'],'gui_actions':transport.account['gui_started']-initial,'episode':str(path)}
+    return {'status':episode['status'],'gui_actions':transport.account['gui_started']-initial,'episode':str(path),'reason':episode.get('reason')}

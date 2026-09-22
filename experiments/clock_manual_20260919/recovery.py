@@ -53,6 +53,8 @@ def build_request(root,episode,app,region_name,trigger_result,screenshot):
     text='\n\n'.join(p['text'] for p in parts)
     dynamic={'目标应用':app,'平台':'Android触屏，不支持hover','中断的工作区块':region_name,
         '触发异常的结果':trigger_result,'异常交接':episode.get('handoff',''),
+        '重启工具状态':'本次已使用；不要再次请求，结合截图和启动回执选择其他恢复动作' if any(a.get('framework_tool')=='restart_app' for a in episode['actions']) else '尚未使用；仅目标应用退出或应用外时可请求',
+        '框架反馈':episode.get('framework_feedback',''),
         '本次恢复历史':episode['actions'],'要求':'根据最新截图核验上一步效果；交接只是上下文，不能替换固定规则。'}
     return {'role':'recovery','stage':'recovery_action','system_prompt':text,'user_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),
         'screenshots':[screenshot],'response_schema':schema(),'fixed_parts':parts}

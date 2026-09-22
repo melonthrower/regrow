@@ -24,3 +24,20 @@ def test_group_diagnostic_reuses_group_manual():
  row=next(e for e in report['errors'] if e['code']=='list_representative')
  assert 'bbox覆盖同组' in row['repair']
  assert '其余写excluded' not in row['repair']
+
+
+def test_update_goal_keeps_previous_judgment_without_inventing_one():
+ m=mod('history_context')
+ task={'task_type':'parameter','reason':'观察修改反馈','result_evidence':'尚未确认，未见保存后的卡片变化','findings':{}}
+ goal=m.task_goal(task)
+ assert goal['原任务已有判断']==task['result_evidence']
+ assert goal['reason']==task['reason']
+ assert '原任务已有判断' not in m.task_goal({'reason':'观察输入反馈'})
+
+
+def test_completion_and_empty_field_instructions():
+ pr=ROOT/'遍历prompt'
+ assert '非equivalent时，equivalent_to填空字符串' in (pr/'任务/区块探索任务.prompt').read_text()
+ assert '保存后反馈' in (pr/'任务/任务结果核对.prompt').read_text()
+ assert '本轮schema' in (pr/'发现手册/输出填写.prompt').read_text()
+ assert '旧诊断不是本轮规则' in (pr/'纠错/步骤纠正.prompt').read_text()

@@ -34,3 +34,7 @@ records/208_history_ownership_repair_20260922/repair.py 是本次证据驱动的
 43项聚焦测试通过，覆盖历史过滤、当时语义、更新身份候选来源、入口历史复用、浮层触发重定位及已有发现/任务交接。日志 artifacts/tmp_tests/history_module_20260922/；实模型保存帧验证 records/209_history_foreground_probe_20260922，结果另记。没有新增设备动作。
 
 真实保存帧调用0722：输入202/round-0002的原错误截图，输出仅“溢出菜单”，背景Alarm和导航不交互，controls为空（全局重定位合同）。1 HTTP、0 GUI，未把回放登记到实际图。本次实际mode=relocate，但foreground_check=null：局部原匹配已失败，不能将此结果声称为新增覆盖检查的实机命中。新增覆盖检查只有离线定点验证。最终43项通过日志final2.log。新模块生成、未发送模型的历史例子在209/history_module_example.txt。
+
+## 更新步任务目标披露（2026-09-22）
+
+run_task_step使用history_context.task_goal从绑定任务提取type、reason、已有参数发现和原任务已有判断；没有历史判断时不生成。与动作步一样保留任务result_evidence，使更新步能理解此前具体缺口；历史判断可以按目标及截图纠正，不能当作已保存事实或新执行指令。任务提出须明确编辑反馈或保存后反馈，更新按目标核对。31项聚焦离线测试通过；五类重组输入及陌生读者复审保存在records/213_prompt_followup_review_20260922，无本轮新增GUI/Luna实跑。

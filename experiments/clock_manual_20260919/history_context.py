@@ -104,6 +104,13 @@ def related(region,control,records):
     return rows
 
 
+def task_goal(task):
+    """Project the recorded goal and prior judgment; never infer completion."""
+    result={'type':task.get('task_type'),'reason':task['reason'],'已有参数发现':task.get('findings',{})}
+    if task.get('result_evidence'):result['原任务已有判断']=task['result_evidence']
+    return result
+
+
 def action_context(records,state,task_region,name,task):
     lines=['当前目标：'+name,'任务建立时的记录（历史，不代表当前状态）：'+task['reason']]
     owner=records[task_region]

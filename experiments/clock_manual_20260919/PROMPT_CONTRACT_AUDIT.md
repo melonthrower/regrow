@@ -562,3 +562,11 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 验证：28项聚焦测试通过，日志artifacts/tmp_tests/prompt_review_fix_20260922/final3.log；三Python模块语法检查通过。五类保存输入通过现有构造器/固定片段重组，保留原实际API schema和截图，位于records/212_revised_prompt_review_20260922；无新增GUI或模型调用。陌生读者代理仅看重组prompt/schema/真实截图，结论另存同目录FRESH_REVIEW.md。当前210持续运行使用其冻结旧版本，本次改动没有热替换它。
 
 复审结果：五份当前实例未发现确定阻塞，四类修订规则均可理解且与本次schema相容。仍有更新任务“修改反馈”是否包含保存反馈的目标歧义、当前未触发的focus_presence空值说明分支差异、equivalent_to空字符串说明缺口、旧纠错历史建议优先级说明缺口；本轮未宣称这些已解决。完整逐项证据见上述FRESH_REVIEW.md。
+
+## 2026-09-22：复审剩余四项修补
+
+更新目标加入图中已有result_evidence，任务提出明确编辑/保存反馈边界；更新说明历史判断如何核对，不能把编辑器新值当原对象已保存。发现手册明确focus_presence随本轮schema裁剪（原实现无定位时已使用null schema）；任务清点说明非equivalent时equivalent_to为空字符串；纠错历史保留原文但不是本轮规则。
+
+31项聚焦测试通过，日志artifacts/tmp_tests/prompt_followup_20260922/green.log；history_context.py/run_task_step.py语法检查通过。复审使用213目录五类重组请求及原截图，更新目标来自动作前不可变快照，不是手工填充。未改变当前运行或历史记录，无新增模型/GUI操作。陌生读者结果见同目录FRESH_REVIEW.md。
+
+213陌生读者结论：五份输入均可形成合法、有据回复，未见现行规则/schema硬冲突；独立将主时间任务判pending，依据是编辑器变化不等于保存后卡片反馈。复审还指出旧关联小时任务“指针更新”目标仍有歧义，只能登记实际小时字段变化及转分钟盘，不能虚构小时指针帧；本轮不改写旧任务/被拒提案，也未将这些历史内容误报成新prompt冲突。

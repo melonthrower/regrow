@@ -52,7 +52,7 @@
     },
     "skip_task": {
       "type": "boolean",
-      "description": "仅当前任务违反明确的遍历限制时为true，搭配none和具体原因；普通定位困难不跳过。省略视为false。"
+      "description": "仅当前任务违反明确的遍历限制时为true，搭配none和具体原因；普通动作或定位困难填false。"
     }
   },
   "required": [
@@ -63,7 +63,8 @@
     "reason",
     "text",
     "end_x",
-    "end_y"
+    "end_y",
+    "skip_task"
   ],
   "additionalProperties": false
 }

@@ -27,10 +27,10 @@ Android触屏不支持hover；桌面动作解释见本轮平台说明。文字�
 input_text由工具完成聚焦、全选和输入。它也可能只完成打开输入界面，尚未发送文字；下一轮依据实际执行记录和截图判断，不因提出了输入就认为文本已经送达。
 
 完整回复示例（名称、坐标仅为示例，以本轮图为准）：
-{"target":"搜索框","action":"input_text","x":120,"y":80,"text":"London","end_x":null,"end_y":null,"reason":"用一个代表词观察搜索反馈，图中顶部搜索框位置已核对"}
-{"target":"搜索框","action":"none","x":null,"y":null,"text":null,"end_x":null,"end_y":null,"reason":"无法区分顶部搜索框与中央同名提示，需要补充定位"}
+{"target":"搜索框","action":"input_text","x":120,"y":80,"text":"London","end_x":null,"end_y":null,"skip_task":false,"reason":"用一个代表词观察搜索反馈，图中顶部搜索框位置已核对"}
+{"target":"搜索框","action":"none","x":null,"y":null,"text":null,"end_x":null,"end_y":null,"skip_task":false,"reason":"无法区分顶部搜索框与中央同名提示，需要补充定位"}
 
 ## 当前任务违反遍历限制时换任务
-只有当前探索任务要求违反用户或本轮平台明确限制的操作时，返回action=none、skip_task=true，在reason说明冲突。框架将当前任务记为“仅记录，效果未验证”，保留已有尝试，然后继续调度其他任务；不用为了完成它反复识别或尝试操作。正常动作和普通补观察省略skip_task或填false。
+只有当前探索任务要求违反用户或本轮平台明确限制的操作时，返回action=none、skip_task=true，在reason说明冲突。框架将当前任务记为“仅记录，效果未验证”，保留已有尝试，然后继续调度其他任务；不用为了完成它反复识别或尝试操作。每次回复填写skip_task；正常动作和普通补观察填false。
 正例：任务要求修改熄屏时间，而当前限制是这类设置只读，返回none与skip_task=true，说明限制。
 反例：只是按钮暂时不可见、路径未知或视觉匹配不唯一，却以受禁止为由跳过；这些仍可补观察或导航。也不要因为某个准备动作被禁止，就跳过仍能通过其他允许方法完成的任务。

@@ -51,3 +51,5 @@ python -m pytest tests/test_stepwise_goal_context.py tests/test_stepwise_task_re
 普通动作回复可用 `action=none, skip_task=true`，reason说明当前任务违反的明确用户/平台限制。框架根据请求的task_region/task_name定位任务，复用record_only保存限制原因、来源调用、原尝试及scope_history，清除该active_task，返回ready_next_round。下一轮原调度选择其他任务/区块，不进入无意义的补观察，不生成GUI尝试，不标done。普通none不带skip_task仍走发现；定位困难不属于禁止。纠错可revise同样的动作回复；已执行未结算的动作不能跳过登记。只有没有剩余可执行工作时才结束，record_only不代表功能验证成功。
 
 验证：`python -m pytest tests/test_stepwise_prohibited_task_skip.py tests/test_stepwise_external_scope.py tests/test_stepwise_visual_backtrack.py tests/test_stepwise_task_correction.py -q --basetemp artifacts/tmp_tests/prohibited_task_skip_20260922/final`，25项离线通过。包含实际快照登记、历史保留、下一待办可调度、普通none保留、执行未结算不可跳过及runner返回继续状态。共用测试fixture移除已废弃entry_name。未调用Luna或执行GUI；日志保存在上述目录。
+
+实机纠正：模型服务严格输出要求properties全部列入required，初版skip_task可选导致0108/0111请求400拒绝（无动作）；现改为每次显式填写布尔值，旧执行回执本地验证默认false。新增严格schema检查，23项相关离线测试通过。两次服务错误触发的10个暂挂任务按确证原因恢复pending，保留错误和解除历史；不更改实际动作记录。续跑证据records/229_settings_continue_20260922。

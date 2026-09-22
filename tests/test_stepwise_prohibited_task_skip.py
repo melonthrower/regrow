@@ -68,3 +68,8 @@ def test_runner_continues_after_skip_without_rediscovery_or_gui(tmp_path,monkeyp
     report=json.loads((tmp_path/'round/result.json').read_text())
     assert skipped and report['status']=='ready_next_round' and report['gui_actions']==0
     assert report['skipped_task']=='change'
+
+
+def test_action_schema_is_accepted_by_strict_model_output_contract():
+    m=tasks().helper('action_commands');schema=m.schema()
+    assert set(schema['properties'])==set(schema['required'])

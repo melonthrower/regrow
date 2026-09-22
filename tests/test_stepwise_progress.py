@@ -222,4 +222,6 @@ def test_missing_localization_is_not_reported_as_execution_blocker(tmp_path):
     path.write_text(json.dumps(region))
     state_path=path.parents[2]/'runtime_state.json';state=json.loads(state_path.read_text())
     state.update(interactive_regions=['menu'],observation={'control_refs':[]});state_path.write_text(json.dumps(state))
-    assert module().snapshot(tmp_path)['blocker'] is None
+    value=module().snapshot(tmp_path)
+    assert value['blocker'] is None
+    assert value['localization_notice']=={'region':'溢出菜单','controls':['Settings']}

@@ -112,6 +112,11 @@ def snapshot(run):
     if runtime['status']=='interrupted':
         blocker={**runtime.get('failure',{'code':'execution_interrupted','reason':'上轮执行中断，尚未确认的结果不能视为完成。','next':'检查最近调用与运行日志后再继续。'}),'tasks':[]}
     # Missing recorded localization is advisory, not an execution blocker.
+    visible=set((state.get('observation') or {}).get('control_refs',[]))
+    missing=[controls[t['control']]['name'] for t in work.get('tasks',{}).values()
+             if t.get('status')=='pending' and t.get('handling')=='explore'
+             and t.get('control') in controls and t['control'] not in visible]
+    localization_notice=({'region':work.get('name',''),'controls':list(dict.fromkeys(missing))} if missing else None)
     if blocker is None and state.get('next_action_mode')=='review_result':
         blocker={'code':'observation_needs_review','tasks':[],'reason':'当前观察或返回路径尚未确认。','next':'先复核观察，不能直接执行任务。'}
     spec=importlib.util.spec_from_file_location('progress_details',Path(__file__).with_name('progress_details.py'))
@@ -121,7 +126,7 @@ def snapshot(run):
         blocker={'code':'pending_step_repair','tasks':[],'reason':extras['repair']['reason'],
                  'next':'先继续修复'+extras['repair']['stage']+'，不重做已执行动作。'}
     return {**extras,'status':runtime['status'],'phase':runtime.get('phase'),'phase_label':PHASES.get(runtime.get('phase')),
-        'blocker':blocker,'detail':runtime.get('detail'),'updated_at':runtime.get('updated_at'),'source_call':state.get('source_call'),
+        'blocker':blocker,'localization_notice':localization_notice,'detail':runtime.get('detail'),'updated_at':runtime.get('updated_at'),'source_call':state.get('source_call'),
         'work_region':{'name':work.get('name','尚未定位'),'description':work.get('description','')},
         'visible_regions':[regions[r]['name'] for r in state.get('interactive_regions',[]) if r in regions],
         'current_task':current if runtime['status']=='running' else None,'unfinished_task':active.get('name'),

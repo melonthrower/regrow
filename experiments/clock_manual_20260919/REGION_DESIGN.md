@@ -159,3 +159,5 @@ Settings 的共享菜单仍为 r0003：r0001/c0002、r0010/c0049、r0022/c0081 �
 验证与实跑证据：records/235_coordinate_execution_20260922/REPORT.md。
 
 连续功能补整理的 evidence_digest 变化算实际进展，循环检测不再把这些无GUI回合当作重复动作；相同摘要仅换调用号不算新进展。可视化不再把单纯缺少历史控件定位显示为阻塞，真正的待纠错/执行异常仍显示。
+
+进度页将历史控件当前未定位显示为蓝色“观察提示 · 不阻塞遍历”，与真实阻塞卡分开。后端 localization_notice 提供当前工作任务缺少的控件名称；网页即使收到仍驻留旧服务返回的 task_control_unlocated，也按信息提示呈现，不显示旧暂停指引。真实 pending_step_repair 等错误仍保留。更新 HTML 后重新加载页面即可，无须为展示更新打断遍历。验证：16个进度测试、3个JS渲染场景及JS语法检查通过，实服务HTTP确认已提供新HTML。证据 records/236_display_notice_20260922/。

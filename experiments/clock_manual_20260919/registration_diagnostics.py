@@ -96,10 +96,6 @@ def collect(stage,q,p,records,binding=None):
             add('inventory_coverage','/operations',region.get('name'),sorted(covered),[c['name'] for k,c in controls.items() if k not in covered],'修订重复记录后覆盖保留控件；未清点完整填写partial并说明缺口。')
     if stage=='update' and binding:
         owner=records.get(binding.get('task_region',binding.get('region_ref')),{});task=owner.get('tasks',{}).get(binding.get('task_name'),{})
-        source=records.get(binding.get('region_ref'),{})
-        cid=binding.get('control_ref');entry=p.get('exploration_update',{}).get('entry_name')
-        if cid in source.get('controls',{}) and entry!=source['controls'][cid]['name']:
-            add('action_source','/exploration_update/entry_name',source.get('name'),entry,source['controls'][cid]['name'],'使用实际执行绑定的来源控件，不能改成动作后的控件。')
         for i,previous in enumerate(p.get('previous_regions',[])):
             matches=[k for k,v in records.items() if v['name']==previous['name']]
             if len(matches)!=1:add('previous_region',f'/previous_regions/{i}/name',previous['name'],previous['name'],[v['name'] for v in records.values()],'按已有区块名称报告可见性。')

@@ -288,9 +288,6 @@
     "exploration_update": {
       "type": "object",
       "properties": {
-        "entry_name": {
-          "type": "string"
-        },
         "attempt_status": {
           "type": "string",
           "enum": [
@@ -307,7 +304,6 @@
         }
       },
       "required": [
-        "entry_name",
         "attempt_status",
         "outcome",
         "evidence"

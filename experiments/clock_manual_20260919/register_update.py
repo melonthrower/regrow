@@ -180,9 +180,7 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     elif ordinary_back:
         if control is not None:
             raise ValueError('invalid region-owned return')
-    else:
-        selected = unique(owner['controls'],reply['exploration_update']['entry_name'],lambda k:label(owner['controls'][k]))
-        if selected!=control:raise ValueError('entry update does not match the actual action source')
+    # Source identity comes from the executed edge/binding above, never a model label.
     region_changes=[]
     for item in reply['previous_regions']:
         r = unique(records.values(),item['name'],lambda r:r['name'])

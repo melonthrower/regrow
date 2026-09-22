@@ -15,3 +15,5 @@ manifest.platform=desktop时加载desktop_transport.DesktopRun。desktop提供co
 2026-09-22 续跑与任务展示：progress把任务reason原文作为purpose展示“探索目的与完成条件”，与受阻原因分开；不生成或补写结束条件。run_manifest.session_limits可为当前run指定每段max_http/max_gui_commands/max_rounds，缺省仍30/30/20；每轮预留6的预算保护不变，预算不进Luna prompt。Settings续段218设120/120/80，保留原图与217冻结证据，新冻结源含xprop修正。14项progress及details测试通过（artifacts/tmp_tests/settings_continue_20260922/green.log）；网页API已读取真实reason。首次续跑截图接口返回非PNG，在GUI投递前停止（1 HTTP、0 GUI）；随后独立读取PNG正常，保留失败并重新开始，最终结果以session账本为准。
 
 2026-09-22 总探索进度：网页复用graph.json中各区块progress.complete，显示已完成/已发现区块；新增区块会增加分母，当前区块任务进度保留。没有改完成判定或遍历流程。修正网页仍写死30次预算的旧文案。14项progress/details检查与浏览器脚本语法通过，实机HTTP读取并验证计数见records/219_region_progress_20260922。仅替换218服务读取的HTML，修改前后副本存219；未热改执行源码或重启运行。
+
+2026-09-22 更新步来源绑定：动作后更新schema删除exploration_update.entry_name，登记与诊断不再用模型重复声明的名称反查来源。来源仍由实际edge/binding/dispatch确定，保留绑定一致性和来源观察校验。task_result.name仍为探索任务名，prompt明确任务名与控件名不同。仅改临时框架维护源，未热改218冻结执行源，未恢复遍历。按用户明确要求未运行测试，仅审阅diff；不宣称运行验证。

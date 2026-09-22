@@ -232,3 +232,7 @@ Settings 的共享菜单仍为 r0003：r0001/c0002、r0010/c0049、r0022/c0081 �
 ## 2026-09-22 批次初始化顺序与窗口恢复
 本轮批次脚本 `records/264_startup_retry_20260922/prepare_android.py` 在清理目标应用前等待 Android 用户为 RUNNING_UNLOCKED，避免在用户解锁阶段启动目标。Broccoli 的原日志明确记录启动后被 clearApplicationUserData 停止；同一已解锁实例按新顺序重置启动后，前景和截图确认进入食谱主页。冷启动等待路径仍待后续补跑核验，不能外推其他启动失败的原因。
 桌面 `prepare.py` 对匹配目标但异常小的窗口只请求一次最大化，随后重新观察尺寸才准入。Calc 原窗口24×26，实机最大化后已显示完整表格；正常尺寸窗口不改。两项各自的局部模拟检查及陌生读者复核通过；证据分别在 artifacts/tmp_tests/android_unlock_20260922、tiny_window_20260922，以及本批 broccoli_unlock_probe、libreoffice_calc/startup_diagnostic。这些是初始化验证，不是应用遍历完成；补跑使用新记录，旧失败和现场证据保留。
+
+## 2026-09-22 循环历史区分登记轮次和新动作
+循环账本为最近动作保存后台动作引用；纠错上下文只在引用改变时说明有新动作。同一引用且摘要不变折叠为“本轮没有新增”；同一动作后续结果修订仍披露新结果，并说明不是新执行。旧账本缺引用时明确无法确认执行次数，不按轮次推算点击次数。未修改循环检测阈值；停止与区块完成仍分开。
+验证：28项局部测试通过（artifacts/tmp_tests/loop_action_history_20260922/final.log）；陌生读者指出的同动作结果更新遗漏已补齐并复核通过。真实Android Clock 0186保存请求重组后，Luna保存帧测试明确不再把三行Cancel记录推断为三次点击，回复schema通过；未发送GUI动作。证据records/266_loop_action_disclosure_20260922。运行中冻结源码保持原样。

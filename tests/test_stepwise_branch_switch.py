@@ -118,3 +118,39 @@ def test_loop_detector_calls_correction_and_reenters_discovery(tmp_path):
     assert getattr(error.value,'status',None)=='task_deferred'
     assert len(calls)==1 and d.load(run)[2]['working_region']=='r2'
     assert d.load(run)[2]['next_action_mode']=='discover'
+
+
+def test_loop_disclosure_does_not_repeat_one_action_as_new_clicks():
+    m=tasks().helper('branch_switch')
+    row={'work':'r1','task':None,'position':['r1'],'mode':'explore','progress':'same',
+         'recent_action_ref':['r1','a1'],'recent_action':{'动作':'click','目标':'Cancel'}}
+    cause={'kind':'exploration_loop','repetitions':3,'cycle_length':1,'history':[dict(row) for _ in range(3)]}
+    shown=m.readable_trigger(cause,{'r1':{'name':'Settings'}})
+    assert '本轮没有新增' in shown['近期经过'][1]['最近动作']
+    assert '本轮没有新增' in shown['近期经过'][2]['最近动作']
+    cause['history'][2]['recent_action_ref']=['r1','a2']
+    shown=m.readable_trigger(cause,{'r1':{'name':'Settings'}})
+    assert shown['近期经过'][2]['最近动作']['目标']=='Cancel'
+
+
+def test_legacy_loop_disclosure_does_not_infer_action_count():
+    m=tasks().helper('branch_switch')
+    row={'work':'r1','task':None,'position':['r1'],'mode':'explore','progress':'same',
+         'recent_action':{'动作':'click','目标':'Cancel'}}
+    shown=m.readable_trigger({'kind':'exploration_loop','repetitions':3,'cycle_length':1,
+        'history':[dict(row) for _ in range(3)]},{'r1':{'name':'Settings'}})
+    assert all('无法确认' in r['动作进展'] for r in shown['近期经过'])
+
+
+def test_same_action_result_amendment_is_visible_without_new_execution():
+    from copy import deepcopy
+    m=tasks().helper('branch_switch')
+    row={'work':'r1','task':None,'position':['r1'],'mode':'explore','progress':'same',
+         'recent_action_ref':['r1','a1'],'recent_action':{'动作':'click','目标':'Cancel','结果':'暂未确认'}}
+    history=[deepcopy(row) for _ in range(3)]
+    history[1]['recent_action']['结果']='已确认关闭对话框'
+    history[2]['recent_action']['结果']='已确认关闭对话框'
+    shown=m.readable_trigger({'kind':'exploration_loop','repetitions':3,'cycle_length':1,'history':history},{'r1':{'name':'Settings'}})
+    assert shown['近期经过'][1]['最近动作']['结果']=='已确认关闭对话框'
+    assert '不是新执行' in shown['近期经过'][1]['动作进展']
+    assert '本轮没有新增' in shown['近期经过'][2]['最近动作']

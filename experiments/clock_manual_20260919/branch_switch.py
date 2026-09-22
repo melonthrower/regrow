@@ -30,17 +30,33 @@ def trigger(run,job,failure,failed_call):
 def readable_trigger(cause,records):
     if cause.get('kind')!='exploration_loop':return cause
     def name(ref):return records.get(ref,{}).get('name','历史区块（当前记录无法解析名称）')
-    rows=[];previous=None
-    key="navigation_progress" if any(r.get("navigating") for r in cause["history"]) else "progress"
+    rows=[];previous=None;previous_action=None;previous_summary=None
+    key="navigation_progress" if any(r.get("navigating") or r.get("mode") in ("recover","recover_scope","review_result") for r in cause["history"]) else "progress"
     for row in cause['history']:
         task=row.get('task') or {}
+        action_ref=row.get('recent_action_ref')
+        action=row.get('recent_action','旧记录未提供动作摘要，不能推断执行了什么')
+        summary=action
+        if not action_ref:
+            action_progress='旧记录缺少动作标识，无法确认本轮是否新执行；不能按行数推算动作次数'
+        elif previous_action is None:
+            action_progress='此段起点的最近一次已登记动作，不表示在本轮重新执行'
+        elif action_ref==previous_action:
+            if summary!=previous_summary:
+                action_progress='同一动作的结果记录更新，不是新执行'
+            else:
+                action_progress='本轮没有新增已登记动作'
+                action='本轮没有新增已登记动作；沿用上次结果，不代表再次执行'
+        else:
+            action_progress='与上轮相比有新的已登记动作'
+        previous_action=action_ref;previous_summary=summary
         rows.append({'所在区块':[name(r) for r in row.get('position',[])],
             '工作区块':name(row.get('work')),'工作任务':task.get('name') if isinstance(task,dict) else task,
             '进展':'此段起点；后续与此比较' if previous is None else ('记录摘要未变化' if row.get(key,row.get('progress'))==previous else '记录摘要发生变化'),
-            '最近动作':row.get('recent_action','旧记录未提供动作摘要，不能推断执行了什么')})
+            '动作进展':action_progress,'最近动作':action})
         previous=row.get(key,row.get('progress'))
     return {'类型':'探索循环','重复次数':cause['repetitions'],'循环长度':cause['cycle_length'],
-        '判定依据':'框架发现同一目标下重复经过相同位置。无活动任务的导航或恢复段只比较控件清单、任务状态和动作关系，忽略观察措辞与参数显示变化；有活动任务时保留参数变化依据。请结合截图和动作历史判断是否确为循环，不能据此声称所有参数均未变化。',
+        '判定依据':'框架发现同一目标下重复经过相同位置。导航或反复恢复段比较稳定控件清单、任务状态、已登记参数事实和动作关系，忽略观察措辞；普通活动任务仍保留参数显示变化依据。轮次可能只整理记录，不能把同一最近动作在多轮出现当作执行多次。请结合截图和动作历史判断是否确为循环，不能据此声称所有参数均未变化。',
         '近期经过':rows}
 
 

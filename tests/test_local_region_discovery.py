@@ -75,3 +75,13 @@ def test_known_overlapping_destination_prevents_background_local_shortcut():
  p=m.plan(rs,'r0','frame',locate=locate)
  assert p['mode']=='relocate' and p['controls']==[]
  assert p['foreground_check']['region']=='r1'
+
+
+def test_global_discovery_scope_includes_non_target_foreground(tmp_path):
+ import json
+ from tests.test_recovery_discovery import seeded_run
+ m=mod('discovery_step');run=seeded_run(tmp_path);m.await_discovery(run,'returned.png','return')
+ m.publish(run,'global',lambda records,state,*args:state.update(discovery_mode='relocate'))
+ q=m.request_from_run(ROOT,run)
+ assert q['discovery_context']['mode']=='relocate'
+ assert '不限制regions' in json.loads(q['user_prompt'])['本轮观察范围']

@@ -217,3 +217,10 @@ Settings 的共享菜单仍为 r0003：r0001/c0002、r0010/c0049、r0022/c0081 �
 ## 2026-09-22 导航动作空间与普通执行共用
 导航使用现有共享ACTIONS/schema/平台执行器（click、double_click、long_press、input_text、scroll、back、wait、none），不再因缺独立输入任务拒绝input_text；导航scroll由当前整图坐标核验，不依赖历史Region裁图匹配。仍检查文本类型、截图存在、坐标边界与滚动位移，环境保护规则保留。固定导航提示同步加入搜索输入正例，删除一律关闭前景和不允许提前输入的冲突表述。未增加benchmark中尚未实现的新动作类型，不宣称覆盖全部benchmark。
 验证30项局部通过（resume_route、prompt_semantics、input_target、list_input），日志artifacts/tmp_tests/navigation_actions_20260922/final.log。Clock原0190回复现在通过绑定流程，仍如实保留控件关联未确认，由更新补登记；执行器生成点击、Ctrl+A、写入World，离线未投递GUI。证据records/259_navigation_actions_20260922。Settings实机a0136已进入Security，视觉回放打开Cipher列表，a0137进入后续更新；并非本次输入改动的GUI验证。
+
+## 2026-09-22 标签内容分区与合并后历史清点
+发现/更新共用身份提示区分公共导航/操作与职责不同的标签内容，先分区后复认。旧整窗候选不能限定本轮只有一个区块，也不能被拆出的公共区冒用；发现new/null与更新空字符串按各自schema说明。全局定位目标只用于focus_presence，目标未出现仍报告当前前景，不将当前正常窗口全部排除；局部模式保持原契约。
+本次重复控件来源确认：r0052合并到r0042时两套不同ID控件均被保留。显式区块合并后仅对同名、同源截图、同bbox、同裁图的重复条目自动归并；证据不足标duplicate_controls待核对，不以同名或同图标猜身份。显式控件合并完成后清理该缺口，其他缺口保留。
+纠错并未忽略revise中的record_edit：原来合并后历史digest变化导致任务提交回滚。现先在事务内验证原历史请求仍有效，再应用显式修订，刷新同一历史截图的清点请求/digest，最后任务验收，失败不发布指针。原图、原回复保留，未绕过并发旧记录保护。
+40项聚焦测试通过（region_merge、historical_inventory、task_correction、prompt_semantics、local_region_discovery、shared_region_identity）。扩展旧test_region_registration有8项失败；用修改前3个模块的隔离副本对照同样8项失败，主要旧entry_name格式不兼容，未作为此次通过项。日志artifacts/tmp_tests/region_partition_20260922/。
+陌生读者查出同图标误合并风险和发现/更新空值冲突，修正并复核。真实Luna分区首测及后续失败均保留：第4版General/Security各输出公共区与当前内容区、均new；schema、身份标准化、登记预演通过。新Luna纠错在副本成功26->14控件、14任务清点完成。证据records/261_region_partition_20260922/。无GUI投递；未将旧整窗54控件/历史动作自动迁移至新内容区，原活动图不改，预演不是完整历史迁移完成。后续应按各控件历史截图核对迁移，不凭名字或编号范围猜测。独立读者+真实Luna验证偏好记入根AGENTS.md，作为以后遍历开发的持续要求。

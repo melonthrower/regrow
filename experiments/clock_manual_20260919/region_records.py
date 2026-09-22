@@ -1,5 +1,6 @@
 """Explicit duplicate-Region consolidation, preserving evidence and graph links."""
 from copy import deepcopy
+from pathlib import Path
 
 REGION_KEYS={'region','region_ref','source_region','target_region','working_region','task_region',
              'parent_region','deferred_routing_target','inspection_region','return_to','destination_region'}
@@ -39,6 +40,28 @@ def merge(records,state,sources,target,*,snapshot,rebase,evidence):
         dst['merged_records'].append({'id':source,'name':src['name'],'evidence':evidence,
             'task_inventory':src.get('task_inventory'),'external_entry_policy':src.get('external_entry_policy')})
         del rs[source]
+    # Same-region consolidation does not make every same-name control identical.
+    # Reuse only uniquely corroborated image evidence; otherwise request review.
+    import importlib.util
+    from PIL import Image
+    spec=importlib.util.spec_from_file_location('merged_controls',Path(__file__).with_name('control_records.py'))
+    controls=importlib.util.module_from_spec(spec);spec.loader.exec_module(controls)
+    groups={}
+    for cid,c in dst.get('controls',{}).items():groups.setdefault(c['name'],[]).append(cid)
+    for name,ids in groups.items():
+        if len(ids)<2:continue
+        signatures=[]
+        for cid in ids:
+            obs=dst['controls'][cid].get('observations',[])
+            image=obs[-1].get('image') if obs else None
+            path=snapshot/'regions'/target/image if image else None
+            if not path or not path.is_file():break
+            with Image.open(path) as im:
+                im=im.convert('RGB');signatures.append((im.size,im.tobytes(),str((snapshot/'regions'/target/obs[-1]['source_image']).resolve()) if obs[-1].get('source_image') else cid,repr(obs[-1]['bbox']) if obs[-1].get('bbox') else cid))
+        if len(signatures)==len(ids) and len(set(signatures))==1:
+            controls.merge(rs,st,target,ids[1:],ids[0])
+        else:
+            dst.setdefault('registration_gaps',{})['duplicate_controls']={'reason':'同名控件需结合历史图核对后merge_into，不能直接当新入口生成任务','controls':ids}
     rs=rewrite(rs,aliases);st=rewrite(st,aliases)
     # Inventory coverage must be checked again when source and target differ.
     dst=rs[target]

@@ -64,3 +64,34 @@ def test_partial_inventory_reinspects_its_owner_not_parent(tmp_path):
     state=d.load(run)[2]
     assert state['inspection_region']==q['source']['region']
     assert state['discovery_mode']=='local' and state['next_action_mode']=='discover'
+
+
+def test_region_merge_reuses_identical_control_images(tmp_path):
+    from PIL import Image
+    rs,st=data();folder=tmp_path/'regions/a';folder.mkdir(parents=True)
+    Image.new('RGB',(12,12),'orange').save(folder/'one.png')
+    for rid,cid in [('a','old'),('b','new')]:
+        rs[rid]['controls']={cid:{'id':cid,'name':'Identity','observations':[{'image':'one.png','text':'Identity','source_image':'frame.png','bbox':{'left':0,'top':0,'right':12,'bottom':12}}]}}
+    rs['b']['actions']['act']['control']='new'
+    mod('region_records').merge(rs,st,['b'],'a',snapshot=tmp_path,rebase=lambda v,*a:v,evidence='same region')
+    assert list(rs['a']['controls'])==['old']
+    assert rs['a']['actions']['act']['control']=='old'
+    assert rs['a']['controls']['old']['merged_records'][0]['id']=='new'
+
+
+def test_region_merge_does_not_collapse_identical_icons_at_different_positions(tmp_path):
+    from PIL import Image
+    rs,st=data();folder=tmp_path/'regions/a';folder.mkdir(parents=True)
+    Image.new('RGB',(12,12),'orange').save(folder/'one.png')
+    for rid,cid,x in [('a','old',0),('b','new',100)]:
+        rs[rid]['controls']={cid:{'id':cid,'name':'menu','observations':[{'image':'one.png','source_image':'frame.png','bbox':{'left':x,'top':0,'right':x+12,'bottom':12}}]}}
+    mod('region_records').merge(rs,st,['b'],'a',snapshot=tmp_path,rebase=lambda v,*a:v,evidence='same region')
+    assert len(rs['a']['controls'])==2
+    assert rs['a']['registration_gaps']['duplicate_controls']
+
+
+def test_explicit_control_merge_clears_only_resolved_duplicate_gap():
+    rs,st=data();rs['a']['controls']={'old':{'name':'entry'},'new':{'name':'entry'}}
+    rs['a']['registration_gaps']={'duplicate_controls':{'controls':['old','new']},'other':{'reason':'keep'}}
+    mod('control_records').merge(rs,st,'a',['new'],'old')
+    assert rs['a']['registration_gaps']=={'other':{'reason':'keep'}}

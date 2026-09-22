@@ -31,7 +31,14 @@ def accept(root,run,job):
     reg=helper('register_update')
     if job.get('record_edit'):
         with reg.sibling('knowledge_transaction').transaction(run):
+            if job['request'].get('historical_inventory'):
+                _,before,_=helper('discovery_step').load(run)
+                helper('historical_inventory').validate(before[job['request']['source']['region']],job['request'])
             edit_record(root,run,job,job['record_edit'])
+            if job['request'].get('historical_inventory'):
+                refreshed=refresh(root,run,job)
+                job={**job,'request':refreshed}
+                reg.write_json(Path(run)/'calls'/job['call']/'effective_request.json',refreshed)
             if job['stage']=='discovery':
                 refreshed=refresh(root,run,job)
                 _,records,_=helper('discovery_step').load(run)
@@ -178,6 +185,13 @@ def refresh(root,run,job):
     if stage=='discovery':return discovery.request_from_run(root,run)
     if stage in ('task_proposal','function_registration'):
         rid=old['source']['region']
+        if stage=='task_proposal' and old.get('historical_inventory'):
+            saved=deepcopy(state)
+            saved['observation']={'id':old['source']['observation'],'image':old['screenshots'][0],'control_refs':[]}
+            q=helper('region_tasks').plan_request(root,records,saved,rid)
+            q['historical_inventory']={'evidence_digest':helper('historical_inventory').digest(records[rid])}
+            q['user_prompt']=q['dynamic_prompt']=q['user_prompt']+'\n材料是原历史截图；记录已按本次显式修订刷新，不表示当前可见。'
+            return q
         if rid not in state['interactive_regions']:raise ValueError('原任务区块当前未确认可交互，不能将修复转成其他任务')
         if stage=='task_proposal':return helper('region_tasks').plan_request(root,records,state,rid)
         return helper('region_functions').request(root,records[rid],state,records)

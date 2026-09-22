@@ -87,6 +87,8 @@ def prepare(root,records,state,frame):
              '本轮定位区块':records.get(focus,{}).get('name'),'程序匹配候选':candidates,'本轮局部控件':controls,
              '未检查范围':'其他区块控件未枚举；本轮局部控件也不代表完整清单。',
              '省略的候选数量':plan.get('omitted_candidates',0)}
+    if plan['mode']!='local':
+        dynamic['本轮观察范围']='整张截图中实际可交互的前景功能区，目标未出现也要报告其他当前区块；本轮定位区块仅用于focus_presence，不限制regions。controls留空。'
     if plan.get('foreground_check'):
         dynamic['前景归属核对']={'候选独立区块':records[plan['foreground_check']['region']]['name'],'说明':plan['foreground_check']['reason']}
     response_schema=reg.sibling('control_records').extend_schema(schema(root,plan['mode'],focus is not None),required=True)

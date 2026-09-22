@@ -125,3 +125,20 @@ def test_multiple_function_reviews_continue_as_next_round(tmp_path,monkeypatch):
     result=json.loads((tmp_path/'round/result.json').read_text())
     assert result['status']=='ready_next_round' and result['gui_actions']==0
     assert len(calls)==1 and calls[0][0]=='function_registration'
+
+
+def test_historical_merge_and_plan_refresh_in_one_transaction(tmp_path):
+    from tests.test_stepwise_task_correction import saved,Calls,answer,repair
+    run,q,good=saved(tmp_path);d=mod('discovery_step');h=mod('historical_inventory')
+    def duplicate(records,state,*args):
+        r=records['r1'];cid=next(iter(r['controls']));r['controls']['duplicate']=deepcopy(r['controls'][cid]);r['controls']['duplicate']['id']='duplicate'
+        state['interactive_regions']=[]
+    d.publish(run,'duplicate',duplicate)
+    _,records,_=d.load(run);r=records['r1'];name=next(iter(r['controls'].values()))['name']
+    q['historical_inventory']={'evidence_digest':h.digest(r)}
+    calls=Calls(run,[good,answer('revise',good,{'region':r['name'],'control':name,'field':'merge_into','before':name,'after':name,'evidence':'same physical entry in duplicate records'})])
+    job=repair().Runner(ROOT,run,calls,None,lambda:6).perform('task_proposal',q)
+    assert job['status']=='complete'
+    registered=d.load(run)[1]['r1']
+    assert 'duplicate' not in registered['controls']
+    assert registered['task_inventory']['inventory']=='complete'

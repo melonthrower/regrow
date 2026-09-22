@@ -210,3 +210,14 @@ Collection graph routes are advisory. If a later route control is already visibl
 and operable on the current active surface, the collector may use it directly to
 reach the current goal, skipping unnecessary navigation. This does not authorize
 skipping required business prerequisites, condition observations, or confirmations.
+
+## Traversal change review preference
+
+For future traversal framework/prompt behavior changes, after focused verification,
+ask an independent unfamiliar-reader agent to review the relevant generated prompts,
+screenshots, and changed contracts. Address findings, then validate with an actual
+Luna call on representative saved evidence before declaring the behavior accepted.
+This is explicit user authorization for that review subagent, not implementation
+delegation. Preserve requests/replies and distinguish saved-frame model validation
+from executed GUI validation. Do not claim successful navigation without a real
+post-action observation.

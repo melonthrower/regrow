@@ -39,6 +39,9 @@ def merge(records,state,rid,sources,target):
         canonical.setdefault('merged_records',[]).append({'id':cid,'name':c.get('name')})
         del r['controls'][cid]
         rewrite(records,cid,target);rewrite(state,cid,target)
+    names=[c['name'] for c in r['controls'].values()]
+    if len(names)==len(set(names)):
+        r.get('registration_gaps',{}).pop('duplicate_controls',None)
     state.pop('visual_navigation',None)
 
 

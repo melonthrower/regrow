@@ -104,10 +104,80 @@ def related(region,control,records):
     return rows
 
 
-def task_goal(task):
-    """Project the recorded goal and prior judgment; never infer completion."""
-    result={'type':task.get('task_type'),'reason':task['reason'],'已有参数发现':task.get('findings',{})}
-    if task.get('result_evidence'):result['原任务已有判断']=task['result_evidence']
+def task_goal(task, records, run=None):
+    """Project evidence once per event; never infer causality or task completion."""
+    from copy import deepcopy
+    result={'type':task.get('task_type'),'reason':task['reason']}
+    result['历史阅读']='参数观察以已有参数发现为基准，仅列不同字段；未列且不在原观察缺失字段中的字段沿用已有参数发现中的同名属性摘要，不继承上一事件；原观察缺失字段保持未知，不从最新摘要补齐。来源对象保留历史身份引用，不保证与动作入口相同。身份关联unconfirmed仅指后台控件绑定未确认，不否定动作投递或截图观察，须结合执行位置核对对象。按记录核对操作及后续观察；包含所引动作之间已登记的其他动作。没有实际记录的间隙不能视为没有操作。对象身份、适用条件或因果链不清楚时明确缺口，不推断成功。'
+    refs=set(task.get('attempts',[]));observations={};unlinked=[];facts={}
+    fields=('description','domain','conditions','evidence')
+    for name,fact in task.get('findings',{}).items():
+        facts[name]={k:deepcopy(fact[k]) for k in fields if k in fact}
+        # Sources without an observation still anchor the real action chain.
+        for source in [fact.get('source',{}),*fact.get('sources',[])]:
+            if source.get('attempt'):refs.add(source['attempt'])
+        for observation in fact.get('observations',[]):
+            source=observation.get('source',{})
+            value={k:deepcopy(observation[k]) for k in fields if k in observation}
+            # Evidence belongs to this observation, not to the latest fact.
+            if source.get('evidence'):value['evidence']=source['evidence']
+            row={'属性':name,**{k:v for k,v in value.items() if v!=facts[name].get(k)}}
+            missing=[k for k in fields if k not in value]
+            if missing:row['原观察缺失字段']=missing
+            identity={k:source[k] for k in ('region','task_region','control') if k in source}
+            if identity:row['来源对象']=identity
+            ref=source.get('attempt')
+            if ref:
+                refs.add(ref);bucket=observations.setdefault(ref,[])
+            else:
+                row['来源']=deepcopy(source);bucket=unlinked
+            if row not in bucket:bucket.append(row)
+    def order(ref):
+        return (0,int(ref[1:])) if ref.startswith('a') and ref[1:].isdigit() else (1,ref)
+    index={}
+    for region in records.values():
+        for ref,action in region.get('actions',{}).items():index.setdefault(ref,[]).append((region,action))
+    # Keep intervening actions even when they served another task. No last-N cut.
+    selected=set(refs)
+    numeric=[ref for ref in refs if order(ref)[0]==0]
+    if numeric:
+        lo,hi=min(map(order,numeric)),max(map(order,numeric))
+        selected.update(ref for ref in index if lo<=order(ref)<=hi)
+    events=[]
+    for ref in sorted(selected,key=order):
+        row={'记录':ref,'关联':'任务证据' if ref in refs else '期间其他动作'}
+        matches=index.get(ref,[])
+        if len(matches)!=1:
+            row['缺口']='实际动作记录缺失或不唯一，不能确认执行或因果'
+        else:
+            region,action=matches[0];outcome=action.get('result',{});association=action.get('association',{})
+            control=region.get('controls',{}).get(action.get('control'),{})
+            row.update(区块=region['name'],入口=control.get('name') or association.get('target') or '未绑定控件',
+                       动作=action.get('operation','未知'),执行=action.get('delivery','未确认'),
+                       观察=outcome.get('description','尚无观察'),证据=outcome.get('evidence',''))
+            if association:row['身份关联']=association.get('status','未确认')
+            if outcome.get('exception') not in (None,'none'):row['异常']=outcome['exception']
+            if action.get('text_delivered') is False:row['文字投递']='未发送'
+            for key in ('text','executed_steps'):
+                if key in action:row[key]=deepcopy(action[key])
+            receipt_path=Path(run)/'action_attempts'/ref/'receipt.json' if run and Path(ref).name==ref else None
+            if receipt_path and receipt_path.exists():
+                receipt=json.loads(receipt_path.read_text())
+                row['实际执行']=[{k:v for k,v in step.items() if k!='reason'} for step in receipt.get('executed_steps',[])]
+                row['回执']={k:receipt[k] for k in ('exit_code','semantic_result','text_delivered') if k in receipt}
+            elif action.get('executed_steps'):
+                row['实际执行']=deepcopy(action['executed_steps'])
+            if not row.get('实际执行'):row['执行明细缺口']='未提供保存的执行步骤，不能仅从动作意图推断具体投递'
+
+        if observations.get(ref):row['参数观察']=observations[ref]
+        events.append(row)
+    if task.get('result_evidence'):
+        result['原任务已有判断']={'所属动作':task.get('attempts',[])[-1] if task.get('attempts') else None,
+                              '当时判断':task['result_evidence'],'用途':'历史判断，可依据后续或此前有效证据纠正，不是完成状态的保证'}
+    result['已有参数发现']=facts
+    result['相关历史动作与观察']=events
+    if unlinked:result['未关联动作的历史观察']=unlinked
+
     return result
 
 

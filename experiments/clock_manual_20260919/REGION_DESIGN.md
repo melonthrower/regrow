@@ -252,3 +252,11 @@ Settings 的共享菜单仍为 r0003：r0001/c0002、r0010/c0049、r0022/c0081 �
 ## 2026-09-22 功能约束诊断披露真实歧义
 `region_functions.register` 汇总约束引用错误，逐条标明功能、原引用、短名歧义/不存在/来源任务未引用及可核对的完整属性名；明确tasks是任务、constraints是属性，不放松原校验，不自动选候选或修改历史。真实Files0095的“搜索匹配模式”对应两条属性，旧泛化错误使纠错把属性错改成任务名。
 验证：新增多错误披露及失败不写入测试；功能登记、诊断和可用相邻纠错测试42通过。另5项shared_step_repair既有fixture失败，用HEAD原region_functions重跑仍为相同5项，基线日志保留于artifacts/tmp_tests/function_constraint_diagnostics_20260922/baseline_adjacent.log；不声称相邻套件全绿。陌生读者通过。原Files请求仅替换真实新诊断后，Luna保存请求重答的schema及真实register均通过，得到4项功能；未操作设备或写入原图。证据records/270_function_constraint_diagnostics_20260922。运行中冻结源未热改，Files尚未部署续跑。
+
+
+## 2026-09-22 更新步按动作披露任务证据
+`history_context.task_goal` 接收当前登记图与运行目录，生成最新参数摘要及按动作排序的历史观察，包含所引动作之间的其他已登记动作和真实执行回执；原始 findings、sources、observations 不改写。观察只省略与同名摘要相同的字段，原观察缺失字段明确保留为未知，来源身份保留；缺失或非唯一动作明确标记，不补造因果。后台控件绑定未确认与执行投递分开解释。
+更新提示区分本次动作效果与累计任务完成：先前有效动作及后续观察可满足原目标，但不得将旧成功归因于本次。findings 仅填新增或修正事实；按任务/实际动作选择参数滚动、单步入口、输入确认示例。发现和更新身份字段示例以及补查理由说明同步对齐；未改变校验标准或完成器。
+验证：45项聚焦测试通过（artifacts/tmp_tests/update_history_20260922/review_green.log）。两位读者分别复核实现和真实发送格式的保存请求；修复观察缺失字段继承与来源丢失风险，读者对130条观察及来源复原核对一致。保存请求由 DesktopRun.call 在发送前截取，未发 HTTP 或 GUI。Files0305同案文本估算59666→50811 tokens，仍含71条相关/期间动作；不是接口实际计费量，历史近义事实增长问题尚未解决。证据 records/275_update_history_replay_20260922/，运行中冻结源未热改。
+
+Luna保存帧首轮未达预期：仍pending且将原有搜索状态写为开始；原回复保留。随后明确先核对累计链、历史适用对象/条件/时点以及前后状态比较，经陌生读者复核无阻断。最终Luna引用a0040→a0041→a0042真实历史判原任务done，同时保留本次a0112选中结果未知，findings为空；真实schema、route_update和settle_task内存预演通过（luna_response_final_validation.json）。最终提示相关13项测试通过（final_prompt.log），完整本次聚焦45项结果见final.log。未做HTTP服务调用、实机续跑或原图登记；不代表循环检测及长历史问题已全部解决。

@@ -46,6 +46,13 @@ def build_update_request(root, dynamic, screenshots):
         schema['properties']['task_result']['required'].append('findings')
         parts.append({'path':'共享/任务结束条件.prompt','text':(pr/'共享/任务结束条件.prompt').read_text()})
         parts.append({'path':'任务/任务结果核对.prompt','text':(pr/'任务/任务结果核对.prompt').read_text()})
+        task_type=dynamic.get('任务目标',{}).get('type')
+        example='参数与滚动' if task_type in ('parameter','scroll') else '单步入口' if task_type=='single_action' else None
+        example_paths=([f'任务/结果核对示例/{example}.prompt'] if example else [])
+        steps=dynamic.get('实际动作',[])
+        if any(step.get('action')=='input_text' for step in steps) or dynamic.get('回执',{}).get('text_delivered') is False:
+            example_paths.append('任务/结果核对示例/输入与确认.prompt')
+        parts.extend({'path':path,'text':(pr/path).read_text()} for path in example_paths)
         parts.append({'path':'共享/参数观察值.prompt','text':(pr/'共享/参数观察值.prompt').read_text()})
     related=dynamic.get('同次动作可核对的其他任务',dynamic.get('同次动作可核对的单步任务',[]))
     if related:

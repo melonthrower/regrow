@@ -29,10 +29,10 @@ def test_group_diagnostic_reuses_group_manual():
 def test_update_goal_keeps_previous_judgment_without_inventing_one():
  m=mod('history_context')
  task={'task_type':'parameter','reason':'观察修改反馈','result_evidence':'尚未确认，未见保存后的卡片变化','findings':{}}
- goal=m.task_goal(task)
- assert goal['原任务已有判断']==task['result_evidence']
+ goal=m.task_goal(task,{})
+ assert goal['原任务已有判断']['当时判断']==task['result_evidence']
  assert goal['reason']==task['reason']
- assert '原任务已有判断' not in m.task_goal({'reason':'观察输入反馈'})
+ assert '原任务已有判断' not in m.task_goal({'reason':'观察输入反馈'},{})
 
 
 def test_completion_and_empty_field_instructions():

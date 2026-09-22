@@ -31,15 +31,16 @@ def readable_trigger(cause,records):
     if cause.get('kind')!='exploration_loop':return cause
     def name(ref):return records.get(ref,{}).get('name','历史区块（当前记录无法解析名称）')
     rows=[];previous=None
+    key="navigation_progress" if any(r.get("navigating") for r in cause["history"]) else "progress"
     for row in cause['history']:
         task=row.get('task') or {}
         rows.append({'所在区块':[name(r) for r in row.get('position',[])],
             '工作区块':name(row.get('work')),'工作任务':task.get('name') if isinstance(task,dict) else task,
-            '进展':'此段起点；后续与此比较' if previous is None else ('记录摘要未变化' if row.get('progress')==previous else '记录摘要发生变化'),
+            '进展':'此段起点；后续与此比较' if previous is None else ('记录摘要未变化' if row.get(key,row.get('progress'))==previous else '记录摘要发生变化'),
             '最近动作':row.get('recent_action','旧记录未提供动作摘要，不能推断执行了什么')})
-        previous=row.get('progress')
+        previous=row.get(key,row.get('progress'))
     return {'类型':'探索循环','重复次数':cause['repetitions'],'循环长度':cause['cycle_length'],
-        '判定依据':'框架比较控件、任务状态、动作关系、功能整理及参数状态；连续重复位置且上述记录无变化。不是仅按点击次数判断。',
+        '判定依据':'框架发现同一目标下重复经过相同位置。无活动任务的导航或恢复段只比较控件清单、任务状态和动作关系，忽略观察措辞与参数显示变化；有活动任务时保留参数变化依据。请结合截图和动作历史判断是否确为循环，不能据此声称所有参数均未变化。',
         '近期经过':rows}
 
 

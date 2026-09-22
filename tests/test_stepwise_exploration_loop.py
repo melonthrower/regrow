@@ -44,3 +44,31 @@ def test_function_catalog_review_counts_as_progress(tmp_path):
     old=m.progress_key(d.load(run)[1])
     d.publish(run,'same',lambda r,s,*a:r['r1']['function_inventory'].update(source_call='another'))
     assert m.progress_key(d.load(run)[1])==old
+
+
+def test_navigation_loop_ignores_observation_wording(tmp_path):
+    run,q,d=setup(tmp_path);m=tasks().helper('exploration_loop')
+    for i in range(6):
+        def change(r,s,*args):
+            s.update(interactive_regions=['elsewhere'] if i%2 else [],next_action_mode='explore',active_task=None)
+            r['r1']['controls']['c1']['observations'][-1]['state']='visible wording '+str(i)
+        d.publish(run,'nav'+str(i),change)
+        result=m.observe(run,str(i))
+    assert result and result['cycle_length']==2
+
+
+def test_recovery_idle_loop_is_observed(tmp_path):
+    run,q,d=setup(tmp_path);m=tasks().helper('exploration_loop')
+    d.publish(run,'recover',lambda r,s,*a:s.update(next_action_mode='review_result',interactive_regions=[]))
+    for i in range(3):result=m.observe(run,str(i))
+    assert result and result['repetitions']==3
+
+
+def test_active_parent_task_keeps_child_parameter_progress(tmp_path):
+    run,q,d=setup(tmp_path);m=tasks().helper('exploration_loop')
+    for i in range(4):
+        def change(r,s,*args):
+            s.update(interactive_regions=['child'],active_task={'name':'edit parameter'})
+            r['r1']['controls']['c1']['observations'][-1]['state']=str(i)
+        d.publish(run,'edit'+str(i),change)
+        assert m.observe(run,str(i)) is None

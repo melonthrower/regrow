@@ -420,7 +420,16 @@ def _assemble_action_context(root, records, state, region_ref):
            '附图为保存帧，不证明设备此刻状态；执行前仍需核对。', '',
            f"待继续探索区块：{target['name']}", target['description']]
     lines.extend(['当前观察说明：'+str(state.get('observation',{}).get('foreground',{}).get('description','')),
-                  '若目标入口被当前菜单或面板接管，先选择关闭、返回等必要导航动作；不必先证明目标入口已能点击。', '', '前往待继续区块的路径：'])
+                  '先判断当前前景与目标的关系：包含目标入口或属于到达目标的中间步骤时，操作其中的入口；只有前景与目标无关且妨碍下一步时才关闭或返回。菜单接管输入不等于阻挡探索。正例：目标在设置子菜单中，先操作菜单内的设置入口；反例：刚打开通往目标的菜单，就因为目标区块尚未出现而关闭菜单。历史路径入口当前不可见时，可先切换相关标签或自行寻找其他路径，不必关闭正常编辑窗口。', '', '前往待继续区块的路径：'])
+    recent={}
+    for owner in records.values():
+        for attempt,action in owner.get('actions',{}).items():
+            if action.get('delivery')!='executed_receipt_zero':continue
+            target_name=owner.get('controls',{}).get(action.get('control'),{}).get('name') or action.get('association',{}).get('target') or owner['name']
+            recent[attempt]=f"{owner['name']} / {target_name}：{action.get('result',{}).get('description','结果未确认')}"
+    if recent:
+        lines.extend(['最近已执行动作及实际结果（按执行顺序）：',*[recent[k] for k in sorted(recent)[-6:]],
+                      '若这些动作已经反复打开、关闭同一入口且未接近目标，不再原样重复。选择有新依据的其他导航方式；没有新办法时用none说明循环与缺口。历史一次未跳转仅说明那次观察，不证明入口永久无效。'])
     if path:
         lines.append(f'最短已知路径（{len(path)} 步）：')
         for i,edge in enumerate(path,1):

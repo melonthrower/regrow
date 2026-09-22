@@ -103,3 +103,12 @@ def test_navigation_can_scroll_current_region_to_reach_goal(tmp_path):
     assert binding['region_ref']=='main' and binding['working_region']=='menu'
     proposal['end_y']=110
     assert m.bind_action_target(q,proposal)['status']=='unresolved'
+
+
+def test_navigation_discloses_recent_attempt_facts():
+    m,r,s=fixture()
+    r['main']['actions']['a3']['result']['description']='菜单再次打开，未到达目标'
+    q=m.assemble_context(ROOT,r,s,'menu')
+    assert '最近已执行动作及实际结果' in q['user_prompt']
+    assert '菜单再次打开，未到达目标' in q['user_prompt']
+    assert '不再原样重复' in q['user_prompt']

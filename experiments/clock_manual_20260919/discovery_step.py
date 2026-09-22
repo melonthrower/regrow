@@ -223,7 +223,7 @@ def commit(root, run, call_ref):
             if not state['observation']['control_refs']:
                 state.update(next_action_mode='explore',reason='local_inventory_requires_task_review')
             if state.get('required_control') and state['required_control'] not in state['observation']['control_refs']:
-                state.update(next_action_mode='review_result',reason='route_control_unconfirmed')
+                state.update(next_action_mode='explore',reason='navigation_from_foreground')
             state.pop('inspection_region',None);state.pop('required_control',None)
         if ctx['mode']=='local' and state['next_action_mode']=='explore' and state.get('working_region') not in refs:
             state['reason']='navigation_from_foreground'

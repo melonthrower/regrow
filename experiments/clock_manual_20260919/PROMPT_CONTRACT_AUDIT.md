@@ -524,3 +524,10 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 - 发现新增重访证据时允许重新整理能力；没有新增结果不因截图措辞变化重调。提示要求分开已经验证的重访回显和未验证的重启/其他环境，不复述过时未知。
 - 测试新用例先失败，再通过真实入边披露、未投递排除及签名刷新检查。聚焦 tests/test_region_function_inventory.py tests/test_stepwise_diagnostics.py tests/test_stepwise_historical_inventory.py tests/test_stepwise_task_loop_handoff.py 45通过；py_compile通过。日志artifacts/tmp_tests/function_revisit_20260921/confirmed.log。首次命令误写历史测试文件名未运行测试，已更正并留日志。
 - 原0666前快照框架重建：0670引用了入边却仍在unconfirmed捆绑“离开/重启”；补清条件边界后0671正确说明从播放器重访仍选中，仅保留重启/跨环境等未验证条件。共2HTTP/0GUI，未发布历史快照，records/198_function_revisit_evidence_20260921。连续实机由后续独立run验证。
+
+## 2026-09-22 显式共享控件行为关系
+- shared_controls.py提供显式link/view/refresh/disclose，规范记录存在首成员region.json的shared_controls，成员持有shared_control_ref。只共享已执行动作的行为证据；本地观察、图像、任务完成、动作、跳转不传播。同控件观察仍沿用原identity，不把跨区共享等同于合并。
+- 所有现有记录发布入口中的增量发布/动作更新刷新规范结果；任务清点与动作探索树披露共享关系。不同目的地/异常/缺失成员标needs_review并保留证据，不能由同名自动关联或自动授予本地完成。
+- 57项聚焦离线通过：tests/test_stepwise_shared_controls.py tests/test_stepwise_entry_evidence.py tests/test_region_registration.py tests/test_stepwise_region_tasks.py tests/test_stepwise_task_loop_handoff.py；日志artifacts/tmp_tests/shared_controls_20260922/final.log。新测试覆盖单一存储、结果更新共享、状态隔离、任务不复制、冲突、未执行拒绝及同区观察不冒充跨区关系。
+- records/200_shared_controls_20260922/register_links.py基于a0005/a0067真实同目的地证据，监督显式关联r0003.c0008与r0023.c0095，发布shared-controls-menu-20260922独立快照；所有原任务/动作结果/跳转及a0165待更新停点未变。0HTTP/0GUI。真实样例与生成上下文在该目录。不是Luna自动关系判定，也未解决服务拒绝或Hide/Show自动对应。
+- 当前物理设计、接口及未覆盖范围见SHARED_CONTROLS.md。

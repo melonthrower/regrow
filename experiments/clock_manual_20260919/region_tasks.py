@@ -244,6 +244,7 @@ def render(region,records=None):
     records=records if records is not None else {region["id"]:region}
     describe=helper("task_attempt_context").describe
     lines=[region['name']+'：探索任务']
+    lines.extend(helper('shared_controls').render(records,region['id']))
     c=coverage(region)
     for name in region.get('tasks',{}):
         status='已完成' if name in c['done'] else '仅记录' if name in c['record_only'] else '受阻' if name in c['blocked'] else '待完成'

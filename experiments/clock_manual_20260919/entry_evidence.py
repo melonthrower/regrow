@@ -33,9 +33,13 @@ def reuse(region):
 
 
 def disclose(region,control,records):
+    import importlib.util
+    from pathlib import Path
+    spec=importlib.util.spec_from_file_location('shared_controls',Path(__file__).with_name('shared_controls.py'))
+    shared=importlib.util.module_from_spec(spec);spec.loader.exec_module(shared)
     hits=known_entries(region,control,'click')
     return [{'已观察结果':h['description'],'已知目的区块':records.get(h['destination_region'],{}).get('name',h['destination_region']),
-             '用途':'此入口无需重新验证；如需进入目的区块，应作为已知导航。'} for h in hits[-2:]]
+             '用途':'此入口无需重新验证；如需进入目的区块，应作为已知导航。'} for h in hits[-2:]]+shared.disclose(records,region['id'],control)
 
 
 def related(region,control,records):

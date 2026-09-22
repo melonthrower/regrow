@@ -228,3 +228,7 @@ Settings 的共享菜单仍为 r0003：r0001/c0002、r0010/c0049、r0022/c0081 �
 ## 2026-09-22 活动任务中的恢复循环
 存在活动任务也可能反复进入恢复分支。连续重复的恢复/探索周期按稳定任务状态、控件清单和动作关系判断进展，不因观察措辞改写重置；任务 findings 的 domain/conditions 新增仍算进展。普通探索继续保留可见参数变化判据。检测后沿现有纠错切换路径处理，不将暂挂写成完成。
 验证：17 项局部测试通过（artifacts/tmp_tests/recovery_cycle_20260922/green2.log）；Joplin 保存的真实账本重放识别两步周期重复三次。陌生读者通过；Luna 只读历史也判定任务未完成、应停止重复 Wait。未投递新的 GUI 动作。证据 records/263_desktop_batch_20260922/joplin_recovery_loop/。运行中的冻结源码未覆盖。
+
+## 2026-09-22 批次初始化顺序与窗口恢复
+本轮批次脚本 `records/264_startup_retry_20260922/prepare_android.py` 在清理目标应用前等待 Android 用户为 RUNNING_UNLOCKED，避免在用户解锁阶段启动目标。Broccoli 的原日志明确记录启动后被 clearApplicationUserData 停止；同一已解锁实例按新顺序重置启动后，前景和截图确认进入食谱主页。冷启动等待路径仍待后续补跑核验，不能外推其他启动失败的原因。
+桌面 `prepare.py` 对匹配目标但异常小的窗口只请求一次最大化，随后重新观察尺寸才准入。Calc 原窗口24×26，实机最大化后已显示完整表格；正常尺寸窗口不改。两项各自的局部模拟检查及陌生读者复核通过；证据分别在 artifacts/tmp_tests/android_unlock_20260922、tiny_window_20260922，以及本批 broccoli_unlock_probe、libreoffice_calc/startup_diagnostic。这些是初始化验证，不是应用遍历完成；补跑使用新记录，旧失败和现场证据保留。

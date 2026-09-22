@@ -289,7 +289,8 @@ def observe_registered(runner,job):
     pointer=str(Path(job['path']).parent/'pending_observation.json')
     child=type(runner)(runner.root,runner.run,runner.call,runner.screenshot,runner.available,pointer)
     q=None
-    if not repair.pending(runner.run,pointer):
+    registered=any(v.get('image')==str(frame.resolve()) for v in job.get('supplements',[]))
+    if not repair.pending(runner.run,pointer) and not registered:
         if job['observations']>=1:raise ValueError('补观察已尝试；使用已保存证据，不重复调用')
         if not frame.exists():runner.screenshot(frame)
         snapshot,records,state=discovery.load(runner.run);local=deepcopy(state)
@@ -308,9 +309,15 @@ def observe_registered(runner,job):
         def await_frame(records,state,*args):state.update(next_action_mode='discover',pending_frame=str(frame.resolve()))
         discovery.publish(runner.run,'repair-observe-'+folder.name,await_frame)
         job['observations']+=1;runner.save(job)
-    result=child.perform('discovery',q)
-    job['supplements'].append({'source_call':result['call'],'image':str(frame.resolve()),'reply':result['candidate']})
-    runner.save(job)
+    # One observation episode can contain global relocation followed by local controls.
+    # Save each completed discovery so a budget pause resumes the unfinished stage.
+    while q is not None or repair.pending(runner.run,pointer) or discovery.load(runner.run)[2].get('next_action_mode')=='discover':
+        completed=sum(v.get('image')==str(frame.resolve()) for v in job.get('supplements',[]))
+        if completed>=3:raise ValueError('本次补观察的发现流程仍未完成；保留已取得证据')
+        if q is None and not repair.pending(runner.run,pointer):q=discovery.request_from_run(runner.root,runner.run)
+        result=child.perform('discovery',q)
+        job['supplements'].append({'source_call':result['call'],'image':str(frame.resolve()),'reply':result['candidate']})
+        runner.save(job);q=None
     job['request']=refresh(runner.root,runner.run,job)
     job.pop('requires_observation',None)
     job['error']='补充定位已登记；使用刷新后的候选继续原任务。'

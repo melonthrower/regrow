@@ -58,3 +58,9 @@ def test_new_discovery_schema_requires_both_boxes():
         item=m.extend_schema(schema,required=True)['properties']['controls']['items']
         assert {'bbox','click_bbox'} <= set(item['required'])
         assert 'click_bbox' in item['properties']
+
+
+def test_click_row_can_extend_beyond_identity_label():
+    c={'bbox':box(82,120,231,163),'click_bbox':box(70,119,312,164)}
+    assert module('visual_choices').click_box(c,[82,120,231,163])==[70,119,312,164]
+    assert module('visual_choices').click_box(c,[182,220,331,263])==[170,219,412,264]

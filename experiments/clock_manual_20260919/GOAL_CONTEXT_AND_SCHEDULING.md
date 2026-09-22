@@ -67,3 +67,8 @@ python -m pytest tests/test_stepwise_goal_context.py tests/test_stepwise_task_re
 ## 连续运行不设累计上限（2026-09-22，用户授权）
 run_progress_session默认max_http/max_gui_commands/max_rounds为null，累计调用、GUI和轮数不限，仍完整记账；明确数值配置仍按原预算执行。当前Settings manifest已设三项null并恢复自动运行。暂停在本轮登记后生效；单步只执行一轮；已完成/实际阻塞仍停止。单轮调用/动作与纠错限制保留，不因无限累计额度无限重试同一失败步骤；预算计数不进入模型prompt。
 验证：tests/test_stepwise_progress.py 13项通过，含超过旧30调用/20轮限制后继续到25轮、150调用/150动作且可暂停，原数值预算和单步行为保留。日志artifacts/tmp_tests/unlimited_session_20260922/green.log。实际启动记录records/232_unlimited_session_20260922；无限模式仅表示允许持续运行，不代表遍历已完成。
+
+## 独立两框与补观察阶段衔接（2026-09-22）
+识别框与点击框只要求各自为有效矩形，不要求包含；点击框按识别图位置/尺度映射，侧栏整行可点击范围可以大于文字图标识别框。移除发现/更新prompt的包含要求。已有同屏候选确认与截图范围检查不变。
+纠错observe的一次机会代表一次观察流程，不等于一次模型调用；完成全局relocate后，若原发现流程仍需local定位，则复用同一截图继续子发现，最多沿现有三阶段界限，记录每次来源调用。额度暂停后从子任务或已登记supplement恢复，最后才刷新原动作请求；不重复拍图，不丢原任务，不重置纠错次数。
+验证：control_boxes、binding_conflict、repair_scope、task_correction共19项离线通过，日志artifacts/tmp_tests/independent_boxes_20260922/green.log。真实0148帧Location Services识别成功，点击框映射为[70,119,312,164]并接受(168,141)。已从原blocked纠错记录恢复observe，保存修改前episode，实机续跑见records/233_independent_boxes_20260922。

@@ -32,3 +32,25 @@ def test_correction_schema_extends_existing_blocked_by(tmp_path):
     reply=tasks().helper('step_repair').request(ROOT,job,{})
     assert 'binding_conflict' in reply['response_schema']['properties']['blocked_by']['enum']
     assert set(reply['response_schema']['properties'])=={'blocked_by','reason','resolution','proposal','record_edit'}
+
+
+def test_registered_global_observation_continues_local_without_new_observation(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    m=tasks().helper('repair_stages');frame=tmp_path/'repair/supplement.png';frame.parent.mkdir();frame.write_bytes(b'frame')
+    job={'stage':'action','path':'repair/episode.json','observations':1,'request':{},'supplements':[{'source_call':'global','image':str(frame.resolve()),'reply':{}}]}
+    state={'next_action_mode':'discover'};seen=[]
+    discovery=SimpleNamespace(load=lambda run:(None,{},state),request_from_run=lambda *a:{'mode':'local'})
+    repair=SimpleNamespace(pending=lambda *a:None)
+    monkeypatch.setattr(m,'helper',lambda name:discovery if name=='discovery_step' else repair)
+    monkeypatch.setattr(m,'refresh',lambda *a:{'action_ready':True})
+    class Runner:
+        def __init__(self,root,run,call,screenshot,available,pointer=None):
+            self.root=root;self.run=run;self.call=call;self.screenshot=screenshot;self.available=available
+        def save(self,job):pass
+        def perform(self,stage,q):
+            seen.append(q);state['next_action_mode']='explore'
+            return {'call':'local','candidate':{'controls':['button']}}
+    runner=Runner(ROOT,tmp_path,None,lambda *a:(_ for _ in ()).throw(AssertionError('must reuse frame')),lambda:6)
+    m.observe_registered(runner,job)
+    assert seen==[{'mode':'local'}] and job['observations']==1
+    assert len(job['supplements'])==2 and job['request']['action_ready']

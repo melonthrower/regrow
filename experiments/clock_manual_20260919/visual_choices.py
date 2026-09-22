@@ -17,7 +17,7 @@ def click_box(control, identity_box):
     if not source or not target:return None
     keys=('left','top','right','bottom')
     a=[source[k] for k in keys];b=[target[k] for k in keys]
-    if not (a[0]<=b[0]<b[2]<=a[2] and a[1]<=b[1]<b[3]<=a[3]):return None
+    if not (a[0]<a[2] and a[1]<a[3] and b[0]<b[2] and b[1]<b[3]):return None
     scale=((identity_box[2]-identity_box[0])/(a[2]-a[0]),
            (identity_box[3]-identity_box[1])/(a[3]-a[1]))
     return [round(identity_box[i%2]+(b[i]-a[i%2])*scale[i%2]) for i in range(4)]

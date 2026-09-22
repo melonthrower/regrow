@@ -9,15 +9,30 @@ def matcher():
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 
 
+def match_control(control, frame):
+    """Match a control inside its visually confirmed owning Region when available."""
+    m=matcher();hit=m.locate(control['image'],frame)
+    region=Path(control['image']).with_name('region.png')
+    if region.is_file():
+        owner=m.locate(str(region),frame)
+        if owner.get('accepted'):
+            left,top,right,bottom=owner['box']
+            candidates=[v for v in ([hit] if hit.get('accepted') else hit.get('candidates',[]))
+                        if left<=v['box'][0] and top<=v['box'][1] and v['box'][2]<=right and v['box'][3]<=bottom]
+            if not candidates:return {**hit,'accepted':False,'box':None,'candidates':[], 'reason':'outside confirmed owner Region'}
+            hit={**hit,**candidates[0],'candidates':candidates}
+    return hit
+
+
 def prepare(request):
     q=deepcopy(request);q.pop('visual_choices',None)
     frames=q.get('image_refs',[]);choices={}
     if len(frames)!=1 or not frames[0] or not Path(frames[0]).is_file():return q
     for c in q.get('backend_candidates',[]):
         if not c.get('image') or not Path(c['image']).is_file():continue
-        hit=matcher().locate(c['image'],frames[0])
-        if not hit['accepted'] and len(hit.get('candidates',[]))>1:choices[c['id']]=hit['candidates']
-    if choices:q['visual_choices']=choices
+        hit=match_control(c,frames[0])
+        choices[c['id']]=[hit] if hit.get('accepted') else hit.get('candidates',[])
+    q['visual_choices']=choices
     return q
 
 

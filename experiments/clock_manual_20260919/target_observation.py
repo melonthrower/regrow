@@ -18,6 +18,9 @@ def describe(control, observation):
 
 def attach(request,records):
     if not request.get('action_ready'):return request
+    spec=importlib.util.spec_from_file_location('target_choices',Path(__file__).with_name('visual_choices.py'))
+    choices=importlib.util.module_from_spec(spec);spec.loader.exec_module(choices)
+    request=choices.prepare(request)
     source=request.get('source',{});region=records.get(source.get('region'),{})
     targets=[]
     for candidate in request.get('backend_candidates',[]):
@@ -29,13 +32,9 @@ def attach(request,records):
         item={'控件':candidate['name'],'目标观察':card}
         frames=request.get('image_refs',[])
         if candidate.get('image') and Path(candidate['image']).is_file() and len(frames)==1 and frames[0] and Path(frames[0]).is_file():
-            spec=importlib.util.spec_from_file_location('target_match',Path(__file__).with_name('image_match.py'))
-            matcher=importlib.util.module_from_spec(spec);spec.loader.exec_module(matcher)
-            hit=matcher.locate(candidate['image'],frames[0]);boxes=[]
-            for v in ([hit] if hit.get('accepted') else [hit,*hit.get('candidates',[])]):
-                if v.get('box') and v['box'] not in boxes:boxes.append(v['box'])
+            boxes=[v['box'] for v in request.get('visual_choices',{}).get(candidate['id'],[])]
             item['整屏候选位置']=boxes
-            item['位置说明']='程序找到唯一外观匹配，仍需核对目标' if hit.get('accepted') else '程序未确认唯一位置，请结合目标观察及截图核对'
+            item['位置说明']='与后台核对共用的视觉候选；已定位所属区块时仅保留区块内位置，仍需结合截图核对目标'
         targets.append(item)
     if not targets:return request
     request['target_observations']=targets

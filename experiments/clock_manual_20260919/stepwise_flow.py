@@ -591,7 +591,7 @@ def _bind_action_target(request, proposal):
     target = str(proposal.get('target','')).strip().casefold()
     from pathlib import Path
     import importlib.util
-    spec=importlib.util.spec_from_file_location('stepwise_image_match',Path(__file__).with_name('image_match.py'))
+    spec=importlib.util.spec_from_file_location('stepwise_image_match',Path(__file__).with_name('visual_choices.py'))
     matcher=importlib.util.module_from_spec(spec);spec.loader.exec_module(matcher)
     frames=request.get('image_refs',[])
     if len(frames)!=1 or not Path(frames[0]).is_file():
@@ -606,7 +606,7 @@ def _bind_action_target(request, proposal):
     for c in (request['backend_candidates'] if point_binding else named):
         if not c.get('image') or not Path(c['image']).is_file():
             diagnostics.append(c['name']+'：缺少记录图片');continue
-        match=matcher.locate(c['image'],frames[0])
+        match=matcher.match_control(c,frames[0])
         diagnostics.append(c['name']+'：候选范围'+str(match.get('box'))+'，模型位置'+str((x,y))+'，图片判断'+str(match.get('reason',match.get('accepted'))))
         if not match['accepted']:
             if point_binding:continue  # A wording fallback must not lower visual confidence.

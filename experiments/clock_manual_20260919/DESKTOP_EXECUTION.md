@@ -17,3 +17,5 @@ manifest.platform=desktop时加载desktop_transport.DesktopRun。desktop提供co
 2026-09-22 总探索进度：网页复用graph.json中各区块progress.complete，显示已完成/已发现区块；新增区块会增加分母，当前区块任务进度保留。没有改完成判定或遍历流程。修正网页仍写死30次预算的旧文案。14项progress/details检查与浏览器脚本语法通过，实机HTTP读取并验证计数见records/219_region_progress_20260922。仅替换218服务读取的HTML，修改前后副本存219；未热改执行源码或重启运行。
 
 2026-09-22 更新步来源绑定：动作后更新schema删除exploration_update.entry_name，登记与诊断不再用模型重复声明的名称反查来源。来源仍由实际edge/binding/dispatch确定，保留绑定一致性和来源观察校验。task_result.name仍为探索任务名，prompt明确任务名与控件名不同。仅改临时框架维护源，未热改218冻结执行源，未恢复遍历。按用户明确要求未运行测试，仅审阅diff；不宣称运行验证。
+
+2026-09-22 控件候选对齐：target_observation与纠错统一调用visual_choices.prepare，模型位置清单和绑定器visual_choices来自同一次准备；绑定时重查当前帧。控件图片相邻region.png能唯一定位所属区块时，候选必须完全落在该区块内；所属区块不能确认时保留原候选消歧，不宣称归属已验证。旧0022真实截图离线复现后，正确弹窗关闭坐标通过、主窗口关闭坐标拒绝；实际attach输出清单与后台一致。14项visual_choices/progress测试通过，证据artifacts/tmp_tests/close_owner_fix_20260922；没有GUI投递、没有热改冻结源或恢复运行。

@@ -65,3 +65,13 @@ def test_navigation_precedes_foreground_task_inventory():
  state={'next_action_mode':'explore','interactive_regions':['menu'],'reason':'navigation_from_foreground'}
  base={'navigation_advice':True,'action_ready':True}
  assert m.attach(ROOT,{'goal':{},'menu':{}},state,'goal',base) is base
+
+
+def test_known_overlapping_destination_prevents_background_local_shortcut():
+ m=mod('visual_region_locator');rs=records(2)
+ rs['r0']['transitions']=[{'target_region':'r1'}]
+ def locate(template,scene):
+  return {'accepted':True,'box':[0,0,100,100] if 'region0' in str(template) else [50,0,100,60],'score':1}
+ p=m.plan(rs,'r0','frame',locate=locate)
+ assert p['mode']=='relocate' and p['controls']==[]
+ assert p['foreground_check']['region']=='r1'

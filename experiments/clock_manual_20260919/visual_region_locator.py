@@ -71,7 +71,18 @@ def plan(records,focus,frame,*,force_relocate=False,required_control=None,offset
    except OSError:consistent=False
   return {'region':rid,'whole':whole,'anchors':hits,'bounds':bounds,'strong':whole['accepted'] or consistent}
  local=region(focus) if focus in records and not force_relocate else None
- if local and local['strong']:
+ foreground_check=None
+ if local and local['strong'] and local.get('bounds'):
+  # Only inspect known outgoing Region crops, not the app-wide control library.
+  destinations=list(dict.fromkeys(e.get('target_region') for e in records[focus].get('transitions',[])))
+  a=local['bounds']
+  for rid in destinations[:4]:
+   if rid not in records or rid==focus:continue
+   hit=match(image(records[rid]));b=hit.get('box')
+   if hit.get('accepted') and b and a[0]<=b[0]<b[2]<=a[2] and a[1]<=b[1]<b[3]<=a[3] and (b[2]-b[0])*(b[3]-b[1])<.85*(a[2]-a[0])*(a[3]-a[1]):
+    foreground_check={'region':rid,'box':b,'reason':'已知独立目的区块出现在目标范围内，需先核对前景，不能直接把其控件归入目标'}
+    break
+ if local and local['strong'] and not foreground_check:
   ids=list(records[focus]['controls'])
   chosen=[required_control] if required_control in ids else ids[offset:offset+CONTROL_BATCH]
   surface=(frame,tuple(local['bounds']))
@@ -93,5 +104,5 @@ def plan(records,focus,frame,*,force_relocate=False,required_control=None,offset
   candidates.insert(0,focus_candidate)
  weak=[c for c in weak if c['region']!=focus]
  candidates.extend(weak[:min(3,max(0,CANDIDATES-len(candidates)))])
- return {'mode':'relocate','focus':focus,'focus_status':'unconfirmed','regions':candidates[:CANDIDATES],
+ return {'foreground_check':foreground_check,'mode':'relocate','focus':focus,'focus_status':'unconfirmed','regions':candidates[:CANDIDATES],
          'controls':[],'omitted_candidates':max(0,len(candidates)-CANDIDATES),'attempts':attempts}

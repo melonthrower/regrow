@@ -86,6 +86,8 @@ def prepare(root,records,state,frame):
              '本轮定位区块':records.get(focus,{}).get('name'),'程序匹配候选':candidates,'本轮局部控件':controls,
              '未检查范围':'其他区块控件未枚举；本轮局部控件也不代表完整清单。',
              '省略的候选数量':plan.get('omitted_candidates',0)}
+    if plan.get('foreground_check'):
+        dynamic['前景归属核对']={'候选独立区块':records[plan['foreground_check']['region']]['name'],'说明':plan['foreground_check']['reason']}
     response_schema=reg.sibling('control_records').extend_schema(schema(root,plan['mode']),required=True)
     reg.sibling('region_identity').extend_schema(response_schema,required=True)
     if focus is None:

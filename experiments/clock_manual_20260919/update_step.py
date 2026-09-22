@@ -4,23 +4,22 @@ from pathlib import Path
 import jsonschema
 
 
+import importlib.util
+from pathlib import Path
+
+def history():
+    spec=importlib.util.spec_from_file_location('history_context',Path(__file__).with_name('history_context.py'))
+    m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+
 def known_regions(records,state,binding,visual_hits):
-    """Disclose local identity context; backend matching still sees all records."""
-    anchors={binding.get('region_ref'),binding.get('working_region'),binding.get('task_region'),
-             *state.get('interactive_regions',[]),*state.get('region_path',[])[-1:]}
-    selected=set(anchors)
-    for rid in anchors:
-        for action in records.get(rid,{}).get('actions',{}).values():
-            if rid!=binding.get('region_ref') or action.get('control')!=binding.get('control_ref'):continue
-            selected.update(action.get('interactive_regions',[]))
-    names={h['name'] for h in visual_hits}
-    return [{'name':r['name'],'description':r['description'],
-             'controls':[{'name':c['name']} for c in r['controls'].values()]}
-            for rid,r in records.items() if rid in selected or r['name'] in names]
+    return history().identity_candidates(records,state,binding,visual_hits)
 
 
 def build_update_request(root, dynamic, screenshots):
     """Keep model inputs separate from internal evidence metadata and routing."""
+    dynamic=dict(dynamic)
+    if '已知区块' in dynamic:
+        dynamic['历史与视觉候选说明']='已知区块用于身份对照，描述和控件是历史记录；截图视觉匹配仅说明外观位置相似，不证明当前前景或可交互。来源区块可能已经关闭或被遮挡，以动作后截图判断。'
     pr = Path(root) / '遍历prompt'
     stage = json.loads((pr / '流程/03_结果核对.json').read_text())
     parts = [{'path':p, 'text':(pr / p).read_text()} for p in stage['parts']]

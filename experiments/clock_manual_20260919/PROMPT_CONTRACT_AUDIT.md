@@ -547,3 +547,7 @@ Clock调度：工作区块完成后即使当前仍可见，也可选择其他未
 29项聚焦离线测试通过：`tests/test_local_region_discovery.py tests/test_recovery_discovery.py tests/test_stepwise_resume_route.py tests/test_stepwise_task_loop_handoff.py`；命令/结果日志 `artifacts/tmp_tests/foreground_navigation_20260922/green.log`。实跑单独保存在 records/206_foreground_navigation_20260922，运行结果另记。
 
 实机局部结果：0696完成当前菜单识别；0697由Luna自行提出back，a0167实际回执成功，动作后截图确认菜单关闭并露出Alarm内容。没有监督者代按返回。结果更新仍在运行时，不能仅凭本记录宣称整轮或闹钟探索完成；持续状态见 records/206 的session账本。
+
+## 2026-09-22：统一历史披露及Alarm误归属修复
+
+历史选择、来源投影、文字表达集中到history_context.py；旧接口保留薄适配。去除同屏无关任务属性，结构化入口结算改为历史语气，更新身份候选明确纳入原因及非当前状态。局部匹配先核对已知独立目的区块是否覆盖目标，命中则重新分区，避免后台区块吞入菜单控件。合同、边界与数据修复说明见HISTORY_CONTEXT.md；旧证据不覆写。

@@ -69,7 +69,7 @@ def test_only_explicitly_interactive_regions_are_reused():
     assert m.regions([],changes,'external_app')==[]
 
 
-def test_action_context_discloses_owner_and_visible_region_facts_only():
+def test_action_context_discloses_task_facts_not_all_visible_region_facts():
     m=tasks().helper('task_action_context')
     fact={'name':'已见选项','description':'首屏列表','domain':{'type':'enum','values':['Midway','Hawaii']},'conditions':['开关开启'],'source':{'source_call':'before'}}
     task={'reason':'调查参数','status':'pending','findings':{'范围':fact}}
@@ -77,6 +77,6 @@ def test_action_context_discloses_owner_and_visible_region_facts_only():
              'visible':{'name':'选择器','tasks':{'选项':{'findings':{'范围':dict(fact,description='后续列表',domain={'type':'enum','values':['Tokyo']})}}}},
              'other':{'name':'无关区块','tasks':{'无关':{'findings':{'范围':dict(fact,description='不应披露')}}}}}
     text,evidence=m.build(records,{'interactive_regions':['visible']},'owner','参数',task)
-    assert all(value in text for value in ['Midway','Hawaii','Tokyo','开关开启'])
-    assert '不应披露' not in text and '不代表完整范围' in text
-    assert len(evidence['known_findings'])==2
+    assert all(value in text for value in ['Midway','Hawaii','开关开启'])
+    assert '不应披露' not in text and 'Tokyo' not in text and '不代表完整范围' in text
+    assert len(evidence['known_findings'])==1

@@ -39,6 +39,34 @@ def locate_control(template, old_frame, frame):
     except (OSError,ValueError):return None
 
 
+def replay_point(row, recorded, before, current_box):
+    """Use a known operation area, or the actual historical point inside its crop."""
+    if current_box is None:return None
+    if 'click_bbox' in row:
+        box=click_box(row,current_box)
+        return ((box[0]+box[2])//2,(box[1]+box[3])//2) if box else None
+    old=image_match.locate(row['image'],before)
+    if not old.get('accepted'):return None
+    x,y=recorded.get('x'),recorded.get('y');a=old['box'];b=current_box
+    if x is None or y is None or not (a[0]<=x<a[2] and a[1]<=y<a[3]):return None
+    return (round(b[0]+(x-a[0])*(b[2]-b[0])/(a[2]-a[0])),
+            round(b[1]+(y-a[1])*(b[3]-b[1])/(a[3]-a[1])))
+
+
+def confirm_regions(snapshot,records,refs,observation,frame):
+    """Confirm destination crops themselves; global similarity cannot prove an overlay."""
+    confirmed=[]
+    for rid in refs:
+        row=next((v for v in reversed(records.get(rid,{}).get('observations',[]))
+                  if v.get('image') and v.get('evidence',{}).get('observation')==observation),None)
+        if not row:continue
+        try:
+            hit=image_match.locate((snapshot/'regions'/rid/row['image']).resolve(),frame)
+        except (OSError,ValueError):continue
+        if hit.get('accepted'):confirmed.append(rid)
+    return confirmed
+
+
 def handoff(transport, frame, event, reason):
     run=transport.run;edge=event['edge'];note={'reason':reason,**event,'frame':str(frame)}
     def change(records,state,*args):
@@ -131,9 +159,18 @@ def try_step(transport, request, frame):
     if proposal['action']=='click':
         control=records[source]['controls'][edge['source_control']]
         row=shortcut if shortcut else next((v for v in reversed(control['observations']) if v.get('image')),None)
-        box=click_box(row,locate_control(resolve(row['image']),before,frame)) if row else None
-        if box is None:return fail('历史入口无法按外观和相对位置唯一定位，动作未执行')
-        proposal.update(target=control['name'],x=(box[0]+box[2])//2,y=(box[1]+box[3])//2)
+        row={**row,'image':str(resolve(row['image']))} if row else None
+        box=locate_control(row['image'],before,frame) if row else None
+        historical={}
+        evidence_dir=action.get('evidence',{}).get('execution_dir')
+        if evidence_dir:
+            receipt_path=resolve(evidence_dir)/'receipt.json'
+            if receipt_path.is_file():
+                steps=read(receipt_path).get('executed_steps',[])
+                if len(steps)==1:historical=steps[0]
+        point=replay_point(row,historical,before,box) if row else None
+        if point is None:return fail('历史入口缺少可靠点击框或实际点击点，交给Luna定位')
+        proposal.update(target=control['name'],x=point[0],y=point[1])
     write_json(folder/'proposal.json',proposal)
     transport.screenshot(folder/'pre_dispatch.png');frame=folder/'pre_dispatch.png'
     if shortcut:
@@ -156,6 +193,8 @@ def try_step(transport, request, frame):
     if receipt['exit_code']!=0 or not same_surface(after,frame):return fail('回溯动作已投递，但未确认预期落点，交给Luna观察')
     refs=action.get('interactive_regions',[])
     if edge['target_region'] not in refs:return fail('历史动作缺少可信落点区块清单')
+    refs=confirm_regions(snapshot,records,refs,action.get('evidence',{}).get('after_observation'),frame)
+    if edge['target_region'] not in refs:return fail('整屏相似但目的区块未确认出现，不能登记到达；交给Luna重新定位')
     controls={}
     for rid in refs:
         if rid not in records:return fail('历史落点区块缺失')

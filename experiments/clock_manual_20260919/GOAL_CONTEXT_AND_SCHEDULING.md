@@ -59,3 +59,7 @@ python -m pytest tests/test_stepwise_goal_context.py tests/test_stepwise_task_re
 
 落点冲突时纠错用既有observe，补观察强制走relocate而非继续信任旧局部区块，随后沿原刷新/动作/更新流程。仅目标或坐标错误可revise；禁止将菜单选项改名为展开按钮。此改动未放开任意坐标强制绑定，也未修复自动回溯的错误落点判定本身。
 验证：tests/test_stepwise_binding_conflict.py、test_stepwise_repair_scope.py、test_stepwise_task_correction.py共12项离线通过，覆盖现有字段枚举、空候选说明、图中真实来源入口披露、既有局部上下文不扩大。日志artifacts/tmp_tests/binding_conflict_20260922/green.log。未声称Luna现场纠错已通过。
+
+## 自动回溯点击与落点修复（2026-09-22）
+新观察按click_bbox选点击点；旧单框记录读取原动作receipt.executed_steps的实际单步点击点，将其在历史识别图内的相对位置映射到当前匹配图，缺少可靠证据交给Luna，不点击识别框中心。执行后除原整屏核对外，必须匹配历史动作后观察对应的目的Region裁图；未找到则进入已有handoff重新定位，并记navigation_failed_edges避免重复自动重放。当前可交互区块仅采用本次确认的Region，不复制整份历史落点列表。
+验证：test_stepwise_visual_backtrack.py与test_stepwise_control_boxes.py共16项离线通过；真实a0023打开菜单图通过、错误回溯闭合图拒绝，旧入口点击点恢复为(1004,221)。日志及重放结果artifacts/tmp_tests/replay_landing_20260922。从新截图恢复r0018因误定位阻塞的原任务，历史未删除，续跑证据records/231_replay_landing_20260922；现场结果以该记录为准。局部视觉仍有误匹配风险，不宣称杜绝所有误判。

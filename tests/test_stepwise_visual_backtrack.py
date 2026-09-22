@@ -26,7 +26,7 @@ def setup(tmp_path,monkeypatch):
     from PIL import Image
     for name in ['old_before','old_after','control','current']:
         Image.new('RGB',(100,100)).save(run/(name+'.png'))
-    records={'a':{'controls':{'c':{'name':'Menu','observations':[{'image':str(run/'control.png')}]}},
+    records={'a':{'controls':{'c':{'name':'Menu','observations':[{'image':str(run/'control.png'),'bbox':{'left':0,'top':0,'right':100,'bottom':100},'click_bbox':{'left':0,'top':0,'right':100,'bottom':100}}]}},
         'actions':{'old':{'evidence':{'before_image':str(run/'old_before.png'),'after_image':str(run/'old_after.png')},'interactive_regions':['b']} }},
         'b':{'controls':{},'actions':{}}}
     state={'working_region':'b','next_action_mode':'explore','interactive_regions':['a'],'observation':{'id':'old','control_refs':['c']}}
@@ -38,6 +38,7 @@ def setup(tmp_path,monkeypatch):
     transport=SimpleNamespace(run=run,account={'max_gui_commands':6,'gui_started':0},save=lambda:None,
         screenshot=lambda p:p.write_bytes((run/'current.png').read_bytes()))
     q={'navigation_advice':True,'source':{'working_region':'b'},'navigation_path':[{'source_region':'a','source_control':'c','target_region':'b','attempt':'old','operation':'click'}]}
+    monkeypatch.setattr(m,'confirm_regions',lambda snapshot,records,refs,*a:refs)
     monkeypatch.setattr(m,'same_surface',lambda *a:True)
     monkeypatch.setattr(m,'locate_control',lambda *a:[10,10,30,30])
     monkeypatch.setattr(m.time,'sleep',lambda t:None)
@@ -139,3 +140,17 @@ def test_replay_clicks_operation_area_not_identity_center(tmp_path,monkeypatch):
     monkeypatch.setattr(m.actions,'execute',lambda t,p,f:seen.append(p) or {'exit_code':0})
     m.try_step(t,q,run/'current.png')
     assert (seen[0]['x'],seen[0]['y'])==(26,20)
+
+
+def test_legacy_replay_uses_recorded_point_not_crop_center(monkeypatch):
+    m=module(monkeypatch)
+    monkeypatch.setattr(m.image_match,'locate',lambda *a:{'accepted':True,'box':[497,193,1095,249]})
+    point=m.replay_point({'image':'old.png'},{'x':1004,'y':221},'before.png',[597,293,1195,349])
+    assert point==(1104,321)
+
+
+def test_destination_menu_must_match_even_when_whole_frame_matches(tmp_path,monkeypatch):
+    m=module(monkeypatch)
+    monkeypatch.setattr(m.image_match,'locate',lambda *a:{'accepted':False,'box':[0,0,10,10]})
+    records={'menu':{'observations':[{'image':'menu.png','evidence':{'observation':'after'}}]}}
+    assert m.confirm_regions(tmp_path,records,['menu'],'after','current.png')==[]

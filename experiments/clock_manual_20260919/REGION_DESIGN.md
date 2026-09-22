@@ -191,3 +191,5 @@ Settings 的共享菜单仍为 r0003：r0001/c0002、r0010/c0049、r0022/c0081 �
 前置条件陌生读者复核补齐：任务复核动态上下文提供暂挂原因/恢复条件，网页不再对review_required声称重新定位会恢复。当前前置依赖变化仍需显式复核，尚无自动解除该类暂挂的路径；不将此能力描述为已实现。报告artifacts/tmp_tests/screenshot_retry_20260922/review.md。
 验证：53项聚焦离线测试通过，含连续5次断流/坏图后恢复、暂停保留投递记录与会话额度、配置错误不重试，以及依赖说明披露和网页恢复提示。日志artifacts/tmp_tests/screenshot_retry_20260922/final.log；未进行新Luna前置条件实机试验。
 补充验证：本地注入4次截图断流后读取真实VM截图成功，0 GUI/0模型调用；并非实机故障重现。运行副本同步与证据位于records/246_screenshot_retry_20260922/。读者复核两项披露修正通过，自动解除暂挂仍为明确的未实现边界。
+
+2026-09-22 Clock截图500遗漏：Clock首段完成28次HTTP、10次GUI后，在下一轮current.png读取收到HTTP500而中断（上一动作已更新，无pending投递）。截图重试范围补入500；仅影响只读截图端点，执行命令仍不重试。25项desktop/progress离线测试通过，日志artifacts/tmp_tests/clock_capture500_20260922/green.log。后续真实取图200但仅桌面，进程探针未见Clocks；原因未证实，不能从截图接口恢复推断应用未退出。先前口头“没有退出”判断已纠正。证据records/249_clock_capture500_20260922/；恢复仍由现有遍历观察/恢复流程处理。

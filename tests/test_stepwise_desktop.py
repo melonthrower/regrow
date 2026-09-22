@@ -110,3 +110,21 @@ def test_screenshot_configuration_error_is_not_retried(tmp_path,monkeypatch):
  t=m.DesktopRun.__new__(m.DesktopRun);t.endpoint='bad'
  with pytest.raises(m.requests.exceptions.InvalidURL):t.screenshot(tmp_path/'frame.png')
  assert len(calls)==1
+
+
+def test_screenshot_retries_http500_without_sending_actions(tmp_path,monkeypatch):
+ from io import BytesIO
+ from PIL import Image
+ from types import SimpleNamespace
+ m=mod('desktop_transport');buf=BytesIO();Image.new('RGB',(8,8)).save(buf,format='PNG');calls=[]
+ def get(*a,**k):
+  calls.append(a)
+  if len(calls)==1:
+   response=m.requests.Response();response.status_code=500
+   raise m.requests.exceptions.HTTPError('capture failed',response=response)
+  return SimpleNamespace(content=buf.getvalue(),raise_for_status=lambda:None)
+ monkeypatch.setattr(m.requests,'get',get);monkeypatch.setattr(m.time,'sleep',lambda _:None)
+ monkeypatch.setattr(m.requests,'post',lambda *a,**k:pytest.fail('must not repeat GUI'))
+ t=m.DesktopRun.__new__(m.DesktopRun);t.endpoint='http://test';t.screenshot(tmp_path/'frame.png')
+ assert len(calls)==2 and (tmp_path/'frame.png').read_bytes()==buf.getvalue()
+ assert json.loads((tmp_path/'frame.png.capture.jsonl').read_text().splitlines()[0])['error_type']=='HTTP500'

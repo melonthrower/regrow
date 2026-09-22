@@ -74,7 +74,7 @@ class DesktopRun(RecoveryRun):
             except (requests.exceptions.ChunkedEncodingError,requests.exceptions.ConnectionError,requests.exceptions.Timeout) as error:
                 error_type=type(error).__name__
             except requests.exceptions.HTTPError as error:
-                if error.response is None or error.response.status_code not in (502,503,504):raise
+                if error.response is None or error.response.status_code not in (500,502,503,504):raise
                 error_type='HTTP'+str(error.response.status_code)
             if error_type is None:
                 try:

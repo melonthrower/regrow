@@ -107,7 +107,10 @@ def test_equivalent_visible_binding_can_finish_shared_task():
 def test_partial_commit_routes_to_discovery_without_inventing_control(tmp_path):
     from tests.test_region_registration import fixture as saved_fixture, module, invoke
     import json
-    reg=module();run,g,reply=saved_fixture(tmp_path);p=invoke(reg,run)
+    reg=module();run,g,reply=saved_fixture(tmp_path)
+    reply['exploration_update'].pop('entry_name',None)
+    (run/'calls/0001/response.json').write_text(json.dumps(reply))
+    p=invoke(reg,run)
     statefile=run/p['snapshot']/'runtime_state.json';state=json.loads(statefile.read_text())
     state.update(next_action_mode='explore',interactive_regions=['r1']);statefile.write_text(json.dumps(state))
     folder=run/'calls/plan';folder.mkdir()
@@ -162,7 +165,7 @@ def test_task_proposal_is_bound_to_current_region_controls():
     bad=row(control='另一区块的导航按钮');bad['findings']=[]
     with pytest.raises(jsonschema.ValidationError):jsonschema.validate(proposal([bad]),q['response_schema'])
     context=json.loads(q['user_prompt'])
-    assert records['menu']['name'] not in [r['名称'] for r in context['其他区块（不在本轮清点范围）']]
+    assert records['menu']['name'] not in [r['名称'] for r in context['其他区块（历史记录，不表示本图可见，不在本轮清点范围）']]
     assert '本区块' in context['说明']
 
 
@@ -180,3 +183,14 @@ def test_direct_entry_can_finish_while_popup_still_requires_recovery():
     with pytest.raises(ValueError):m.settle_task(region,binding,reply,'parameter')
     region['tasks']['查看内容']['task_type']='single_action'
     with pytest.raises(ValueError):m.settle_task(region,{**binding,'preparatory_action':True},reply,'preparation')
+
+
+def test_task_request_discloses_observation_and_relation_instructions():
+    import json
+    _,records,state=fixture();state['observation']={'id':'now','image':'current.png'}
+    control=next(iter(records['menu']['controls'].values()))
+    control['observations']=[{'state':'one selected','uncertainty':'switch effect untested','evidence':{'observation':'now'}}]
+    q=tasks().plan_request(ROOT,records,state,'menu')
+    card=json.loads(q['user_prompt'])['控件'][0]['目标观察']
+    assert card['可见状态']=='one selected' and card['功能疑问']=='switch effect untested'
+    assert any(p['path']=='任务/参数关系调查.prompt' for p in q['fixed_parts'])

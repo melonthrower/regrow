@@ -44,13 +44,14 @@ def plan_request(root,records,state,rid):
     visible=set(state.get('observation',{}).get('control_refs',[]))
     dynamic={'区块':region['name'],'描述':region['description'],
         '补充清点原因':region.get('task_inventory',{}).get('review',{}).get('reason',''),
-        '控件':[{'name':c['name'],'当前定位':'本轮已定位，仍需看图核对' if cid in visible else '本轮未定位，仅为历史记录',
+        '控件':[{'name':c['name'],'目标观察':helper('target_observation').describe(c,state.get('observation',{}).get('id')),
+                 '当前定位':'本轮已定位，仍需看图核对' if cid in visible else '本轮未定位，仅为历史记录',
                  '已有任务':[n for n,t in region.get('tasks',{}).items() if t.get('control')==cid],
                  '已验证入口':helper('entry_evidence').disclose(region,cid,records),
                  '其他区块的同名入口历史':helper('entry_evidence').related(region,cid,records),
                  '已登记动作':[region['actions'][a]['result'] for a in c['action_refs']]} for cid,c in region['controls'].items()],
         '已有任务':region.get('tasks',{}),
-        '其他区块（不在本轮清点范围）':[{'名称':r['name'],'描述':r['description']} for other,r in records.items() if other!=rid],
+        '其他区块（历史记录，不表示本图可见，不在本轮清点范围）':[{'名称':r['name'],'描述':r['description']} for other,r in records.items() if other!=rid],
         '说明':'只清点本区块，control逐字使用给定控件名称；其他区块入口不影响本区块清点。本区块内仍有未辨认或未登记入口时用partial，仅说明缺口，不为未知入口编造任务。入口及任务已列齐就用complete；尚未执行的explore任务不影响清点完整性，完成进度由框架另算。空任务不自动表示清点完成。'}
     # Backend control IDs are absent from the model's task catalog.
     dynamic['已有任务']=[{'name':n,'control':region['controls'][t['control']]['name'] if t['control'] else region['name'],
@@ -58,11 +59,12 @@ def plan_request(root,records,state,rid):
                         for n,t in region.get('tasks',{}).items()]
     values=Path(root)/'遍历prompt/共享/参数观察值.prompt'
     ending=Path(root)/'遍历prompt/共享/任务结束条件.prompt'
+    relations=Path(root)/'遍历prompt/任务/参数关系调查.prompt'
     return {'pipeline_step':'discovery','stage':'task_proposal','role':'task_proposal','action_ready':False,
-        'system_prompt':p.read_text()+'\n\n'+values.read_text()+'\n\n'+ending.read_text(),'user_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),
+        'system_prompt':p.read_text()+'\n\n'+values.read_text()+'\n\n'+ending.read_text()+'\n\n'+relations.read_text(),'user_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),
         'dynamic_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),
         'screenshots':[state['observation']['image']],'image_refs':[state['observation']['image']],
-        'response_schema':schema,'fixed_parts':[{'path':'任务/区块探索任务.prompt','text':p.read_text()},{'path':'共享/参数观察值.prompt','text':values.read_text()},{'path':'共享/任务结束条件.prompt','text':ending.read_text()}],
+        'response_schema':schema,'fixed_parts':[{'path':'任务/区块探索任务.prompt','text':p.read_text()},{'path':'共享/参数观察值.prompt','text':values.read_text()},{'path':'共享/任务结束条件.prompt','text':ending.read_text()},{'path':'任务/参数关系调查.prompt','text':relations.read_text()}],
         'source':{'region':rid,'observation':state['observation']['id']}}
 
 

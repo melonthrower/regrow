@@ -19,3 +19,5 @@ manifest.platform=desktop时加载desktop_transport.DesktopRun。desktop提供co
 2026-09-22 更新步来源绑定：动作后更新schema删除exploration_update.entry_name，登记与诊断不再用模型重复声明的名称反查来源。来源仍由实际edge/binding/dispatch确定，保留绑定一致性和来源观察校验。task_result.name仍为探索任务名，prompt明确任务名与控件名不同。仅改临时框架维护源，未热改218冻结执行源，未恢复遍历。按用户明确要求未运行测试，仅审阅diff；不宣称运行验证。
 
 2026-09-22 控件候选对齐：target_observation与纠错统一调用visual_choices.prepare，模型位置清单和绑定器visual_choices来自同一次准备；绑定时重查当前帧。控件图片相邻region.png能唯一定位所属区块时，候选必须完全落在该区块内；所属区块不能确认时保留原候选消歧，不宣称归属已验证。旧0022真实截图离线复现后，正确弹窗关闭坐标通过、主窗口关闭坐标拒绝；实际attach输出清单与后台一致。14项visual_choices/progress测试通过，证据artifacts/tmp_tests/close_owner_fix_20260922；没有GUI投递、没有热改冻结源或恢复运行。
+
+2026-09-22 关系调查任务：plan_request接入独立任务/参数关系调查.prompt并复用target_observation.describe披露控件状态、外观与疑问；其他区块明确为历史。以具体互斥/联动线索提出最小parameter任务，单选值合为一个参数，区分观察与已验证效果。陌生读者+2次Luna保存帧验证见records/221_parameter_relations_20260922/REPORT.md；第二次关系任务符合目标，数字输入原值的辨别力仍待改进。16项测试通过；未执行GUI、未发布试验任务到真实图、未热改冻结源。

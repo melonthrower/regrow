@@ -20,6 +20,9 @@ def wire_schema(root):
     return strip(schema(root))
 
 
+PROMPT_PATHS=['任务/区块功能登记.prompt','功能识别/单区块任务判定规则.prompt','功能识别/单区块任务正反例.prompt']
+
+
 def supported_tasks(region):
     # An explicit visible capability need not be executed to enter the catalog.
     return {name:t for name,t in region.get('tasks',{}).items() if t['status'] in ('done','record_only')}
@@ -65,7 +68,8 @@ def incoming_results(region,records=None):
 
 def signature(region,records=None):
     # Observers may rephrase the same surface; tasks and findings carry new knowledge.
-    data={'name':region['name'],
+    data={'extraction_rules':[(Path(__file__).parent/'遍历prompt'/p).read_text() for p in PROMPT_PATHS],
+          'name':region['name'],
           'tasks':region.get('tasks',{}),'inventory':region.get('task_inventory'),
           'controls':{cid:c['name'] for cid,c in region['controls'].items()}}
     extra=action_results(region)
@@ -130,11 +134,12 @@ def register(region,reply,call,records=None):
 def request(root,region,state,records=None):
     if not task_module().coverage(region)['complete']:raise ValueError('Region exploration is not complete')
     pr=Path(root)/'遍历prompt'
-    paths=['任务/区块功能登记.prompt','功能识别/单区块任务判定规则.prompt','功能识别/单区块任务正反例.prompt']
+    paths=PROMPT_PATHS
     parts=[{'path':path,'text':(pr/path).read_text()} for path in paths]
     text='\n\n'.join(part['text'] for part in parts)
     tasks=supported_tasks(region)
     user={'区块':region['name'],'描述':region['description'],
+        '已观察控件':[{'名称':c['name'],**{k:v for k,v in (c.get('observations') or [{}])[-1].items() if k in ('text','state','possible_operation','uncertainty')}} for c in region['controls'].values()],
         '已登记操作':[{'任务':n,'依据':t.get('result_evidence',t['reason']),
                      '登记方式':'本任务以直接观察登记；不否认其他历史动作' if t['status']=='record_only' else '依据本任务探索结果登记'} for n,t in tasks.items()],
         '已记录属性（待甄别）':{name:{k:v for k,v in fact.items() if k not in ('source','sources')} for name,fact in catalog(region).items()},
@@ -146,7 +151,7 @@ def request(root,region,state,records=None):
     return {'pipeline_step':'discovery','stage':'function_registration','role':'function_registration','action_ready':False,
         'system_prompt':text,'user_prompt':dynamic,'dynamic_prompt':dynamic,'screenshots':[],'image_refs':[],
         'fixed_parts':parts,'response_schema':wire_schema(root),
-        'source':{'region':region['id'],'observation':state['observation']['id'],'evidence_digest':signature(region,records)}}
+        'source':{'region':region['id'],'observation':(state.get('observation') or {}).get('id'),'evidence_digest':signature(region,records)}}
 
 
 def commit(root,run,call):

@@ -134,6 +134,9 @@ def _run_step(root,run,out):
         q=current()
     if q['stage']=='function_registration':
         repair.perform('function_registration',q);q=current()
+        if q['stage']=='function_registration':
+            write_json(out/'result.json',{'status':'ready_next_round','calls':calls,'gui_actions':0})
+            transport.account['status']='ready_next_round';transport.save();return
     write_json(out/'action_request.json',q)
     if not q['action_ready']:
         write_json(out/'result.json',{'status':q['stage'],'calls':calls,'gui_actions':0})

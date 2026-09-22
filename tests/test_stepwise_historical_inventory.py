@@ -64,3 +64,64 @@ def test_complete_saved_region_needs_no_prior_action_to_plan(tmp_path):
     assert q['screenshots']==[str(frame)] and state==before
     records[rid]['observations'][0]['controls_complete']=False
     assert m.request(ROOT,tmp_path,records,state) is None
+
+
+def test_completed_nonworking_region_gets_function_review_without_navigation(tmp_path):
+    from tests.test_stepwise_region_tasks import proposal, row
+    m=mod('historical_inventory');_,records,state=fixture()
+    tasks().apply_plan(records['menu'],proposal([row(handling='record')]),'plan')
+    state['working_region']='middle';state['interactive_regions']=['middle']
+    before=deepcopy(state)
+    q=m.request(ROOT,tmp_path,records,state)
+    assert q and q['stage']=='function_registration'
+    assert q['source']['region']=='menu' and state==before
+    fn=mod('region_functions')
+    fn.register(records['menu'],{'region_role':'navigation','role_evidence':'导航','functions':[],'evidence':'仅导航'},'review',records)
+    assert m.request(ROOT,tmp_path,records,state) is None
+
+
+def test_function_backfill_does_not_retry_deferred_registration(tmp_path):
+    from tests.test_stepwise_region_tasks import proposal, row
+    m=mod('historical_inventory');_,records,state=fixture()
+    tasks().apply_plan(records['menu'],proposal([row(handling='record')]),'plan')
+    records['menu']['registration_gaps']={'function_registration':{'reason':'failed'}}
+    state['working_region']='middle';state['interactive_regions']=['middle']
+    assert m.request(ROOT,tmp_path,records,state) is None
+
+
+def test_function_backfill_preserves_unfinished_active_task_without_current_frame(tmp_path):
+    from tests.test_stepwise_region_tasks import proposal, row
+    m=mod('historical_inventory');_,records,state=fixture()
+    tasks().apply_plan(records['menu'],proposal([row(handling='record')]),'plan')
+    state.update(working_region='middle',observation=None,active_task={'region':'middle','name':'search'})
+    before=deepcopy(state)
+    q=m.request(ROOT,tmp_path,records,state)
+    assert q['stage']=='function_registration' and q['source']['observation'] is None
+    assert state==before
+
+
+def test_multiple_function_reviews_continue_as_next_round(tmp_path,monkeypatch):
+    import json
+    from types import SimpleNamespace
+    monkeypatch.syspath_prepend(str(ROOT))
+    import run_task_step as runner
+    run=tmp_path/'run';run.mkdir()
+    (run/'run_manifest.json').write_text(json.dumps({'device':'fake','app':'test.app'}))
+    (run/'knowledge_current.json').write_text('{}')
+    monkeypatch.setattr(runner,'foreground_window',lambda *a:None)
+    monkeypatch.setattr(runner.RecoveryRun,'screenshot',lambda self,p:p.write_bytes(b'frame'))
+    monkeypatch.setattr(runner.discovery_step,'load',lambda r:(None,{}, {'next_action_mode':'explore'}))
+    monkeypatch.setattr(runner.discovery_step,'retire_completed_goal',lambda *a:False)
+    monkeypatch.setattr(runner.discovery_step,'locate_task_control',lambda *a:False)
+    monkeypatch.setattr(runner.exploration_loop,'observe',lambda *a:None)
+    monkeypatch.setattr(runner.step_repair,'pending',lambda r:None)
+    monkeypatch.setattr(runner.step_repair,'reopen_blocked',lambda *a:None)
+    monkeypatch.setattr(runner.visual_backtrack,'resume_pending',lambda *a:None)
+    q={'stage':'function_registration','action_ready':False,'source':{'region':'finished'}}
+    monkeypatch.setattr(runner,'assemble_current_context',lambda *a:q)
+    calls=[]
+    monkeypatch.setattr(runner.step_repair,'Runner',lambda *a:SimpleNamespace(perform=lambda *a:calls.append(a)))
+    runner._run_step(ROOT,run,tmp_path/'round')
+    result=json.loads((tmp_path/'round/result.json').read_text())
+    assert result['status']=='ready_next_round' and result['gui_actions']==0
+    assert len(calls)==1 and calls[0][0]=='function_registration'

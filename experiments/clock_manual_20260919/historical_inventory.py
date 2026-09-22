@@ -13,11 +13,16 @@ def request(root,snapshot,records,state):
     import importlib.util
     spec=importlib.util.spec_from_file_location('region_tasks',Path(root)/'region_tasks.py')
     tasks=importlib.util.module_from_spec(spec);spec.loader.exec_module(tasks)
+    functions=tasks.helper('region_functions')
+    # Knowledge-only finishing work must not depend on returning to its surface.
+    # Keep the active GUI task and current observation untouched.
+    for candidate in sorted(records.values(),key=lambda r:r['id']!=state.get('working_region')):
+        if (tasks.coverage(candidate)['complete'] and functions.supported_tasks(candidate)
+                and not candidate.get('registration_gaps',{}).get('function_registration')
+                and not functions.review_current(candidate,records)):
+            return functions.request(root,candidate,state,records)
     rid=state.get('working_region');region=records.get(rid,{})
     if rid in state.get('interactive_regions',[]) or not region:return None
-    functions=tasks.helper('region_functions')
-    if tasks.coverage(region)['complete'] and functions.supported_tasks(region) and not functions.review_current(region,records):
-        return functions.request(root,region,state,records)
     if (region.get('task_inventory') and not region['task_inventory'].get('review')) or region.get('registration_gaps'):return None
     observations=region.get('observations',[])
     if not observations or not observations[-1].get('controls_complete'):return None

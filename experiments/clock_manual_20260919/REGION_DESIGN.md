@@ -139,3 +139,11 @@ object和completion是Luna基于已有证据登记的语义描述，框架检查
 发现与更新使用相同两框说明；历史单框记录不改写，后续重新观察补齐。框不参与持久身份编号判定，也不是当前实时坐标；当前动作仍使用当前整屏坐标。本次只实现两框保存与消费，未改变视觉候选对模型动作的既有绑定规则。
 
 验证：`tests/test_stepwise_control_boxes.py`、`test_stepwise_visual_choices.py`、`test_stepwise_visual_backtrack.py`、`test_stepwise_input_target.py` 共26项离线通过。修正回溯测试中漏隔离的探索循环观察器（旧模拟knowledge指针为空，与本次两框无关）。原Settings截图手工提供两框重放，正确匹配Automatic Screen Lock行和对应开关；测试与日志在 `artifacts/tmp_tests/control_two_boxes_20260922/`。未调用Luna、未执行GUI、未证明模型两框输出准确率。
+
+## 完成区块的功能补整理（2026-09-22）
+
+探索覆盖完成与功能整理完成分别判断。`historical_inventory.request` 每轮检查所有已完成且有任务证据的区块，补充未整理、事实变化或固定提取规则变化后的功能登记；不要求区块当前可见，不改变当前 GUI 任务或观察。已有 function_registration 暂挂缺口继续保留，不无限重试。连续多个功能待办每轮处理一个，返回 ready_next_round，自动遍历不会因下一个仍是功能登记而退出。
+
+`region_functions` 请求附已观察控件的名称、状态、用途和不确定项；签名包含实际使用的三个固定 prompt 内容。明确可见的设置能力允许登记，修改效果未验证写 unconfirmed；当前值不冒充完整值域。禁止执行的环境设置仍可只读建档。参数菜单可登记直接设置能力，父子记录不应作为独立业务重复计数；纯导航不挂目的区块功能。
+
+验证：49 个聚焦测试通过，语法与 diff 检查通过。Settings calls 0194–0199 为真实 Luna 补提取，6 HTTP、0 GUI：Screen 5 条、Connectivity 1 条、三个参数菜单各 1 条，Privacy 导航返回空并撤下旧误挂功能；旧快照保留。仍有当前 Applications 菜单关闭动作绑定阻塞，本修改不处理该执行问题。证据 records/234_function_backfill_20260922/。

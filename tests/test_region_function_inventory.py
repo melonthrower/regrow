@@ -268,3 +268,10 @@ def test_function_context_uses_real_incoming_results_and_refreshes_on_revisit():
     source['actions']['visit']['delivery']='not_executed'
     assert not mod.incoming_results(region,records)
     assert not mod.review_current(region,records)
+
+
+def test_extraction_rule_change_invalidates_previous_review(monkeypatch):
+    _,region,_=alarm_region();m=module();m.register(region,reply(),'review')
+    assert m.review_current(region)
+    monkeypatch.setattr(m,'PROMPT_PATHS',m.PROMPT_PATHS[:1])
+    assert not m.review_current(region)

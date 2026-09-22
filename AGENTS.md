@@ -186,3 +186,15 @@ archives.
 
 - Keep API and GUI budgets in framework accounting and enforcement; do not put
   remaining-budget counters into Luna prompts.
+
+## Collection development boundary
+
+Instruction-generation and trajectory-collection work must not modify the
+traversal framework, its prompts, active runs, or source graphs. Develop and
+verify collection changes separately, using a frozen, read-only graph and
+separate collection outputs. Reuse existing visual matching through a pinned
+read-only implementation; do not change traversal behavior to fix collection.
+Keep control identity crops and click areas distinct: locate the recorded
+appearance in the current screenshot, then compare Luna's coordinates with the
+current click area. Missing or ambiguous visual evidence is not proof that a
+coordinate is wrong, and geometric agreement is not proof of action success.

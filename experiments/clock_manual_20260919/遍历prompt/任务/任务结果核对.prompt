@@ -9,7 +9,7 @@
 | evidence | 支撑状态判断的本轮实际观察 |
 | findings | 本轮新观察的参数事实列表，没有则[] |
 
-每项findings包含name、description、domain、conditions、evidence：名称、说明、值域、适用条件列表及观察依据。domain.type为enum/integer/time/text；values为实际观察到的枚举值列表，min/max为实际确认的整数上下界，不适用填null，非枚举values填[]。时间格式或自由文本能力未确认时，不猜测为time/text。
+参数事实的字段含义遵循本轮共用的“参数事实：已见值不是完整范围”说明。
 
 正例：展开选项并实际看见三个取值，将这些值和适用条件登记，核对是否达到参数调查目标。
 反例：凭常识补齐隐藏选项，或仅因滚动成功就宣称范围检查完成。

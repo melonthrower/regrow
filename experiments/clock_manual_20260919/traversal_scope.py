@@ -31,7 +31,7 @@ def review_request(root,records,state,rid):
         dynamic['当前任务后续观察']={'任务':active.get('name'),'异常':state.get('exception'),
             '最近前景说明':state.get('handoff_summary'),'恢复交接':state.get('recovery_handoff'),
             '来源调用':state.get('source_call'),'说明':'这是原动作之后的运行观察，补充早先动作结果；不表示已恢复或完成任务。'}
-    dynamic['旧任务范围复核']='复核已有未完成任务：有具体外跳线索，或依据截图与用途属于纯退出/返回服务动作的，改为record并说明依据；未知功能、参数、保存提交等仍需探索的任务保持。不为验证关闭而重新打开已离开的区块。沿用名称、控件、动作及task_type，不删除历史或宣称执行成功。仍需清点本区块新增入口。'
+    dynamic['旧任务范围复核']='复核已有未完成任务：有具体外跳线索、属于纯退出/返回服务动作，或当前平台/用户范围禁止的环境设置修改，改为record并说明依据；未知功能、参数、保存提交等仍需探索的任务保持。不为验证关闭而重新打开已离开的区块。沿用名称、控件、动作及task_type，不删除历史或宣称执行成功。仍需清点本区块新增入口。'
     part={'path':'任务/旧任务范围复核.prompt','text':(Path(root)/'遍历prompt/任务/旧任务范围复核.prompt').read_text()}
     q['fixed_parts'].append(part);q['system_prompt']+='\n\n'+part['text']
     q.update(task_scope_review=True,user_prompt=json.dumps(dynamic,ensure_ascii=False,indent=2))

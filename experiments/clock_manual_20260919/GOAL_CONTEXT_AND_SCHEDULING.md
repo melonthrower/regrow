@@ -42,3 +42,5 @@ python -m pytest tests/test_stepwise_goal_context.py tests/test_stepwise_task_re
 ## 2026-09-22 已识别前景中的导航准备
 局部定位明确not_interactive，且同一截图的上轮观察已有其他区块时，offer_foreground_navigation保留目标，排除不可交互的目标入口区块，优先保留已识别子区块而非其背景父容器，进入普通action_selection。动作上下文说明当前遮挡及必要关闭/返回准备，不要求先定位目标入口；不指定具体点击或把正常菜单归异常。未知前景、不同帧或uncertain仍走发现。动作后仍按更新登记实际落点，不假定返回目的地。
 验证：15项no_route_discovery/resume_route/discovery_dispatch测试通过，日志artifacts/tmp_tests/foreground_navigation_20260922/final.log。旧no-route断言同步现有导航约定，dispatch假环境补齐exploration_loop隔离；未放宽实际运行校验。保存0067/0068帧回放生成action_ready且allow_back的菜单导航请求；实机进度单独保存在records/224_foreground_navigation_20260922，不以离线测试代替。
+
+2026-09-22 用户环境保护范围：OSWorld平台prompt禁止修改熄屏/锁屏/睡眠/电源/显示/输入/会话等影响遍历设置，只读查看后取消。旧任务范围复核也能record这些禁止修改；已知自动锁屏任务已按用户指令转record，历史保留。恢复三项已改设置并读回，熄屏Never未变，下一轮重新发现。20项task/desktop测试通过；实机恢复与暂停运行源政策同步见records/225_environment_scope_20260922。当前是模型规则和范围复核，不宣称执行器语义硬拦截已完备。

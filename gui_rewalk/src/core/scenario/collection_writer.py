@@ -461,7 +461,7 @@ class CollectionWriter:
             # Preconditions and semantic checks carry evidence rather than a
             # normal action_spec. Preserve only fields actually emitted.
             for key in (
-                "requirement", "evidence", "verification", "reason",
+                "requirement", "evidence", "verification", "reason", "action_intent",
                 "from_app", "status", "effect", "expected_action_ids", "action",
             ):
                 if key in raw_step:

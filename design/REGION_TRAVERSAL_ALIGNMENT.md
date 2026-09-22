@@ -507,3 +507,7 @@ Luna 可用 next_operation_ref 改选当前可见的开放待办，旧待办保�
 ### 2026-09-19 无Page身份的逐步探索对照
 
 Clock实验以一次观察的可交互Region集合和实际控件动作记录关系；已执行r0001.c0001→r0003菜单，背景r0002不生成共现跳转或逆向边。观察ID不是Page/State身份。冻结源码副本与阶段驱动器已离线重放3调用/1动作；真实适配器接线、长期复用/路由未完成，正式runtime未修改。代码/边界见experiments/clock_manual_20260919/stepwise_flow.py与FLOW_BASELINE.md。
+
+### 2026-09-22 采集定位与结果分开验证
+
+collection_visual_guard.py 从冻结图外观定位当前控件，再映射点击区域核对 Luna 坐标；function_collection_research.py 显式启用后将错位提议留作证据、纠正后才投递，未知/失配目标可重新视觉确认。动作意图与实际观察分开，矛盾success不提交。未修改遍历、图身份或关系。Gmail月报if/else示例及目标不变：控件定位通过仍不能代替条件判断、分支效果和共同后续验收。本轮仅Settings两项参数两轮实机通过，非该Gmail示例验收；详见采集模块及本轮报告。

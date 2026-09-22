@@ -2374,3 +2374,7 @@ nor falsely retired. Exhausting all other work produces
   resume, dynamic screenshot pixels and changing sibling audit scope. No fresh
   real-Qwen fixture or Clock traversal has been run with this reconciliation
   source, so the earlier failed validator artifact is not retroactively accepted.
+
+### 2026-09-22 采集侧视觉核对接线
+
+采集独立使用冻结 stepwise 图与固定外观匹配实现；RegionGuidedCollector 的 visual_guard 在投递前核对当前点击区域并保存拒绝/纠正证据，Writer 保留 action_intent。普通旧ledger CLI尚未自动加载新图。遍历不改、原图只读；两轮Settings小试各10HTTP/4GUI、各拦截1错点并导出4条SFT，不代表跨应用保证。当前接口和验证边界见 [采集模块](modules/region_function_collection_research.md#2026-09-22-独立采集的视觉坐标核对)。

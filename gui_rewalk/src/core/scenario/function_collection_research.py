@@ -606,9 +606,10 @@ def design_region_instruction(ledger, agent, request=""):
 class RegionGuidedCollector:
     """Let the Agent execute goals on fresh screens; the graph supplies guidance."""
 
-    def __init__(self, ledger, agent, env, scope, *, platform="desktop", max_turns=40):
+    def __init__(self, ledger, agent, env, scope, *, platform="desktop", max_turns=40, visual_guard=None):
         self.ledger, self.agent, self.env, self.scope = ledger, agent, env, scope
         self.platform, self.max_turns = platform, max_turns
+        self.visual_guard = visual_guard
 
     def _guidance(self, visible, target):
         from ..explore.region_routes import region_relations
@@ -647,6 +648,15 @@ class RegionGuidedCollector:
             "required": ["app_scope", "visible_region_refs", "region_visible", "complete",
                          "condition_value", "previous_action_outcome", "reason", "action"],
             "additionalProperties": False}
+        if self.visual_guard is not None:
+            schema["properties"].update({
+                "visual_target_ref": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+                "action_intent": {"type": "string"},
+                "previous_action_observation": {"type": "string"},
+                "previous_action_matches_intent": {"anyOf": [{"type": "boolean"}, {"type": "null"}]}})
+            schema["required"].extend(["visual_target_ref", "action_intent",
+                                       "previous_action_observation", "previous_action_matches_intent"])
+        grounding_feedback = None
         pending_schema = deepcopy(schema)
         pending_schema["properties"]["previous_action_outcome"]["enum"] = ["success", "no_effect", "uncertain"]
         schema["properties"]["previous_action_outcome"]["enum"] = ["none"]
@@ -678,6 +688,10 @@ class RegionGuidedCollector:
                            "historical_guidance": self._guidance(visible, goal["region_ref"]),
                            "recent_actions": [{"action": x["action_spec"], "verification": x.get("verification")}
                                               for x in trajectory[-3:]]}
+                if self.visual_guard is not None:
+                    context["known_visual_controls"] = self.visual_guard.catalog()
+                    context["grounding_feedback"] = grounding_feedback
+                    context["previous_action_intent"] = trajectory[-1].get("action_intent") if trajectory else None
                 images = [frame]
                 pending_receipt = bool(trajectory and trajectory[-1].get("verification") is None)
                 if pending_receipt:
@@ -698,13 +712,29 @@ class RegionGuidedCollector:
                                    "完成后来源区块可消失或变为结果区块，按真实结果确认complete，不为保持旧区块可见而回退。"
                                    "所有点击用当前图0至1000坐标；采集中的新控件owner_ref可为空。"
                                    "不能用未显示的功能、输入凭据或执行超出用户目标的危险动作。"
-                                   "完成目标或条件时action=null；否则至多一个动作。"),
+                                   "完成目标或条件时action=null；否则至多一个动作。"
+                                   + ("已知目标visual_target_ref复制known_visual_controls中的ref，未登记目标填null；"
+                                      "不能把目标换成坐标附近的其他控件来通过核对。已知目标action.target复制该ref的name，未知目标写实际控件和必要对象。"
+                                      "action_intent写这一个动作期待的直接可见效果；无动作填空。"
+                                      "grounding_feedback拒绝的提议未执行，不是上一动作，不要报告它的结果；"
+                                      "根据最新截图重新定位，不盲重发。反馈box为像素，动作仍用0..1000。"
+                                      "previous_action_observation只写实际观察，previous_action_matches_intent说明是否实现上一步意图。"
+                                      "success仅指预期直接效果已发生；误碰别的开关不是success或no_effect，应填uncertain并描述副作用。"
+                                      "无待结算动作时observation为空、matches_intent=null。"
+                                      if self.visual_guard is not None else "")),
                     user_prompt=json.dumps(context, ensure_ascii=False))
                 calls += 1
                 if pending_receipt:
                     outcome = decision.get("previous_action_outcome", "uncertain")
                     trajectory[-1]["verification"] = {"outcome": outcome, "reason": decision.get("reason", "")}
-                    trajectory[-1]["committed"] = outcome == "success"
+                    if self.visual_guard is not None:
+                        receipt = trajectory[-1]["verification"]
+                        receipt.update(reported_outcome=outcome,
+                                       observation=decision.get("previous_action_observation", ""),
+                                       matches_intent=decision.get("previous_action_matches_intent"))
+                        if outcome == "success" and (receipt["matches_intent"] is not True or not receipt["observation"].strip()):
+                            receipt["outcome"] = "uncertain"
+                    trajectory[-1]["committed"] = trajectory[-1]["verification"]["outcome"] == "success"
                     if outcome not in {"success", "no_effect", "uncertain"}:
                         errors.append("Missing explicit previous GUI action outcome")
                         break
@@ -738,12 +768,21 @@ class RegionGuidedCollector:
                 issue = validate_for_platform(action, platform=self.platform)
                 if issue:
                     raise ValueError(issue)
+                grounding = None
+                if self.visual_guard is not None:
+                    grounding = self.visual_guard.check(action, decision, frame, self.agent)
+                    if not grounding["allowed"]:
+                        grounding_feedback = grounding
+                        observation = self.env._get_obs()
+                        continue
+                    grounding_feedback = None
                 before = observation
                 primitives = []
                 trajectory.append({"kind": "region_goal", "app_id": self.scope.app_name,
                                    "ref_id": goal["region_ref"], "action_steps": 1, "committed": False,
                                    "observation_before": before, "observation_after": None,
-                                   "grounding": {"primitive_actions": primitives},
+                                   "grounding": {"primitive_actions": primitives, "visual_check": grounding},
+                                   "action_intent": decision.get("action_intent"),
                                    "context_node_id": None, "arrived_node_id": None,
                                    "action_spec": action_dict(action), "verification": None,
                                    "graph_provenance": {"target_region_ref": goal["region_ref"],
@@ -775,10 +814,11 @@ class RegionGuidedCollector:
         return {"executor": "RegionGuidedCollector",
                 "instruction_id": task.get("instruction_id", "REGION"), "instruction": task["instruction"],
                 "success": success, "final_status": "complete" if success else "partial",
+                "grounding_checks": self.visual_guard.checks if self.visual_guard is not None else [],
                 "trajectory": trajectory, "ref_results": completed, "branch_taken": branch,
                 "branch_decisions": decisions, "final_verification": verification,
                 "final_observation": observation,
-                "total_action_steps": sum(x["action_steps"] for x in trajectory), "model_calls": calls, "errors": errors}
+                "total_action_steps": sum(x["action_steps"] for x in trajectory), "model_calls": calls + (self.visual_guard.model_calls if self.visual_guard is not None else 0), "errors": errors}
 
 
 def build_region_model_agent(backend, model, output_root):

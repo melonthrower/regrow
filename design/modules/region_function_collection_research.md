@@ -458,3 +458,13 @@ The minimal implementation order is:
 This proposal does not require changes to capability-graph identity,
 Region-local function-entry inventory, or the application-level completion
 certificate.
+
+## 2026-09-22 独立采集的视觉坐标核对
+
+RegionGuidedCollector 接受采集侧 visual_guard；collection_visual_guard.py 只读冻结图的控件外观与 bbox/click_bbox，复用固定版本 matcher 将点击框映射到当前截图。Luna 的 0..1000 坐标沿原执行器换算；明确错位不投递、不自动改点，反馈后 fresh 重定位。匹配不确定、未登记目标或 target 与已选 ref 名称不一致时，用同一受预算约束的模型传输做当前帧确认。视觉一致只证明定位，不证明任务结果。
+
+启用该路径时，动作意图、下一帧观察和是否达意图分别记录；success 与明确未达意图/缺观察矛盾时降级 uncertain，原报告保留，committed=false。Writer 保存 action_intent。额外定位调用计入 model_calls；实际 HTTP 重试/GUI 额度仍由环境传输层计数。被拦截提议保存在独立 grounding 证据中，不伪造成执行步骤。
+
+接线验证入口为 artifacts/runs/collection_visual_online_20260922_02/pilot.py，显式传入 guard，沿用已有 collector/writer/exporter。通用 run_visual_collection.py 仍消费旧 ledger，本次没有宣称新 stepwise 图已直接兼容该 CLI，也未修改遍历代码、提示词或图。当前单条小试需冻结图和固定视觉实现；未增加 CLI 开关。
+
+两轮分别 10HTTP/4GUI，每轮拦截1个错点，随后完成两项延迟设置并保持自动锁屏开启，分别导出4条 SFT（共8条）；_02为审阅后版本。独立只读值核验及截图一致。16项聚焦pytest和writer脚本通过。此为同应用两轮小试，不是跨应用鲁棒性、真实定时锁屏或训练效果验证。模型同时误认语义和结果仍可能漏检；生成自然目标与执行goal覆盖不足仍待单独处理。报告见 to_astra/collection_visual_online_20260922/REPORT.md；独立盲读与意图对照保留原版。

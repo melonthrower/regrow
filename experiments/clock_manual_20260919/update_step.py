@@ -44,6 +44,7 @@ def build_update_request(root, dynamic, screenshots):
         schema['required'].append('task_result')
         schema['properties']['task_result']['properties']['findings']={'type':'array','items':json.loads((pr/'输出格式/参数发现.schema').read_text())}
         schema['properties']['task_result']['required'].append('findings')
+        parts.append({'path':'共享/任务结束条件.prompt','text':(pr/'共享/任务结束条件.prompt').read_text()})
         parts.append({'path':'任务/任务结果核对.prompt','text':(pr/'任务/任务结果核对.prompt').read_text()})
         parts.append({'path':'共享/参数观察值.prompt','text':(pr/'共享/参数观察值.prompt').read_text()})
     related=dynamic.get('同次动作可核对的其他任务',dynamic.get('同次动作可核对的单步任务',[]))

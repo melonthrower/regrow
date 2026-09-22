@@ -41,3 +41,23 @@ def test_completion_and_empty_field_instructions():
  assert '保存后反馈' in (pr/'任务/任务结果核对.prompt').read_text()
  assert '本轮schema' in (pr/'发现手册/输出填写.prompt').read_text()
  assert '旧诊断不是本轮规则' in (pr/'纠错/步骤纠正.prompt').read_text()
+
+
+def test_task_end_rule_is_shared_by_proposal_action_and_update(tmp_path):
+ import json
+ pr=ROOT/'遍历prompt';part='共享/任务结束条件.prompt'
+ run,_,d=setup(tmp_path);_,records,state=d.load(run)
+ proposal=mod('region_tasks').plan_request(ROOT,records,state,'r1')
+ update=mod('update_step').build_update_request(ROOT,{'本轮探索任务':'查看选项'},[])
+ for q in (proposal,update):assert part in [p['path'] for p in q['fixed_parts']]
+ assert part in json.loads((pr/'流程/02_动作选择.json').read_text())['parts']
+
+
+def test_observed_options_can_complete_parameter_survey_without_selection():
+ m=mod('region_tasks');task={'task_type':'parameter','control':'c1','attempts':[],'findings':{}}
+ owner={'id':'r1','tasks':{'查看选项':task}}
+ reply={'action_result':{'exception':'none'},'task_result':{'name':'查看选项','status':'done','evidence':'仅打开选项，看到Digital与Analog；未选择',
+ 'findings':[{'name':'样式','description':'可见选项','domain':{'type':'enum','values':['Digital','Analog'],'min':None,'max':None},'conditions':[],'evidence':'打开后的截图'}]}}
+ m.settle_task(owner,{'task_name':'查看选项','control_ref':'c1','region_ref':'r1'},reply,'a1')
+ assert task['status']=='done' and task['attempts']==['a1']
+ assert '未选择' in task['result_evidence']

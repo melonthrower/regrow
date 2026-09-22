@@ -57,11 +57,12 @@ def plan_request(root,records,state,rid):
                          'handling':t['handling'],'status':t['status'],'reason':t['reason']}
                         for n,t in region.get('tasks',{}).items()]
     values=Path(root)/'遍历prompt/共享/参数观察值.prompt'
+    ending=Path(root)/'遍历prompt/共享/任务结束条件.prompt'
     return {'pipeline_step':'discovery','stage':'task_proposal','role':'task_proposal','action_ready':False,
-        'system_prompt':p.read_text()+'\n\n'+values.read_text(),'user_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),
+        'system_prompt':p.read_text()+'\n\n'+values.read_text()+'\n\n'+ending.read_text(),'user_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),
         'dynamic_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),
         'screenshots':[state['observation']['image']],'image_refs':[state['observation']['image']],
-        'response_schema':schema,'fixed_parts':[{'path':'任务/区块探索任务.prompt','text':p.read_text()},{'path':'共享/参数观察值.prompt','text':values.read_text()}],
+        'response_schema':schema,'fixed_parts':[{'path':'任务/区块探索任务.prompt','text':p.read_text()},{'path':'共享/参数观察值.prompt','text':values.read_text()},{'path':'共享/任务结束条件.prompt','text':ending.read_text()}],
         'source':{'region':rid,'observation':state['observation']['id']}}
 
 

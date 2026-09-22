@@ -63,3 +63,7 @@ python -m pytest tests/test_stepwise_goal_context.py tests/test_stepwise_task_re
 ## 自动回溯点击与落点修复（2026-09-22）
 新观察按click_bbox选点击点；旧单框记录读取原动作receipt.executed_steps的实际单步点击点，将其在历史识别图内的相对位置映射到当前匹配图，缺少可靠证据交给Luna，不点击识别框中心。执行后除原整屏核对外，必须匹配历史动作后观察对应的目的Region裁图；未找到则进入已有handoff重新定位，并记navigation_failed_edges避免重复自动重放。当前可交互区块仅采用本次确认的Region，不复制整份历史落点列表。
 验证：test_stepwise_visual_backtrack.py与test_stepwise_control_boxes.py共16项离线通过；真实a0023打开菜单图通过、错误回溯闭合图拒绝，旧入口点击点恢复为(1004,221)。日志及重放结果artifacts/tmp_tests/replay_landing_20260922。从新截图恢复r0018因误定位阻塞的原任务，历史未删除，续跑证据records/231_replay_landing_20260922；现场结果以该记录为准。局部视觉仍有误匹配风险，不宣称杜绝所有误判。
+
+## 连续运行不设累计上限（2026-09-22，用户授权）
+run_progress_session默认max_http/max_gui_commands/max_rounds为null，累计调用、GUI和轮数不限，仍完整记账；明确数值配置仍按原预算执行。当前Settings manifest已设三项null并恢复自动运行。暂停在本轮登记后生效；单步只执行一轮；已完成/实际阻塞仍停止。单轮调用/动作与纠错限制保留，不因无限累计额度无限重试同一失败步骤；预算计数不进入模型prompt。
+验证：tests/test_stepwise_progress.py 13项通过，含超过旧30调用/20轮限制后继续到25轮、150调用/150动作且可暂停，原数值预算和单步行为保留。日志artifacts/tmp_tests/unlimited_session_20260922/green.log。实际启动记录records/232_unlimited_session_20260922；无限模式仅表示允许持续运行，不代表遍历已完成。

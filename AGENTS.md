@@ -90,16 +90,23 @@ Gmail monthly-report if/else task), code locations, and implementation status
 current in the same task as relevant changes. Examples explain the intended
 design; they are not application-specific rules to encode in the framework.
 
-## Single-agent workflow
+## Root implementation and independent review
 
 Use the root agent directly for investigation, planning, implementation, tests,
-review, and reporting. Do not spawn subagents merely to implement, review, or
-test work, and do not use them as a default cost-saving mechanism.
+and reporting. Do not delegate implementation or testing by default.
 
-Spawn a subagent only when the user explicitly requests one. Otherwise, keep the
-task in the root agent even when it spans multiple files or modules. Use a short
-plan when the work is genuinely complex, but do not turn small changes into work
-packages or add delegation overhead.
+The user explicitly requires a fresh unfamiliar-reader agent after every change.
+This is standing authorization for review, including prompt, code, configuration,
+and documentation changes. Give the reviewer no conversation history or intended
+conclusion: first let it infer meaning and behavior from the changed artifact and
+necessary adjacent context, then compare that reading against the user's intent.
+Preserve the independent reading and the subsequent comparison separately. Resolve
+material findings and obtain a focused follow-up review of resulting revisions
+before reporting completion; do not recursively review review reports alone.
+
+Other subagents still require an explicit user request. Keep the task in the root
+agent even when it spans multiple files or modules; use a short plan only when
+helpful, without turning small changes into delegated work packages.
 
 Do not mechanically rerun a command that already has complete, credible evidence
 unless code changed after verification, the result failed or is incomplete, an
@@ -198,3 +205,8 @@ Keep control identity crops and click areas distinct: locate the recorded
 appearance in the current screenshot, then compare Luna's coordinates with the
 current click area. Missing or ambiguous visual evidence is not proof that a
 coordinate is wrong, and geometric agreement is not proof of action success.
+
+Collection graph routes are advisory. If a later route control is already visible
+and operable on the current active surface, the collector may use it directly to
+reach the current goal, skipping unnecessary navigation. This does not authorize
+skipping required business prerequisites, condition observations, or confirmations.

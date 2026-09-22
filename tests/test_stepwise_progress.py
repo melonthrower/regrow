@@ -225,3 +225,15 @@ def test_missing_localization_is_not_reported_as_execution_blocker(tmp_path):
     value=module().snapshot(tmp_path)
     assert value['blocker'] is None
     assert value['localization_notice']=={'region':'溢出菜单','controls':['Settings']}
+
+
+def test_capture_pause_stops_session_without_losing_accounting(tmp_path,monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT))
+    import run_progress_session as m
+    pending=tmp_path/'execution_pending.json';pending.write_text('receipt retained')
+    def step(root,run,folder):
+        folder.mkdir();(folder/'budget.json').write_text(json.dumps({'http_started':1,'gui_started':1}))
+        raise m.CapturePaused('pause')
+    result=m.run_session(ROOT,tmp_path,tmp_path/'paused_capture','auto',step)
+    assert result['status']=='paused_by_user' and result['gui_started']==1
+    assert pending.read_text()=='receipt retained'

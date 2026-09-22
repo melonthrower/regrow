@@ -15,6 +15,16 @@ PHASES={'discovery':'发现与登记','action':'动作选择与执行','update':
 DETAILS={'step_correction':'修复失败步骤','task_correction':'纠正任务登记提案','task_proposal':'清点区块探索任务','function_registration':'整理区块功能','recovery_action':'判断恢复动作'}
 
 
+class CapturePaused(Exception):
+    """User paused screenshot waiting; delivered actions remain pending."""
+
+
+def check_capture_pause():
+    session=_ACTIVE.get()
+    if session and Path(session['output']).parent.with_suffix('.pause').exists():
+        raise CapturePaused('截图等待已暂停，保留待更新动作')
+
+
 def read(path):
     return json.loads(Path(path).read_text())
 
@@ -56,6 +66,8 @@ def round_status(run,out):
     token=_ACTIVE.set(session);_write(session)
     try:
         yield
+    except CapturePaused:
+        session.update(status='paused',detail='截图等待已按请求暂停；保留待更新动作');_write(session);raise
     except BaseException as error:
         session['failure']=failure_reason(error,Path(run))
         session.update(status='interrupted',detail='执行中断，请检查本轮日志');_write(session);raise

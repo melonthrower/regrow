@@ -80,7 +80,7 @@ def skip_prohibited(run,request,proposal,call):
         task.update(handling='defer',status='blocked',
                     blocker={'condition':'review_required','source_call':call,'reason':proposal['reason']},
                     deferral={'reason':proposal['reason'],'source_call':call,'action_executed':False,
-                              'retry_when':'前置条件或允许范围变化后重新评估；仅重新定位不恢复'})
+                              'retry_when':'前置条件或允许范围变化后需显式复核；当前不自动解除暂挂'})
         if state.get('active_task')=={'region':rid,'name':name}:state.pop('active_task',None)
     discovery.publish(run,'scope-skip-'+uuid.uuid4().hex,mutate)
     return True

@@ -54,27 +54,49 @@ class DesktopRun(RecoveryRun):
     def screenshot(self,path):
         from io import BytesIO
         from PIL import Image
-        path=Path(path);failures=[]
-        for attempt in range(3):
+        import progress
+        path=Path(path);started=time.monotonic();attempt=0
+        def report(status,error_type=None):
+            row={'status':status,'failures':attempt,'elapsed_seconds':round(time.monotonic()-started,1)}
+            if error_type:row['error_type']=error_type
+            path.with_name(path.name+'.capture.json').write_text(json.dumps(row,indent=2))
+            with path.with_name(path.name+'.capture.jsonl').open('a') as log:log.write(json.dumps(row)+'\n')
+            progress.detail(('等待虚拟机截图恢复' if status=='waiting' else '截图已恢复' if status=='recovered' else '截图等待已暂停')+
+                            f' · 已重试 {attempt} 次 · 等待 {row["elapsed_seconds"]} 秒')
+        while True:
+            try:progress.check_capture_pause()
+            except progress.CapturePaused:
+                report('paused');raise
+            error_type=None
             try:
                 r=requests.get(self.endpoint+'/screenshot',timeout=15);r.raise_for_status()
+            except requests.exceptions.SSLError:raise
             except (requests.exceptions.ChunkedEncodingError,requests.exceptions.ConnectionError,requests.exceptions.Timeout) as error:
-                failures.append({'attempt':attempt+1,'error_type':type(error).__name__,'error':'screenshot transfer incomplete'})
-                path.with_name(path.name+'.capture.json').write_text(json.dumps({'failures':failures},indent=2))
-                if attempt==2:raise
-                time.sleep(.3);continue
-            try:
-                with Image.open(BytesIO(r.content)) as image:
-                    if image.format!='PNG':raise ValueError('OSWorld screenshot is not PNG')
-                    image.verify()
-            except (OSError,ValueError,SyntaxError) as error:
-                evidence=path.with_name(path.name+f'.invalid-{attempt+1}.bin')
-                evidence.write_bytes(r.content)
-                failures.append({'attempt':attempt+1,'bytes':len(r.content),'error':str(error),'response':evidence.name})
-                path.with_name(path.name+'.capture.json').write_text(json.dumps({'failures':failures},indent=2))
-                if attempt==2:raise ValueError('OSWorld returned invalid screenshots on three read attempts') from error
-                time.sleep(.3);continue
-            path.write_bytes(r.content);return
+                error_type=type(error).__name__
+            except requests.exceptions.HTTPError as error:
+                if error.response is None or error.response.status_code not in (502,503,504):raise
+                error_type='HTTP'+str(error.response.status_code)
+            if error_type is None:
+                try:
+                    with Image.open(BytesIO(r.content)) as image:
+                        if image.format!='PNG':raise ValueError('OSWorld screenshot is not PNG')
+                        image.verify()
+                except (OSError,ValueError,SyntaxError) as error:
+                    error_type=type(error).__name__
+                    # Keep one raw example; repeated failures get small append-only records.
+                    evidence=path.with_name(path.name+'.invalid.bin')
+                    if not evidence.exists():evidence.write_bytes(r.content)
+            if error_type is None:
+                path.write_bytes(r.content)
+                if attempt:report('recovered')
+                return
+            attempt+=1;report('waiting',error_type)
+            # Back off to five seconds, while checking the existing pause request.
+            for _ in range(min(attempt,5)*4):
+                try:progress.check_capture_pause()
+                except progress.CapturePaused:
+                    report('paused');raise
+                time.sleep(.25)
 
     def foreground_window(self):
         code="import subprocess,re; root=subprocess.check_output(['xprop','-root','_NET_ACTIVE_WINDOW'],text=True); window=re.search(r'0x[0-9a-fA-F]+',root).group(); print(subprocess.check_output(['xprop','-id',window,'WM_CLASS','_NET_WM_NAME'],text=True))"

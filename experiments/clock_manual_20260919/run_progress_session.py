@@ -4,6 +4,7 @@ from itertools import count
 import json
 from pathlib import Path
 from run_task_step import run_step
+from progress import CapturePaused
 
 
 def run_session(root,run,out,mode,step=run_step):
@@ -28,6 +29,9 @@ def run_session(root,run,out,mode,step=run_step):
             account['status']='budget_limit';break
         folder=out/f'round-{index+1:04d}'
         try:step(root,run,folder)
+        except CapturePaused:
+            account['status']='paused_by_user'
+            break
         except BaseException:
             account['status']='interrupted'
             raise

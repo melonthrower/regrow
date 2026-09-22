@@ -56,7 +56,9 @@ def plan_request(root,records,state,rid):
         '说明':'只清点本区块，control逐字使用给定控件名称；其他区块入口不影响本区块清点。本区块内仍有未辨认或未登记入口时用partial，仅说明缺口，不为未知入口编造任务。入口及任务已列齐就用complete；尚未执行的explore任务不影响清点完整性，完成进度由框架另算。空任务不自动表示清点完成。'}
     # Backend control IDs are absent from the model's task catalog.
     dynamic['已有任务']=[{'name':n,'control':region['controls'][t['control']]['name'] if t['control'] else region['name'],
-                         'handling':t['handling'],'status':t['status'],'reason':t['reason']}
+                         'handling':t['handling'],'status':t['status'],'reason':t['reason'],
+                         '暂挂原因':t.get('deferral',{}).get('reason') or t.get('blocker',{}).get('reason',''),
+                         '恢复条件':t.get('deferral',{}).get('retry_when','需显式复核；仅重新定位不解除' if t.get('blocker',{}).get('condition')=='review_required' else '')}
                         for n,t in region.get('tasks',{}).items()]
     values=Path(root)/'遍历prompt/共享/参数观察值.prompt'
     ending=Path(root)/'遍历prompt/共享/任务结束条件.prompt'

@@ -16,7 +16,8 @@ def details(run,regions):
             if t.get('status')!='blocked':continue
             evidence=t.get('deferral',{})
             gaps.append({'region':r['name'],'task':name,'reason':evidence.get('reason') or t.get('result_evidence') or t.get('reason','原因未登记'),
-                         'retry':'发现步重新定位到该控件后再尝试' if evidence else '前置条件满足后再评估',
+                         'retry':('前置条件或允许范围变化后需显式复核；当前不自动解除暂挂' if t.get('blocker',{}).get('condition')=='review_required'
+                                  else '发现步重新定位到该控件后再尝试' if evidence else '前置条件满足后再评估'),
                          'episode':evidence.get('episode')})
         for stage,gap in r.get('registration_gaps',{}).items():
             gaps.append({'region':r['name'],'task':STAGES.get(stage,stage)+'缺口','reason':gap['reason'],

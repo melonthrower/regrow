@@ -63,37 +63,50 @@ def test_screenshot_retries_bad_image_without_actions(tmp_path,monkeypatch):
  t=m.DesktopRun.__new__(m.DesktopRun);t.endpoint='http://test'
  t.screenshot(tmp_path/'frame.png')
  assert len(calls)==3 and (tmp_path/'frame.png').read_bytes()==buf.getvalue()
- assert len(json.loads((tmp_path/'frame.png.capture.json').read_text())['failures'])==2
+ assert json.loads((tmp_path/'frame.png.capture.json').read_text())['failures']==2
 
 
-def test_screenshot_stops_after_three_invalid_responses(tmp_path,monkeypatch):
- from types import SimpleNamespace
- m=mod('desktop_transport');calls=[]
- def get(*a,**k):
-  calls.append(a);return SimpleNamespace(content=b'bad',status_code=200,raise_for_status=lambda:None)
- monkeypatch.setattr(m.requests,'get',get);monkeypatch.setattr(m.time,'sleep',lambda _:None)
- t=m.DesktopRun.__new__(m.DesktopRun);t.endpoint='http://test'
- with pytest.raises(ValueError):t.screenshot(tmp_path/'frame.png')
- assert len(calls)==3 and not (tmp_path/'frame.png').exists()
 
-
-@pytest.mark.parametrize('exhausted',[False,True])
-def test_screenshot_transport_failure_retries_reads_only(tmp_path,monkeypatch,exhausted):
+@pytest.mark.parametrize('broken',['transfer','image'])
+def test_screenshot_keeps_retrying_then_recovers(tmp_path,monkeypatch,broken):
  from io import BytesIO
  from PIL import Image
  from types import SimpleNamespace
  m=mod('desktop_transport');buf=BytesIO();Image.new('RGB',(8,8)).save(buf,format='PNG');calls=[]
  def get(*a,**k):
   calls.append(a)
-  if exhausted or len(calls)==1:raise m.requests.exceptions.ChunkedEncodingError('incomplete image')
-  return SimpleNamespace(content=buf.getvalue(),raise_for_status=lambda:None)
+  if len(calls)<6 and broken=='transfer':raise m.requests.exceptions.ChunkedEncodingError('incomplete')
+  return SimpleNamespace(content=b'bad' if len(calls)<6 else buf.getvalue(),raise_for_status=lambda:None)
  monkeypatch.setattr(m.requests,'get',get);monkeypatch.setattr(m.time,'sleep',lambda _:None)
- monkeypatch.setattr(m.requests,'post',lambda *a,**k:pytest.fail('capture must not send actions'))
+ monkeypatch.setattr(m.requests,'post',lambda *a,**k:pytest.fail('must not repeat GUI'))
+ t=m.DesktopRun.__new__(m.DesktopRun);t.endpoint='http://test';t.screenshot(tmp_path/'frame.png')
+ assert len(calls)==6 and (tmp_path/'frame.png').read_bytes()==buf.getvalue()
+ state=json.loads((tmp_path/'frame.png.capture.json').read_text())
+ assert state['status']=='recovered' and state['failures']==5
+ assert len((tmp_path/'frame.png.capture.jsonl').read_text().splitlines())==6
+
+
+def test_screenshot_pause_preserves_delivered_action(tmp_path,monkeypatch):
+ m=mod('desktop_transport');import progress
+ out=tmp_path/'session/round-0001';out.mkdir(parents=True)
+ pending=tmp_path/'execution_pending.json';pending.write_text('delivered')
+ def get(*a,**k):
+  (tmp_path/'session.pause').touch()
+  raise m.requests.exceptions.ChunkedEncodingError('incomplete')
+ monkeypatch.setattr(m.requests,'get',get)
  t=m.DesktopRun.__new__(m.DesktopRun);t.endpoint='http://test'
- if exhausted:
-  with pytest.raises(m.requests.exceptions.ChunkedEncodingError):t.screenshot(tmp_path/'frame.png')
-  assert len(calls)==3
- else:
-  t.screenshot(tmp_path/'frame.png');assert len(calls)==2
-  assert (tmp_path/'frame.png').read_bytes()==buf.getvalue()
- assert json.loads((tmp_path/'frame.png.capture.json').read_text())['failures'][0]['error_type']=='ChunkedEncodingError'
+ with pytest.raises(progress.CapturePaused):
+  with progress.round_status(tmp_path,out):t.screenshot(tmp_path/'frame.png')
+ assert pending.read_text()=='delivered'
+ state=json.loads((tmp_path/'progress_current.json').read_text())
+ assert state['status']=='paused' and 'failure' not in state
+
+
+def test_screenshot_configuration_error_is_not_retried(tmp_path,monkeypatch):
+ m=mod('desktop_transport');calls=[]
+ def get(*a,**k):
+  calls.append(a);raise m.requests.exceptions.InvalidURL('bad config')
+ monkeypatch.setattr(m.requests,'get',get)
+ t=m.DesktopRun.__new__(m.DesktopRun);t.endpoint='bad'
+ with pytest.raises(m.requests.exceptions.InvalidURL):t.screenshot(tmp_path/'frame.png')
+ assert len(calls)==1

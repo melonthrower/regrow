@@ -20,3 +20,12 @@ def test_task_reason_is_returned_and_normal_pending_is_not_repair(tmp_path):
     v=module().snapshot(tmp_path);assert v['tasks'][0]['reason']=='控件禁用' and v['repair'] is None
     ep.write_text(json.dumps({'stage':'action','status':'repair','repairs':1,'error':'无法对应控件'}))
     v=module().snapshot(tmp_path);assert v['repair']['stage']=='动作定位' and v['repair']['reason']=='无法对应控件'
+
+
+def test_review_required_gap_does_not_promise_localization_resume(tmp_path):
+    r,path=fixture(tmp_path)
+    r['tasks']={'inspect':{'status':'blocked','handling':'defer','reason':'inspect',
+        'blocker':{'condition':'review_required'},'deferral':{'reason':'forbidden prerequisite'}}}
+    path.write_text(json.dumps(r))
+    row=module().snapshot(tmp_path)['deferred_tasks'][0]
+    assert '显式复核' in row['retry'] and '重新定位到该控件后再尝试' not in row['retry']

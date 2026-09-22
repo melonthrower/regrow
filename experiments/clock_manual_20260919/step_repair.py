@@ -72,13 +72,13 @@ def request(root,job,context):
     prompt=Path(root)/'遍历prompt/纠错/步骤纠正.prompt'
     edit={'type':'object','properties':{n:{'type':'string'} for n in ('region','control','field','before','after','evidence')},
           'required':['region','control','field','before','after','evidence'],'additionalProperties':False}
-    fields={'blocked_by':{'type':'string','enum':['none','blocking_popup','unexpected_exit','external_app','control_not_visible','review_required']},'reason':{'type':'string'},'resolution':{'type':'string','enum':['revise','observe','edit_record','defer','blocked']},
+    fields={'blocked_by':{'type':'string','enum':['none','blocking_popup','unexpected_exit','external_app','control_not_visible','binding_conflict','review_required']},'reason':{'type':'string'},'resolution':{'type':'string','enum':['revise','observe','edit_record','defer','blocked']},
             'proposal':{'anyOf':[deepcopy(original['response_schema']),{'type':'null'}]},
             'record_edit':{'anyOf':[edit,{'type':'array','items':edit},{'type':'null'}]}}
     if job['stage']=='task_proposal':fields['proposal']['anyOf'][0]['properties']['operations']['items']['properties']['control'].pop('enum',None)
     schema={'type':'object','properties':fields,'required':list(fields),'additionalProperties':False}
     dynamic={'失败步骤':job['stage'],'原任务要求':original['system_prompt'],'原动态上下文':original['user_prompt'],
-             '相关记录与可用能力':context,'被拒绝回复':job.get('candidate'),'具体校验错误':job.get('error'),
+             '相关记录与可用能力':context,'被拒绝回复':job.get('candidate'),'具体校验错误':job.get('error'),'框架错误分类':job.get('blocked_by','none'),
              '执行状态':'动作已执行，只能修复登记，禁止重做动作' if job.get('attempt') else '本步骤未执行动作',
              '本次修复历史':job['history'],'补充观察':job.get('supplements',[]),
              '图片说明':'前面的图片仍为原请求证据；追加图片仅用于稍后的补充观察，不能代替原动作后图。'}
@@ -184,6 +184,7 @@ class Runner:
                     result=self.adapters.accept(self.root,self.run,job)
                 except (ValueError,jsonschema.ValidationError) as error:
                     if getattr(error,'defer_task',False):self.stop(job,str(error))
+                    if getattr(error,'blocked_by',None):job['blocked_by']=error.blocked_by
                     job['error']=diagnostic(error);job['status']='repair'
                     job['history'].append({'call':job['call'],'error':diagnostic(error)})
                     self.save(job);continue

@@ -53,3 +53,9 @@ python -m pytest tests/test_stepwise_goal_context.py tests/test_stepwise_task_re
 验证：`python -m pytest tests/test_stepwise_prohibited_task_skip.py tests/test_stepwise_external_scope.py tests/test_stepwise_visual_backtrack.py tests/test_stepwise_task_correction.py -q --basetemp artifacts/tmp_tests/prohibited_task_skip_20260922/final`，25项离线通过。包含实际快照登记、历史保留、下一待办可调度、普通none保留、执行未结算不可跳过及runner返回继续状态。共用测试fixture移除已废弃entry_name。未调用Luna或执行GUI；日志保存在上述目录。
 
 实机纠正：模型服务严格输出要求properties全部列入required，初版skip_task可选导致0108/0111请求400拒绝（无动作）；现改为每次显式填写布尔值，旧执行回执本地验证默认false。新增严格schema检查，23项相关离线测试通过。两次服务错误触发的10个暂挂任务按确证原因恢复pending，保留错误和解除历史；不更改实际动作记录。续跑证据records/229_settings_continue_20260922。
+
+## 定位/绑定冲突（2026-09-22）
+纠错既有blocked_by增加binding_conflict，不新增模型回复字段，也不混入应用异常action_result.exception。动作绑定失败或缺少当前定位由BindingConflict自动标明类别。纠错上下文同时给出实际动作候选（可为空）、匹配位置、模型建议点、框架认定落点、拒绝依据，以及指向目标区块的历史来源按钮；历史入口只作核对材料，不自动授予可交互身份。候选为空不能当作截图中没有按钮。
+
+落点冲突时纠错用既有observe，补观察强制走relocate而非继续信任旧局部区块，随后沿原刷新/动作/更新流程。仅目标或坐标错误可revise；禁止将菜单选项改名为展开按钮。此改动未放开任意坐标强制绑定，也未修复自动回溯的错误落点判定本身。
+验证：tests/test_stepwise_binding_conflict.py、test_stepwise_repair_scope.py、test_stepwise_task_correction.py共12项离线通过，覆盖现有字段枚举、空候选说明、图中真实来源入口披露、既有局部上下文不扩大。日志artifacts/tmp_tests/binding_conflict_20260922/green.log。未声称Luna现场纠错已通过。

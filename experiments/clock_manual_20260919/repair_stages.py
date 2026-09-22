@@ -6,6 +6,10 @@ import jsonschema
 import importlib.util
 
 
+class BindingConflict(ValueError):
+    blocked_by="binding_conflict"
+
+
 def helper(name):
     spec=importlib.util.spec_from_file_location(name,Path(__file__).with_name(name+'.py'))
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
@@ -65,12 +69,12 @@ def accept_candidate(root,run,job):
     if stage=='update':return helper('register_update').commit_update(root,run,None,ref,job['attempt'])
     if stage=='action':
         if job['request'].get('needs_task_inspection'):
-            raise ValueError('原任务控件缺少已登记的当前定位；请选择observe补定位，提交坐标或改写名称不能代替发现登记')
+            raise BindingConflict('原任务控件缺少当前定位；请比较截图、框架落点与历史来源按钮，落点不符时observe重新定位，不把按钮和展开后的菜单互相改名')
         q,proposal=helper('step_repair').submission(run,ref)
         jsonschema.validate(proposal,q['response_schema']);helper('action_commands').validate(proposal)
         proposal=helper('action_commands').normalize(proposal)
         binding=helper('stepwise_flow').bind_action_target(q,proposal)
-        if binding['status'] not in ('matched','no_action'):raise ValueError('动作绑定失败：'+binding.get('reason',binding['status']))
+        if binding['status'] not in ('matched','no_action'):raise BindingConflict('动作绑定失败：'+binding.get('reason',binding['status']))
         if binding['status']=='matched':
             helper('action_commands').commands(proposal)
             helper('attempt_guard').check(run,helper('discovery_step').load(run)[1],binding,proposal,(q.get('screenshots') or q.get('image_refs') or [None])[0])
@@ -147,6 +151,26 @@ def context(run,job):
         owners=[r['name'] for r in records.values() if any(c['name']==value['失败对象']['控件'] for c in r['controls'].values())]
         value['失败对象']['区块']=owners[0] if len(owners)==1 else None
         value['本轮约束']={k:job['request'][k] for k in ('allow_back','allow_input','allow_scroll','region_target','navigation_path') if k in job['request']}
+    if job.get('blocked_by')=='binding_conflict':
+        _,all_records,state=helper('discovery_step').load(run)
+        q=job['request'];source=q.get('source',{});targets={source.get('region'),source.get('task_region')}
+        incoming=[];seen=set()
+        for rid,r in all_records.items():
+            for edge in r.get('transitions',[]):
+                cid=edge.get('source_control');control=r.get('controls',{}).get(cid)
+                if edge.get('target_region') not in targets or not control or (rid,cid) in seen:continue
+                seen.add((rid,cid))
+                incoming.append({'区块':r['name'],'控件':control['name'],
+                    '历史外观':target(control,None),'历史目的区块':all_records.get(edge['target_region'],{}).get('name'),
+                    '说明':'这是历史进入入口，不是已确认当前可交互的候选；结合截图判断。'})
+        proposal=job.get('candidate') or {}
+        value['定位与绑定冲突']={
+            '框架认定的当前区块':[all_records[r]['name'] for r in state.get('interactive_regions',[]) if r in all_records],
+            '模型建议目标':proposal.get('target'),'模型建议位置':[proposal.get('x'),proposal.get('y')],
+            '当前动作候选':[{'区块':all_records.get(c.get('region_ref',source.get('region')),{}).get('name'),
+                '控件':c['name'],'匹配位置':q.get('visual_choices',{}).get(c['id'],[])} for c in q.get('backend_candidates',[])],
+            '框架拒绝依据':job.get('error'),'历史进入目标的入口':incoming,
+            '处理说明':'候选为空仅表示框架没有定位记录，不证明截图没有按钮。核对框架落点；落点错误用observe重定位并刷新候选，再回动作步执行。菜单选项与打开菜单的按钮是不同对象，不能通过改名相互替换。'}
     return value
 
 
@@ -270,6 +294,8 @@ def observe_registered(runner,job):
         if not frame.exists():runner.screenshot(frame)
         snapshot,records,state=discovery.load(runner.run);local=deepcopy(state)
         discovery.focus_task(records,local,job['request'])
+        if job.get('blocked_by')=='binding_conflict':
+            local['discovery_mode']='relocate';local.pop('inspection_region',None);local.pop('required_control',None)
         for rid,r in records.items():
             for v in r['observations']+[v for c in r['controls'].values() for v in c['observations']]:
                 if v.get('image'):v['image']=str((snapshot/'regions'/rid/v['image']).resolve())

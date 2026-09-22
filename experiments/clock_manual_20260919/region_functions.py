@@ -103,7 +103,7 @@ def register(region,reply,call,records=None):
     if reply['region_role']=='navigation' and reply['functions']:raise ValueError('navigation cannot claim business functions')
     if reply['region_role'] in ('functional','mixed') and not reply['functions']:raise ValueError('functional role needs a supported function')
     if not reply['evidence'].strip():raise ValueError('function inventory needs evidence')
-    facts=catalog(region);tasks=supported_tasks(region);result={}
+    facts=catalog(region);tasks=supported_tasks(region);result={};errors=[]
     for proposed in reply['functions']:
         name=proposed['name'].strip();refs=proposed['tasks']
         if not name or name in result or not proposed['description'].strip() or not proposed['object'].strip() or not proposed['completion'].strip() or not refs or any(n not in tasks for n in refs):
@@ -114,7 +114,16 @@ def register(region,reply,call,records=None):
                 matches=[full for full,fact in facts.items() if fact['task'] in refs and fact['name']==key]
                 if len(matches)==1:key=matches[0]
             fact=facts.get(key)
-            if not fact or fact['task'] not in refs:raise ValueError('constraint lacks supporting task evidence')
+            if not fact or fact['task'] not in refs:
+                if fact:
+                    reason=f"属性的来源任务“{fact['task']}”不在本功能tasks中；只有该任务确实支持功能时才加入tasks"
+                    candidates=[key]
+                else:
+                    matches=[full for full,value in facts.items() if value['name']==key and value['task'] in refs]
+                    reason='短属性名不唯一，请使用完整属性名' if len(matches)>1 else '该名称未匹配本功能支持任务的属性；不能用任务名或控件名代替属性名'
+                    candidates=matches or [full for full,value in facts.items() if value['task'] in refs]
+                errors.append({'功能':name,'约束引用':key,'原因':reason,'可核对的完整属性名':candidates})
+                continue
             evidence=deepcopy(fact.get('sources',[fact['source']]))
             constraints[key]={'name':fact['name'],'description':fact['description'],
                 'domain':deepcopy(fact['domain']),'conditions':list(fact['conditions']),
@@ -125,6 +134,8 @@ def register(region,reply,call,records=None):
             'region':region['id'],'task_refs':refs,
             'locations':locations(entries+sources),'constraints':constraints,
             'unconfirmed':list(proposed['unconfirmed']),'source_call':call}
+    if errors:
+        raise ValueError('constraint lacks supporting task evidence；constraints引用属性名，tasks引用任务名。只选择确有可设置证据的属性，不要为了通过校验全部填入。\n'+json.dumps(errors,ensure_ascii=False,indent=2))
     # Old snapshots retain previous records. No GUI task, chosen value or graph edge is created.
     region.update(region_role=reply['region_role'],role_evidence=reply['role_evidence'])
     region['functions']=result

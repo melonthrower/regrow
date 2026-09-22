@@ -275,3 +275,17 @@ def test_extraction_rule_change_invalidates_previous_review(monkeypatch):
     assert m.review_current(region)
     monkeypatch.setattr(m,'PROMPT_PATHS',m.PROMPT_PATHS[:1])
     assert not m.review_current(region)
+
+
+def test_constraint_errors_identify_all_bad_refs_and_leave_region_unchanged():
+    _,region,_=alarm_region();before=deepcopy(region);data=reply()
+    data['functions'][0]['tasks'].remove('周期')
+    data['functions'][0]['constraints']=['不存在的属性','周期 / 周期']
+    with pytest.raises(ValueError) as exc:module().register(region,data,'bad')
+    message=str(exc.value)
+    assert '设置闹钟' in message
+    assert '不存在的属性' in message and '周期 / 周期' in message
+    assert 'constraints引用属性名，tasks引用任务名' in message
+    assert '不在本功能tasks中' in message
+    assert '时间 / 时间' in message
+    assert region==before

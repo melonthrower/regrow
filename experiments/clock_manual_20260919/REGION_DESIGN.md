@@ -246,3 +246,9 @@ Settings 的共享菜单仍为 r0003：r0001/c0002、r0010/c0049、r0022/c0081 �
 验证：43项聚焦测试通过（test_stepwise_environment_scope、test_stepwise_desktop、test_recovery_discovery、test_stepwise_frame_context、test_unified_stepwise_recovery）；补齐旧恢复测试回复缺失的必填 skip_task。记录在 artifacts/tmp_tests/shared_environment_scope_20260922/final_result.txt。陌生读者复核通过；Luna独立读取0163/0164原截图和加入规则后的请求，分别输出record及none/skip_task，两份schema通过。证据 records/268_shared_environment_scope_20260922。保存帧测试未执行GUI，尚非新规则实机遵守证明。
 
 实机续跑补充：records/269_settings_scope_resume_20260922 从暂停的Settings原图续跑，旧manifest备份，新冻结源仅更新本次规则；其他三路未热改。0166–0170实际发送请求含共享规则；0168自主修复功能约束引用。0169尝试点击Display size and text，0170仅确认亮度浮层消失、仍在Display，不能说已到达目标页。当前证明接线和续跑正常，尚未遇到新修改任务验证实机跳过。旧亮度修改事实完整保留。
+
+后续实机反例：0173按规则跳过Display size滑块，但0174仍点击开启系统Bold text，0175观察到系统文字加粗。已再次请求暂停并保留现场（records/269_settings_scope_resume_20260922/bold_text_scope_pause.json、bold_text_after.png）。提示接线正确不等于范围限制可靠；该风险未解决，不能声明环境修改已完全杜绝。
+
+## 2026-09-22 功能约束诊断披露真实歧义
+`region_functions.register` 汇总约束引用错误，逐条标明功能、原引用、短名歧义/不存在/来源任务未引用及可核对的完整属性名；明确tasks是任务、constraints是属性，不放松原校验，不自动选候选或修改历史。真实Files0095的“搜索匹配模式”对应两条属性，旧泛化错误使纠错把属性错改成任务名。
+验证：新增多错误披露及失败不写入测试；功能登记、诊断和可用相邻纠错测试42通过。另5项shared_step_repair既有fixture失败，用HEAD原region_functions重跑仍为相同5项，基线日志保留于artifacts/tmp_tests/function_constraint_diagnostics_20260922/baseline_adjacent.log；不声称相邻套件全绿。陌生读者通过。原Files请求仅替换真实新诊断后，Luna保存请求重答的schema及真实register均通过，得到4项功能；未操作设备或写入原图。证据records/270_function_constraint_diagnostics_20260922。运行中冻结源未热改，Files尚未部署续跑。

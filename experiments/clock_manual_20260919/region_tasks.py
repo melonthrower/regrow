@@ -146,7 +146,8 @@ def commit_plan(root,run,call):
         records[rid].get('registration_gaps',{}).pop('task_proposal',None)
         if reply['inventory']!='complete' and not q.get('historical_inventory'):
             state.update(next_action_mode='discover',phase='awaiting_discovery',interactive_regions=[],observation=None,
-                pending_frame=q['screenshots'][0],discovery_mode='local',inspection_region=rid,reason='task_inventory_incomplete')
+                pending_frame=q['screenshots'][0],discovery_mode='local',inspection_region=rid,reason='task_inventory_incomplete',
+                correction_context='任务清点反馈（来源区块：'+records[rid]['name']+'）：\n'+reply['evidence']+'\n请结合截图核对上述缺口；补充可见但未登记的控件，已登记的控件复用原身份。反馈只是待核对线索，不据此虚构控件、改挂旧任务或宣布探索完成。')
             state.pop('required_control',None)
     return discovery.publish(run,'task-plan-'+call,mutate)
 

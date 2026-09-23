@@ -164,6 +164,8 @@ class Runner:
         raise Paused('repair_pending',reason)
 
     def switch_branch(self,job):
+        if self.available()<1:
+            raise Paused('repair_pending','本轮调用额度已用完；下一轮继续原纠错请求')
         decision=helper('branch_switch').correct(self,job)
         if decision:
             raise Paused('task_deferred','纠错已暂挂当前分支；重新发现后继续独立区块')

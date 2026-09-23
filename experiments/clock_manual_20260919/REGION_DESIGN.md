@@ -277,3 +277,10 @@ input_text保留聚焦核验和全选路径，空字符串执行删除；Android
 ## 2026-09-23 未登记控件反馈复用发现主线
 任务清点以partial/uncertain报告未完成时，evidence应说明具体可见对象、位置及登记缺口。commit_plan将原文附带来源区块写入已有correction_context；request_from_run通过已有“待核对问题”交给下一轮发现Luna，使用原截图和局部观察范围。发现按图核对，复用已有控件身份后补登记；反馈不自动生成控件、改绑旧任务或证明完成。无新回复字段、无新增纠错调用。历史清点historical_inventory仍保留原分支，不凭旧图触发当前定位。验证见records/missing_controls_feedback_20260923。
 本轮验证：17项聚焦测试通过；gpt-6-luna实际清点返回partial并指出6个未登记入口，原文透传后发现调用在隔离图补3项，受已有8控件上限保留另外3项缺口。3次HTTP中2次成功、1次测试绕过正式输出格式补齐被400拒绝，随后使用正式RecoveryRun.call修正；无GUI，原运行图不改、旧任务归属不改，不宣称全部清点完成。
+
+
+## 2026-09-23 停止应用检修：轮内额度与功能整理进展
+
+分支纠错尚未调用而本轮HTTP额度耗尽时，返回既有 repair_pending，保留原请求到下一轮，不登记 correction_blocked、不消耗纠错尝试。功能目录 evidence_digest 的变化同时计入导航及任务进展；仅 function_inventory.source_call/evidence 文本变化、evidence_digest 不变时不算进展。旧循环账本不自动迁移：Writer 本次人工恢复保留原 episode 和账本，以对应不可变快照重算确认旧误判后解除该 pending；没有重放 GUI 动作。
+
+验证：23项聚焦测试通过；Writer真实旧记录重算由循环变为非循环。GIMP Luna 0436成功选择独立分支，Writer Luna0380完成下一个功能整理，均0 GUI；不代表导航成功。证据：records/stopped_apps_repair_20260923 和 artifacts/tmp_tests/stopped_apps_20260923。VLC反复前景核对、Impress旧恢复次数耗尽，以及Android设备暂停/恢复退出仍未修复。

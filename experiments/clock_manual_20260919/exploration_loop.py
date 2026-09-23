@@ -25,7 +25,7 @@ def progress_key(records, *, navigation=False):
             'findings':{n:{f:{k:v.get(k) for k in ('domain','conditions')}
                 for f,v in t.get('findings',{}).items()} for n,t in r.get('tasks',{}).items()},
             'edges':sorted(set(edges)),
-            'function_review':None if navigation else r.get('function_inventory',{}).get('evidence_digest'),
+            'function_review':r.get('function_inventory',{}).get('evidence_digest'),
             # Keep visible value changes as progress; image paths/call IDs are not progress.
             'values':{} if navigation else {c:(v.get('observations') or [{}])[-1].get('state') for c,v in r.get('controls',{}).items()}}
     return hashlib.sha256(json.dumps(rows,sort_keys=True,ensure_ascii=False).encode()).hexdigest()

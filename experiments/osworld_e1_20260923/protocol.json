@@ -1,0 +1,145 @@
+{
+  "protocol_id": "qwen3vl8b_osworld361_20260923",
+  "state": "configuration frozen; historical audit passed; new live evaluation pending",
+  "model": "Qwen3-VL-8B-Instruct",
+  "weights": {
+    "model-00001-of-00004.safetensors": "d5d0aef0eb170fc7453a296c43c0849a56f510555d3588e4fd662bb35490aefa",
+    "model-00002-of-00004.safetensors": "8be88fb5501e4d5719a6d4cc212e6a13480330e74f3e8c77daa1a68f199106b5",
+    "model-00003-of-00004.safetensors": "83de00eafe6e0d57ccd009dbcf71c9974d74df2f016c27afb7e95aafd16b2192",
+    "model-00004-of-00004.safetensors": "0a88b98e9f96270973f567e6a2c103ede6ccdf915ca3075e21c755604d0377a5"
+  },
+  "osworld_commit": "7a17d3abc86d524420ea4ec96752f84d245fea74",
+  "task_meta": "tasks_361.json",
+  "task_meta_sha256": "26e7b26b71f3f8d2953cb956235ca5004c55aa951e249a60980473c8cfef40f2",
+  "tasks": 361,
+  "excluded_google_drive_tasks": [
+    "46407397-a7d5-4c6b-92c6-dbe038b1457b",
+    "4e9f0faf-2ecc-4ae8-a804-28c9a75d1ddc",
+    "78aed49a-a710-4321-a793-b611a7c5b56b",
+    "897e3b53-5d4d-444b-85cb-2cdc8a97d903",
+    "a0b9dc9c-fc07-4a88-8c5d-5e3ecad91bcb",
+    "b52b40a5-ad70-4c53-b5b0-5650a8387052",
+    "0c825995-5b70-4526-b663-113f4c999dd2",
+    "22a4636f-8179-4357-8e87-d1743ece1f81"
+  ],
+  "restored_historically_deferred_task": "06fe7178-4491-4589-810f-2e2bc9502122",
+  "groups": [
+    "Base (same original weights)",
+    "State-derived data SFT (same original weights)",
+    "Region-derived data SFT (same original weights)"
+  ],
+  "inference": {
+    "agent": "official pinned Qwen3VLAgent; existing local runner infrastructure adapters",
+    "observation": "screenshot only; no Region/State graph or exploration memory at evaluation",
+    "action_space": "pyautogui via official computer_use parser",
+    "coordinate_type": "relative 0..1000",
+    "actual_screenshot_size": [
+      1280,
+      800
+    ],
+    "max_steps": 15,
+    "step_unit": "agent decision rounds, not individual GUI primitives",
+    "history_n": 4,
+    "max_trajectory_length_cli": 3,
+    "max_trajectory_length_cli_effective": false,
+    "sleep_after_execution_seconds": 3.0,
+    "max_tokens_per_response": 32768,
+    "sampling": {
+      "temperature": 0.7,
+      "top_p": 0.8,
+      "top_k": 20,
+      "repetition_penalty": 1.0
+    },
+    "sampling_source": "shared frozen model generation_config at vLLM server; pinned OpenAI adapter omits temperature/top_p",
+    "vllm_version": "0.11.2",
+    "dtype": "bfloat16",
+    "max_model_len": 65536,
+    "max_num_seqs": 1,
+    "max_images_per_request": 5,
+    "service_seed": 0,
+    "num_envs": 1,
+    "task_attempts": 1,
+    "transport_attempts_per_model_request": 5,
+    "graph_guidance_at_test": false,
+    "history_semantics": "history_n=4 limits recent screenshot/reply rounds; earlier actions remain in Previous actions text summary; current screenshot is additional"
+  },
+  "metric": {
+    "primary": "100 * sum official evaluator scores / 361, once all 361 tasks have valid scores",
+    "partial_scores": "retain continuous evaluator scores; do not threshold into binary success",
+    "secondary": [
+      "score == 1 count",
+      "0 < score < 1 count",
+      "score == 0 count",
+      "missing evaluator score count"
+    ],
+    "missing_score_policy": "incomplete result; diagnose and retain original evidence; never drop denominator or silently replace with zero",
+    "transport_retry_is_not_task_retry": true
+  },
+  "environment": {
+    "provider": "docker",
+    "os": "Ubuntu",
+    "network": "direct, no authenticated proxy",
+    "reuse_traversal_devices": false,
+    "historical_vm": "/data/shenghonghui/qwen3vl_benchmarks/osworld/vm/System_original_qwen3vl.qcow2",
+    "historical_vm_immutable_digest_available": false,
+    "live_gate": "dedicated available GPU and isolated VM; verify actual screenshot dimensions, initialization and scorer on small development probe before full evaluation"
+  },
+  "historical_reference": {
+    "run": "qwen3vl8b_aligned_20260716_noproxy/osworld_nogdrive",
+    "planned": 360,
+    "scored": 358,
+    "formal_361_score": null,
+    "limitations": [
+      "extra Chrome task excluded",
+      "two evaluator exceptions",
+      "historical runner hash not recorded contemporaneously",
+      "VM base image not proven immutable",
+      "some failed website initializations/zero-score cases were flagged historically and not fully reviewed here"
+    ]
+  },
+  "source_manifest": {
+    "runner": {
+      "path": "/data/shenghonghui/qwen3vl_benchmarks/config/run_osworld_qwen3vl_smoke.py",
+      "sha256_current_audit": "d1abf3c86ead0a79cd645344be29b9ae2a890dd3954c775371669c15a2e58375"
+    },
+    "agent": {
+      "path": "/data/shenghonghui/qwen3vl_benchmarks/repos/OSWorld/mm_agents/qwen3vl_agent.py",
+      "sha256_current_audit": "c9bb34d3ad822168c66133cd97c607d4645b7eff08072e1e45c49dbbad8491b4"
+    },
+    "evaluator_loop": {
+      "path": "/data/shenghonghui/qwen3vl_benchmarks/repos/OSWorld/lib_run_single.py",
+      "sha256_current_audit": "604b5fb01cc5dcbdb1951e98d6ba05c502f639a7d4d71a8cbaa424b89c576ef7"
+    },
+    "service_launcher": {
+      "path": "/data/shenghonghui/qwen3vl_benchmarks/config/launch_qwen3vl_vllm_aligned.sh",
+      "sha256_current_audit": "c1782e33a11e56519ccc279843caf8ac931090179f9aecd90b8d9f93596811b8"
+    },
+    "generation_config": {
+      "path": "/data/shenghonghui/qwen3vl_benchmarks/models/Qwen3-VL-8B-Instruct/generation_config.json",
+      "sha256_current_audit": "8469742d1fce0de951c8909b26a2c0c0d8490837ce476efb114da9e0cefc4d44"
+    },
+    "tokenizer_config": {
+      "path": "/data/shenghonghui/qwen3vl_benchmarks/models/Qwen3-VL-8B-Instruct/tokenizer_config.json",
+      "sha256_current_audit": "c2da771801886ad9ae98181793ffd3dfb7f1af30f6f7c6a4e15d7dbba52e2399"
+    },
+    "preprocessor_config": {
+      "path": "/data/shenghonghui/qwen3vl_benchmarks/models/Qwen3-VL-8B-Instruct/preprocessor_config.json",
+      "sha256_current_audit": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516"
+    },
+    "model_config": {
+      "path": "/data/shenghonghui/qwen3vl_benchmarks/models/Qwen3-VL-8B-Instruct/config.json",
+      "sha256_current_audit": "5cd452860dc1e9c29dd71cc3cef7f39b338b7a40793f7a260655c2d3568f3661"
+    }
+  },
+  "remaining": [
+    "new live smoke validation when isolated compute is available",
+    "resolve evaluator exceptions and extra historical task",
+    "full 361-task Base evaluation or justified compatible completion with full lineage",
+    "SFT recipe and equal training budgets before training; AndroidWorld protocol separate"
+  ],
+  "notes": [
+    "Frozen inference settings are shared by all groups even if SFT output changes generation_config.json.",
+    "Do not replace the pinned evaluator version with latest and reuse old scores.",
+    "No new API requests, GUI execution, training or official benchmark run in the audit."
+  ]
+}

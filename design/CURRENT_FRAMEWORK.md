@@ -2378,3 +2378,7 @@ nor falsely retired. Exhausting all other work produces
 ### 2026-09-22 采集侧视觉核对接线
 
 采集独立使用冻结 stepwise 图与固定外观匹配实现；RegionGuidedCollector 的 visual_guard 在投递前核对当前点击区域并保存拒绝/纠正证据，Writer 保留 action_intent。普通旧ledger CLI尚未自动加载新图。遍历不改、原图只读；两轮Settings小试各10HTTP/4GUI、各拦截1错点并导出4条SFT，不代表跨应用保证。当前接口和验证边界见 [采集模块](modules/region_function_collection_research.md#2026-09-22-独立采集的视觉坐标核对)。
+
+## 2026-09-23 — 临时逐步遍历器监督入口
+
+新增复制框架的 `experiments/clock_manual_20260919/debug_loop.py`，接通单步遍历、停止分类、隔离候选与分层验收。主框架与采集路径不变；完成只针对已发现图，不能把暂挂或空图当完成。当前合同与验证边界见 [监督修复闭环](modules/stepwise_debug_loop.md)。

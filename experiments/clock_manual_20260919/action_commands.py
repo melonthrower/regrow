@@ -51,9 +51,10 @@ def commands(proposal,platform="android"):
         if type(ex) is not int or type(ey) is not int or min(ex,ey)<0 or (x,y)==(ex,ey):raise ValueError('invalid scroll endpoints')
         return [['shell','input','swipe',str(x),str(y),str(ex),str(ey),'500']]
     text=p.get('text')
-    if not isinstance(text,str) or not text or any(ord(c)>127 or ord(c)<32 for c in text):
+    if not isinstance(text,str) or any(ord(c)>127 or ord(c)<32 for c in text):
         raise ValueError('Android adapter supports printable ASCII input only; do not deliver partial text')
-    return [tap,['shell','input','keycombination','113','29'],['shell','input','text',shlex.quote(text.replace(' ','%s'))]]
+    replacement=['shell','input','text',shlex.quote(text.replace(' ','%s'))] if text else ['shell','input','keyevent','67']
+    return [tap,['shell','input','keycombination','113','29'],replacement]
 
 
 def execute(transport,proposal,folder,*,input_context=None):

@@ -39,16 +39,16 @@ def test_repeated_click_position_changes_enter_correction(tmp_path,monkeypatch):
         m.check(tmp_path,records,binding,{'action':'click','x':50},tmp_path/'frame.png')
 
 
-def test_repeat_guard_uses_existing_deferral_without_extra_model_call(tmp_path,monkeypatch):
+def test_repeat_guard_calls_correction_before_deferral(tmp_path,monkeypatch):
     import pytest
     from tests.test_stepwise_deferral import setup
-    from tests.test_stepwise_task_correction import repair,Calls
-    run,q,d=setup(tmp_path);m=repair();calls=Calls(run,[{'action':'click'}])
+    from tests.test_stepwise_task_correction import repair,Calls,answer
+    run,q,d=setup(tmp_path);m=repair();calls=Calls(run,[{'action':'click'},answer('defer')])
     runner=m.Runner(__import__('tests.test_recovery_discovery',fromlist=['ROOT']).ROOT,run,calls,None,lambda:6)
     def reject(*args):raise mod('attempt_guard').RepeatedAttempt('重复无进展')
     monkeypatch.setattr(runner.adapters,'accept',reject)
     with pytest.raises(m.Paused) as error:runner.perform('action',q)
-    assert error.value.status=='task_deferred' and len(calls.requests)==1
+    assert error.value.status=='task_deferred' and len(calls.requests)==2
     assert d.load(run)[1]['r1']['tasks']['Policy']['status']=='blocked'
 
 

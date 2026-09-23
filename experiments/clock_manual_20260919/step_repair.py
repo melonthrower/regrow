@@ -102,6 +102,14 @@ def request(root,job,context):
         parts.append({'path':'纠错/控件候选消歧.prompt','text':choice_prompt.read_text()})
     text=json.dumps(dynamic,ensure_ascii=False,indent=2)
     frames=list(original.get('screenshots',[]))+[s['image'] for s in job.get('supplements',[])]
+    image_roles=[{'图片':i+1,'用途':'原请求或补充观察'} for i in range(len(frames))]
+    for item in context.get('最近尝试原始证据',[]):
+        for key in ('动作前图','动作后图'):
+            if item.get(key) and item[key] not in frames:
+                frames.append(item[key]);image_roles.append({'图片':len(frames),'用途':'历史尝试 '+item['尝试']+' '+key+'，不是当前状态'})
+    dynamic['图片顺序']=image_roles
+    dynamic['图片说明']='依图片顺序逐张核对用途；历史尝试前后图仅解释过去的投递与效果，不代表当前状态。补充观察也不能替代原动作后图。'
+    text=json.dumps(dynamic,ensure_ascii=False,indent=2)
     return {**original,'role':'step_correction','stage':'step_correction','original_request':deepcopy(original),
             'system_prompt':'\n\n'.join(p['text'] for p in parts),'user_prompt':text,'dynamic_prompt':text,
             'screenshots':frames,'image_refs':frames,'response_schema':schema,

@@ -184,11 +184,11 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     # Source identity comes from the executed edge/binding above, never a model label.
     region_changes=[]
     for item in reply['previous_regions']:
-        r = unique(records.values(),item['name'],lambda r:r['name'])
+        r = records[sibling('region_candidate_names').resolve(records,item['name'],request.get('region_names'))]
         region_changes.append({'region':r['id'],'state':item['state'],'evidence':item['evidence']})
 
 
-    delta_refs=materialize_regions(records,reply,call_ref,edge['after_observation'])
+    delta_refs=materialize_regions(records,reply,call_ref,edge['after_observation'],request.get('region_names'))
     visibility=sibling('update_visibility')
     region_refs=visibility.regions(delta_refs,region_changes,reply['action_result']['exception'])
     old_control_refs=visibility.locate_retained(records,[{'region':rid,'state':'changed_interactive'} for rid in region_refs],call_ref,snapshot,
@@ -282,8 +282,8 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     return pointer
 
 
-def materialize_regions(records, reply, call_ref, observation):
-    sibling('registration_diagnostics').check('update',{},reply,records)
+def materialize_regions(records, reply, call_ref, observation, region_names=None):
+    sibling('registration_diagnostics').check('update',{'region_names':region_names or {}},reply,records)
     flow=sibling('stepwise_flow')
     # Materialize new/changed model candidates; exact previous names only.
     # Unknown or ambiguous identities stop publication instead of guessing.
@@ -294,13 +294,14 @@ def materialize_regions(records, reply, call_ref, observation):
         if p['parent_index'] is not None and not (0<=p['parent_index']<len(reply['regions']) and p['parent_index']!=i):
             raise ValueError('invalid parent Region index')
         if p['previous_name']:
-            r=records[p['_matched_id']] if p.get('_matched_id') else unique(records.values(),p['previous_name'],lambda r:r['name'])
+            r=records[p['_matched_id']] if p.get('_matched_id') else records[sibling('region_candidate_names').resolve(records,p['previous_name'],region_names)]
             ref=r['id']
         else:
             ref=f'r{next_r:04d}';next_r+=1
             r=flow.new_region(ref,p['name'],p['description'])
             records[ref]=r
-        r['name']=p['name'];r['description']=p['description']
+        if p['name'] not in (region_names or {}):r['name']=p['name']
+        r['description']=p['description']
         if p.get('task_review_reason','').strip() and r.get('task_inventory'):
             r['task_inventory']['review']={'reason':p['task_review_reason'],'source_call':call_ref}
 

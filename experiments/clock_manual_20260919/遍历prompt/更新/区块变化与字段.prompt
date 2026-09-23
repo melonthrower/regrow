@@ -31,6 +31,10 @@ regions和controls只补新出现或变化的对象。未变化的旧区块在pr
 
 previous_regions[].state：retained_interactive表示仍可交互；changed_interactive表示变化后仍可交互；visible_background_blocked表示可见但被接管；not_visible表示本图不可见；uncertain表示无法判断。not_visible不是删除指令。
 
+attempt_status回答“本轮实际投递的动作是否执行”，task_result回答“整个探索任务是否完成”，两者不是一回事。先读实际动作与回执，再看截图核对效果；动作执行了但没有效果，仍为executed，outcome如实写无变化。
+
+正例：任务是滚动检查侧栏，本轮实际点击关闭了遮挡菜单，回执确认点击已执行。attempt_status填executed；因为尚未滚动，task_result.status填pending。反例：因为整个任务尚未完成，把已经执行的关闭点击写成not_executed。投递失败或无法确认时，按实际回执填写not_executed或uncertain，不把“效果未确认”混为“动作未投递”。
+
 其他入口进度由程序从记录计算，不另列待探索清单。一次尝试不等于该功能或后续区块全完成。若本轮另提供task_result合同，按下一模块核对指定任务。
 
 task_review_reason用于请求补充旧任务尚未覆盖的操作方式。先核对本轮任务：若新看到的控件正是该任务准备操作的对象，只更新观察并保留任务，填写空字符串，不重复要求清点。正例：滚动后找到了待点击的预览按钮，原预览任务仍待执行；反例：因为预览还没点击，就再次提出“新增预览任务”。已有任务未完成不等于缺少任务；确实出现不同且未覆盖的操作时才说明具体差异。

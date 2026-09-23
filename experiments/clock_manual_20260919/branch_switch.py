@@ -31,7 +31,7 @@ def readable_trigger(cause,records):
     if cause.get('kind')!='exploration_loop':return cause
     def name(ref):return records.get(ref,{}).get('name','历史区块（当前记录无法解析名称）')
     rows=[];previous=None;previous_action=None;previous_summary=None
-    key="navigation_progress" if any(r.get("navigating") or r.get("mode") in ("recover","recover_scope","review_result") for r in cause["history"]) else "progress"
+    key="task_progress" if any(r.get('task') for r in cause['history']) else "navigation_progress" if any(r.get("navigating") or r.get("mode") in ("recover","recover_scope","review_result") for r in cause["history"]) else "progress"
     for row in cause['history']:
         task=row.get('task') or {}
         action_ref=row.get('recent_action_ref')

@@ -82,7 +82,7 @@ def accept_candidate(root,run,job):
         if binding['status'] not in ('matched','no_action'):raise BindingConflict('动作绑定失败：'+binding.get('reason',binding['status']))
         if binding['status']=='matched':
             helper('action_commands').commands(proposal)
-            helper('attempt_guard').check(run,helper('discovery_step').load(run)[1],binding,proposal,(q.get('screenshots') or q.get('image_refs') or [None])[0])
+            helper('attempt_guard').check(run,helper('discovery_step').load(run)[1],binding,proposal,(q.get('screenshots') or q.get('image_refs') or [None])[0],correction=job.get('repairs',0)>0)
         return {'binding':binding,'proposal':proposal,'request':q,'call':ref}
     raise RuntimeError('Unknown acceptance stage: '+stage)
 
@@ -176,6 +176,21 @@ def context(run,job):
                 '控件':c['name'],'匹配位置':q.get('visual_choices',{}).get(c['id'],[])} for c in q.get('backend_candidates',[])],
             '框架拒绝依据':job.get('error'),'历史进入目标的入口':incoming,
             '处理说明':'候选为空仅表示框架没有定位记录，不证明截图没有按钮。核对框架落点；落点错误用observe重定位并刷新候选，再回动作步执行。菜单选项与打开菜单的按钮是不同对象，不能通过改名相互替换。'}
+    if job['stage']=='action':
+        source=job['request'].get('source',{});rid=source.get('task_region') or source.get('region')
+        task=history_records.get(rid,{}).get('tasks',{}).get(source.get('task_name'),{})
+        evidence=[]
+        for attempt in task.get('attempts',[])[-2:]:
+            folder=Path(run)/'action_attempts'/attempt
+            item={'尝试':attempt}
+            for key,file in [('提案','proposal.json'),('执行回执','receipt.json')]:
+                path=folder/file
+                if path.is_file():item[key]=json.loads(path.read_text())
+            for key,file in [('动作前图','before.png'),('动作后图','after.png')]:
+                path=folder/file
+                if path.is_file():item[key]=str(path.resolve())
+            evidence.append(item)
+        value['最近尝试原始证据']=evidence
     return value
 
 

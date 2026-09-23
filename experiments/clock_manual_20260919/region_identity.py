@@ -35,7 +35,7 @@ def candidates(records,snapshot,frame):
     for rid,region,path,pixels in templates(records,snapshot,skip=hits):
         result=match.locate_pixels(pixels)
         if result.get('accepted'):
-            hits[rid]={'name':region['name'],'bbox':result['box'],'score':result['score']}
+            hits[rid]={'region_ref':rid,'name':region['name'],'bbox':result['box'],'score':result['score']}
     return list(hits.values())
 
 

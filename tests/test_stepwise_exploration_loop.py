@@ -70,6 +70,7 @@ def test_active_parent_task_keeps_child_parameter_progress(tmp_path):
         def change(r,s,*args):
             s.update(interactive_regions=['child'],active_task={'name':'edit parameter'})
             r['r1']['controls']['c1']['observations'][-1]['state']=str(i)
+            r['r1']['tasks']['Policy']['findings']={'value':{'domain':{'type':'integer','values':[i]},'conditions':[]}}
         d.publish(run,'edit'+str(i),change)
         assert m.observe(run,str(i)) is None
 

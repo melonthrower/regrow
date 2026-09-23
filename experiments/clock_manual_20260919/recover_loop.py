@@ -12,6 +12,14 @@ def helper(name):
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 
 
+def stalled(episode,frame):
+    """Repeated observed surfaces, not total tutorial steps, bound recovery."""
+    same_surface=helper('exploration_loop').same_observation
+    frames=[a['frame'] for a in episode.get('actions',[]) if a.get('frame') and a.get('delivery')=='executed_receipt_zero'][-8:]
+    repeats=sum(Path(p).is_file() and same_surface(p,frame) for p in frames)
+    return repeats>=3
+
+
 def run(root,transport,out,call,repair=None):
     reg=helper('register_update');discovery=helper('discovery_step');policy=helper('recovery');actions=helper('action_commands')
     _,records,state=discovery.load(transport.run)
@@ -29,9 +37,13 @@ def run(root,transport,out,call,repair=None):
     trigger=state.get('handoff_summary',state.get('reason',''))
     initial=transport.account['gui_started']
     while True:
+        if transport.account['http_started']>=transport.account['max_http']:
+            save()
+            return {'status':'ready_next_round','gui_actions':transport.account['gui_started']-initial,'episode':str(path)}
         index=len(episode['actions']);observations=folder/f'observation-{episode.get("observations",0)+1:04d}';observations.mkdir()
         episode['observations']=episode.get('observations',0)+1;save()
         transport.screenshot(observations/'current.png')
+        repeated_surface=stalled(episode,observations/'current.png');save()
         q=policy.build_request(root,episode,transport.package,work,trigger,str((observations/'current.png').resolve()))
         ref,raw_reply=call(q);reply=policy.resolve(raw_reply)
         reg.write_json(observations/'framework_decision.json',{'source_call':ref,'decision':reply,'overrode_model':reply!=raw_reply})
@@ -52,8 +64,8 @@ def run(root,transport,out,call,repair=None):
             discovery.run_stage(root,transport.run,call,repair=repair)
             episode['status']='discovery_complete';save()
             return {'status':'paused_after_recovery_discovery','gui_actions':transport.account['gui_started']-initial,'episode':str(path),'reason':episode.get('reason')}
-        if reply['decision']=='stop' or index>=4:
-            episode.update(status='stopped',reason=reply['reason'] if reply['decision']=='stop' else 'recovery action limit reached');save();break
+        if reply['decision']=='stop' or repeated_surface:
+            episode.update(status='stopped',reason=reply['reason'] if reply['decision']=='stop' else 'recovery repeatedly returned to the same observed surface without resolving the obstruction');save();break
         restarted=any(a.get('framework_tool')=='restart_app' for a in episode['actions'])
         returns=sum(a.get('action',{}).get('action')=='back' for a in episode['actions'])
         tool=reply['framework_tool'];proposal=reply['action'];issuer='agent'
@@ -68,7 +80,8 @@ def run(root,transport,out,call,repair=None):
         if proposal and episode['actions']:
             last=episode['actions'][-1]
             same={k:v for k,v in proposal.items() if k!='reason'}=={k:v for k,v in last.get('action',{}).items() if k!='reason'}
-            if same and reply['exception']==last.get('exception') and proposal['action'] not in ('back','wait'):
+            old_frame=last.get('frame')
+            if same and old_frame and helper('visual_backtrack').same_surface(old_frame,observations/'current.png') and reply['exception']==last.get('exception') and proposal['action'] not in ('back','wait'):
                 episode.update(status='stopped',reason='same action and unresolved exception; do not repeat blindly');save();break
         target=observations/'pre_dispatch.png';transport.screenshot(target)
         with Image.open(observations/'current.png') as before,Image.open(target) as after:
@@ -81,7 +94,11 @@ def run(root,transport,out,call,repair=None):
                 box=(max(0,x-48),max(0,y-48),min(before.width,x+49),min(before.height,y+49))
                 if ImageChops.difference(before.convert('RGB').crop(box),after.convert('RGB').crop(box)).getbbox():
                     episode.update(status='stopped',reason='target changed before delivery');save();break
-        row={'source_call':ref,'exception':reply['exception'],'action':proposal or {},'framework_tool':tool,'issuer':issuer,'delivery':'dispatching'}
+        needed=2 if tool else len(actions.commands(proposal,getattr(transport,'platform','android')))
+        if transport.account['gui_started']+needed>transport.account['max_gui_commands']:
+            save()
+            return {'status':'ready_next_round','gui_actions':transport.account['gui_started']-initial,'episode':str(path),'reason':'round action allowance exhausted; observe again next round'}
+        row={'source_call':ref,'exception':reply['exception'],'action':proposal or {},'framework_tool':tool,'issuer':issuer,'delivery':'dispatching','frame':str((observations/'current.png').resolve())}
         episode['actions'].append(row);save()
         try:
             if tool:

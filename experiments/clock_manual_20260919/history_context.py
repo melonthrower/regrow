@@ -62,17 +62,23 @@ def identity_candidates(records,state,binding,visual_hits):
         for action in records.get(rid,{}).get('actions',{}).values():
             if rid!=binding.get('region_ref') or action.get('control')!=binding.get('control_ref'):continue
             selected.update(action.get('interactive_regions',[]))
-    names={h['name'] for h in visual_hits}
+    hit_ids=set()
+    for hit in visual_hits:
+        rid=hit.get('region_ref')
+        if rid is None:
+            matches=[k for k,r in records.items() if r['name']==hit['name']]
+            rid=matches[0] if len(matches)==1 else None
+        if rid in records:hit_ids.add(rid)
     def reasons(rid,r):
         why=[]
         if rid==binding.get('region_ref'):why.append('动作前来源')
         if rid in (binding.get('working_region'),binding.get('task_region')):why.append('未完成工作所属区块')
         if rid in state.get('interactive_regions',[]):why.append('动作前观察中的区块')
-        if r['name'] in names:why.append('截图外观匹配候选（不等于前景）')
+        if rid in hit_ids:why.append('截图外观匹配候选（不等于前景）')
         return why or ['相关历史去向或返回路径']
-    return [{'name':r['name'],'description':r['description'],'提供原因':reasons(rid,r),'当前状态':'未由这份历史记录确认',
+    return [{'region_ref':rid,'name':r['name'],'description':r['description'],'提供原因':reasons(rid,r),'当前状态':'未由这份历史记录确认',
              'controls':[{'name':c['name']} for c in r['controls'].values()]}
-            for rid,r in records.items() if rid in selected or r['name'] in names]
+            for rid,r in records.items() if rid in selected or rid in hit_ids]
 
 
 
@@ -182,7 +188,7 @@ def task_goal(task, records, run=None):
 
 
 def action_context(records,state,task_region,name,task):
-    lines=['当前目标：'+name,'任务建立时的记录（历史，不代表当前状态）：'+task['reason']]
+    lines=['当前目标：'+name,'原任务目标与结束条件（仍用于本轮核对，其中界面描述属于建立时观察）：'+task['reason']]
     owner=records[task_region]
     history=[a for a in owner.get('actions',{}).values() if a.get('control')==task.get('control') and a.get('delivery')=='executed_receipt_zero']
     if history:

@@ -24,6 +24,10 @@ def build_update_request(root, dynamic, screenshots):
     stage = json.loads((pr / '流程/03_结果核对.json').read_text())
     parts = [{'path':p, 'text':(pr / p).read_text()} for p in stage['parts']]
     schema=json.loads((pr / stage['schema']).read_text())
+    names=[r['name'] for r in dynamic.get('已知区块',[])]
+    if names and len(names)==len(set(names)):
+        field=schema['properties']['previous_regions']['items']['properties']['name']
+        field.update(enum=names,description='使用已知区块表中完整name；带描述的名称不可缩写，否则无法区分同名历史对象。')
     schema['properties'].pop('working_context',None)
     schema['required']=[k for k in schema['required'] if k!='working_context']
     import importlib.util

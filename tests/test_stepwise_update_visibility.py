@@ -25,7 +25,7 @@ def test_historical_reason_and_recovery_are_explicit():
     m=tasks().helper('task_action_context');r={'r':{'name':'Files','actions':{}}}
     t={'reason':'当前弹窗阻挡操作','status':'pending','blocker_history':[{'condition':'foreground_exception','exception':'blocking_popup','resolved_by':'36'}]}
     text,evidence=m.build(r,{},'r','探索排序',t)
-    assert '任务建立时的记录（历史，不代表当前状态）' in text
+    assert '原任务目标与结束条件（仍用于本轮核对，其中界面描述属于建立时观察）' in text
     assert '阻塞已在后续观察中解除' in text
     assert '目标说明：当前弹窗' not in text
 

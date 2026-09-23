@@ -78,7 +78,15 @@ def build_attempt_update(root,transport,folder):
     dynamic['当前截图视觉匹配到的既有区块']=candidates(records,snapshot,folder/'after.png')
     from update_step import known_regions
     dynamic['已知区块']=known_regions(records,state,binding,dynamic['当前截图视觉匹配到的既有区块'])
+    from region_candidate_names import candidates as named_candidates
+    dynamic['已知区块'],region_names=named_candidates(records,dynamic['已知区块'])
+    labels={rid:label for label,rid in region_names.items()}
+    dynamic['当前截图视觉匹配到的既有区块']=[
+        {**{k:v for k,v in hit.items() if k!='region_ref'},'name':labels[hit['region_ref']]}
+        for hit in dynamic['当前截图视觉匹配到的既有区块']]
+    dynamic['区块名称使用']='身份引用使用已知区块中的完整name；同名区块附描述区别，仅用于本轮关联，不代表新建或合并。'
     u=build_update_request(root,dynamic,[str((folder/n).relative_to(run)) for n in ['before.png','after.png']])
+    u['region_names']=region_names
     write_json(folder/'update_request.json',u)
     return u
 

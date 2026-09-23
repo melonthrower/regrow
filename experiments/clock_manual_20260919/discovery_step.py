@@ -205,7 +205,7 @@ def commit(root, run, call_ref):
             c['_matched_id']=cid;c['previous_name']=known[rid]['controls'][cid]['name']
     def mutate(records,state,snapshot,temp):
         obs='discovery:'+call_ref
-        refs=reg.materialize_regions(records,reply,call_ref,obs)
+        refs=reg.materialize_regions(records,reply,call_ref,obs,ctx['region_names'])
         reg.save_region_images(records,refs,reply,call_ref,run,frame,snapshot,temp)
         reg.sibling('task_deferral').resume_localized(records,refs,call_ref,foreground=reply['foreground'])
         state.update(source_call=call_ref,interactive_regions=refs,next_action_mode='explore' if refs else 'review_result',

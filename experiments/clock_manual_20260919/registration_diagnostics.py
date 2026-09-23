@@ -35,10 +35,10 @@ def collect(stage,q,p,records,binding=None):
             elif r.get('_matched_id') in records:
                 rid=r['_matched_id']
             elif previous:
-                ids=[k for k,v in records.items() if v['name']==previous]
+                ids=[q['region_names'][previous]] if previous in q.get('region_names',{}) else [k for k,v in records.items() if v['name']==previous]
                 if len(ids)==1:rid=ids[0]
             if previous and rid not in records:
-                add('unknown_region',f'/regions/{i}/previous_name',r['name'],previous,list(ctx.get('region_names',{})) if stage=='discovery' else [v['name'] for v in records.values()],'复用本轮可对应的区块名称。')
+                add('unknown_region',f'/regions/{i}/previous_name',r['name'],previous,list(ctx.get('region_names',{})) if stage=='discovery' else list(q.get('region_names') or [v['name'] for v in records.values()]),'复用本轮可对应的区块名称。')
             rids.append(rid)
         # Every submitted parent edge must form a forest, not just avoid self-parenting.
         reported=set()
@@ -97,8 +97,8 @@ def collect(stage,q,p,records,binding=None):
     if stage=='update' and binding:
         owner=records.get(binding.get('task_region',binding.get('region_ref')),{});task=owner.get('tasks',{}).get(binding.get('task_name'),{})
         for i,previous in enumerate(p.get('previous_regions',[])):
-            matches=[k for k,v in records.items() if v['name']==previous['name']]
-            if len(matches)!=1:add('previous_region',f'/previous_regions/{i}/name',previous['name'],previous['name'],[v['name'] for v in records.values()],'按已有区块名称报告可见性。')
+            matches=[q['region_names'][previous['name']]] if previous['name'] in q.get('region_names',{}) else [k for k,v in records.items() if v['name']==previous['name']]
+            if len(matches)!=1 or matches[0] not in records:add('previous_region',f'/previous_regions/{i}/name',previous['name'],previous['name'],list(q.get('region_names') or [v['name'] for v in records.values()]),'按本轮候选完整名称报告可见性；同名不意味着同一区块。')
         assessment=p.get('task_result') or {}
         for i,fact in enumerate(assessment.get('findings',[])):
             old=task.get('findings',{}).get(fact['name'])

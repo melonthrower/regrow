@@ -89,7 +89,7 @@ def test_runner_hands_off_once_to_discovery_not_action_update(tmp_path,monkeypat
     (run/'run_manifest.json').write_text(json.dumps({'actual_model_calls':0}))
     runner=runner_module.RecoveryRun.__new__(runner_module.RecoveryRun)
     runner.root=ROOT;runner.run=run;runner.package='Clock';runner.device='fake'
-    runner.ledger=run/'test_ledger.json';runner.account={'gui_started':0,'max_gui_commands':6}
+    runner.ledger=run/'test_ledger.json';runner.account={'gui_started':0,'max_gui_commands':6,'http_started':0,'max_http':6}
     from PIL import Image
     import shutil
     runner.screenshot=lambda p:shutil.copy2(run/'returned.png',p)

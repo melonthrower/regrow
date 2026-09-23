@@ -53,7 +53,7 @@ def test_popup_loop_has_no_region_registration_between_actions(tmp_path,monkeypa
     (run/'run_manifest.json').write_text('{}');before=(run/'knowledge_current.json').read_bytes()
     events=[]
     class Transport:
-        package='Clock';account={'gui_started':0,'max_gui_commands':6}
+        package='Clock';account={'gui_started':0,'max_gui_commands':6,'http_started':0,'max_http':6}
         def save(self):pass
         def screenshot(self,path):Image.new('RGB',(100,100),'blue').save(path)
         def adb(self,argv):events.append(argv);return SimpleNamespace(returncode=0,stdout=b'',stderr=b'')
@@ -81,7 +81,7 @@ def test_recovery_restart_fallback_and_failed_delivery_stop(tmp_path,monkeypatch
     loop=tasks().helper('recover_loop');run,_,_=fixture(tmp_path);invoke(regmodule(),run)
     (run/'run_manifest.json').write_text('{}');seen=[]
     class Transport:
-        package='Clock';account={'gui_started':0,'max_gui_commands':6}
+        package='Clock';account={'gui_started':0,'max_gui_commands':6,'http_started':0,'max_http':6}
         def save(self):pass
         def screenshot(self,path):Image.new('RGB',(100,100),'blue').save(path)
         def adb(self,argv):
@@ -124,7 +124,7 @@ def test_repeated_restart_replans_instead_of_stopping(tmp_path,monkeypatch):
     loop=tasks().helper('recover_loop');run,_,_=fixture(tmp_path);invoke(regmodule(),run)
     (run/'run_manifest.json').write_text('{}');events=[]
     class Transport:
-        package='Clock';account={'gui_started':0,'max_gui_commands':6}
+        package='Clock';account={'gui_started':0,'max_gui_commands':6,'http_started':0,'max_http':6}
         def save(self):pass
         def screenshot(self,path):Image.new('RGB',(100,100),'blue').save(path)
         def adb(self,argv):

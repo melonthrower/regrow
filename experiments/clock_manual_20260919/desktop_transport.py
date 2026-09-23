@@ -22,7 +22,7 @@ def commands(p):
     if k=='click':return [f'pyautogui.click({x},{y})']
     if k=='double_click':return [f'pyautogui.doubleClick({x},{y},interval=0.1)']
     if k=='long_press':return [f'pyautogui.moveTo({x},{y}); pyautogui.mouseDown(); time.sleep(0.8); pyautogui.mouseUp()']
-    if k=='input_text':return [f'pyautogui.click({x},{y})',"pyautogui.hotkey('ctrl','a')",f'pyautogui.write({p["text"]!r},interval=0.03)']
+    if k=='input_text':return [f'pyautogui.click({x},{y})',"pyautogui.hotkey('ctrl','a')",f'pyautogui.write({p["text"]!r},interval=0.03)' if p['text'] else "pyautogui.press('backspace')"]
     dx,dy=p['end_x']-x,p['end_y']-y
     delta=dy if abs(dy)>=abs(dx) else dx
     ticks=(1 if delta>0 else -1)*max(1,min(8,round(abs(delta)/100)))

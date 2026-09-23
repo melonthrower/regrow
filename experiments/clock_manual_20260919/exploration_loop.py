@@ -10,6 +10,10 @@ def helper(name):
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 
 
+def same_observation(a,b):
+    return Path(a).read_bytes()==Path(b).read_bytes() or helper('visual_backtrack').same_surface(a,b)
+
+
 def progress_key(records, *, navigation=False):
     rows={}
     for rid,r in records.items():
@@ -40,7 +44,10 @@ def observe(run,round_key):
          'position':sorted(state.get('interactive_regions',[])),'mode':state.get('next_action_mode'),
          'progress':progress_key(records),
          'navigation_progress':progress_key(records,navigation=True),
+         'task_progress':progress_key(records,navigation=True),
          'navigating':not state.get('active_task') and (work not in state.get('interactive_regions',[]) or state.get('next_action_mode') in ('recover','recover_scope','review_result'))}
+    frame=Path(round_key)/'current.png'
+    if frame.is_file():row['frame']=str(frame.resolve())
     last=state.get('last_action_result',{})
     action=records.get(last.get('region'),{}).get('actions',{}).get(last.get('action'))
     if action:
@@ -57,10 +64,13 @@ def detect(rows):
     for width in (1,2,3):
         window=rows[-3*width:]
         if len(window)!=3*width:continue
-        key='navigation_progress' if any(r.get('navigating') or r.get('mode') in ('recover','recover_scope','review_result') for r in window) else 'progress'
+        key='task_progress' if any(r.get('task') for r in window) else 'navigation_progress' if any(r.get('navigating') or r.get('mode') in ('recover','recover_scope','review_result') for r in window) else 'progress'
         if len({json.dumps([r['work'],r['task'],r.get(key,r['progress'])],sort_keys=True) for r in window})!=1:continue
         locations=[(r['position'],r['mode']) for r in window]
         if locations[:width]==locations[width:2*width]==locations[2*width:]:
+            if all(r.get('frame') and Path(r['frame']).is_file() for r in window):
+                same=same_observation
+                if not all(same(window[i]['frame'],window[i-width]['frame']) for i in range(width,len(window))):continue
             return {'kind':'exploration_loop','cycle_length':width,'repetitions':3,'history':window}
     return None
 

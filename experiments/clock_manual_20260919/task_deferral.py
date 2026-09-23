@@ -62,10 +62,10 @@ def defer(run,job,reason):
             state.update(next_action_mode='recover',exception=exception,recovery_handoff=reason,source_call=job.get('call'))
             decision.update(region=rid,task=name,stage=stage,next={'stage':'recovery'},reason=reason)
             return
-        selection=choose(records,state)
+        selection=choose(records,state) or choose_unfinished(records,state)
         if selection:
             state['working_region']=selection['region'];state.pop('active_task',None)
-            if selection['route']:state['deferred_routing_target']=selection['region']
+            if selection['region'] not in state.get('interactive_regions',[]):state['deferred_routing_target']=selection['region']
             else:state.pop('deferred_routing_target',None)
         decision.update(region=rid,task=name,stage=stage,next=selection,reason=reason)
     discovery.publish(run,'defer-'+Path(episode).parent.name,mutate)

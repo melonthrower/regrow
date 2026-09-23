@@ -2384,3 +2384,5 @@ nor falsely retired. Exhausting all other work produces
 新增复制框架的 `experiments/clock_manual_20260919/debug_loop.py`，接通单步遍历、停止分类、隔离候选与分层验收。主框架与采集路径不变；完成只针对已发现图，不能把暂挂或空图当完成。当前合同与验证边界见 [监督修复闭环](modules/stepwise_debug_loop.md)。
 
 临时逐步遍历器的更新步允许依据实际行为撤销来源区块共享：独立新控件不继承旧完成状态，动作按实际来源登记，分离证据优先于像素自动复用。接口、前后图边界见 [共享区块行为分离](modules/stepwise_region_identity.md)。
+
+临时逐步遍历器发现步支持同截图增量登记：已确认部分先保存，身份缺口定向检索并显式补全，全部缺口处理前仍停留发现步。合同和验证边界见 [同图增量登记](modules/stepwise_discovery_completion.md)。

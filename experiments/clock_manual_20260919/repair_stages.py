@@ -61,7 +61,7 @@ def accept_candidate(root,run,job):
     if job['stage'] in ('discovery','update') and job.get('candidate') is not None:
         q,candidate,_=helper('region_identity').prepare(run,q,job['candidate'])
         job={**job,'candidate':candidate}
-    if job.get('candidate') is not None:
+    if job.get('candidate') is not None and job['stage']!='discovery':
         helper('registration_diagnostics').check(job['stage'],q,job['candidate'],records,binding)
 
     stage=job['stage'];ref=job['call']
@@ -289,7 +289,10 @@ def observe(runner,job):
         for v in r['observations']+[v for c in r['controls'].values() for v in c['observations']]:
             if v.get('image'):v['image']=str((snapshot/'regions'/rid/v['image']).resolve())
     q=discovery.prepare(runner.root,records,local,str(frame.resolve()))
-    dynamic=json.loads(q['user_prompt']);dynamic['待核对问题']=job['observation_question']+'\n'+local.get('correction_context','')
+    queries=[r for r in (job.get('candidate') or {}).get('regions',[]) if r.get('identity')=='uncertain']
+    if queries and not q['discovery_context'].get('completion'):
+        q=helper('discovery_completion').recall_into_request(q,records,queries)
+    dynamic=json.loads(q['user_prompt']);dynamic['历史疑问（不代表本轮仍缺失）']=job['observation_question'];dynamic['本轮要求']='依据本轮候选和截图重新核对，已补齐的历史信息不再作为缺口。'+local.get('correction_context','')
     dynamic['用途']='补充观察，不推断原动作效果；输出后回到原失败步骤'
     manifest=reg.read(runner.run/'run_manifest.json') if (runner.run/'run_manifest.json').exists() else {}
     dynamic['目标应用']=manifest.get('app','')
@@ -329,7 +332,7 @@ def observe_registered(runner,job):
                 if v.get('image'):v['image']=str((snapshot/'regions'/rid/v['image']).resolve())
         q=discovery.prepare(runner.root,records,local,str(frame.resolve()))
         dynamic=json.loads(q['user_prompt'])
-        dynamic.update(待核对问题=job['observation_question'],用途='补充当前定位；不推断原动作效果。')
+        dynamic.update(历史疑问=job['observation_question'],用途='补充当前定位；不推断原动作效果。')
         manifest=runner.run/'run_manifest.json'
         if manifest.exists():dynamic['目标应用']=json.loads(manifest.read_text()).get('app','')
         q['user_prompt']=q['dynamic_prompt']=json.dumps(dynamic,ensure_ascii=False)

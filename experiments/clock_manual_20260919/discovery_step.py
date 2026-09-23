@@ -53,6 +53,8 @@ def match_context(match):
 
 def prepare(root,records,state,frame):
     reg=registration();locator=reg.sibling('visual_region_locator')
+    if state.get('discovery_completion',{}).get('pending'):
+        return reg.sibling('discovery_completion').supplement(root,records,state,frame)
     focus=state.get('inspection_region') or state.get('working_region')
     plan=locator.plan(records,focus,frame,force_relocate=state.get('discovery_mode')=='relocate',
         required_control=state.get('required_control'),offset=state.get('control_scan',{}).get(focus,0))
@@ -116,7 +118,7 @@ def request_from_run(root, run):
             if v.get('image'):v['image']=str((snapshot/'regions'/rid/v['image']).resolve())
     request=prepare(root,records,state,str(Path(run).resolve()/state['pending_frame']))
     manifest=Path(run)/'run_manifest.json'
-    if state.get('correction_context'):
+    if state.get('correction_context') and not request['discovery_context'].get('completion'):
         dynamic=json.loads(request['user_prompt']);dynamic['待核对问题']=state['correction_context']
         request['user_prompt']=request['dynamic_prompt']=json.dumps(dynamic,ensure_ascii=False,indent=2)
     target=registration().read(manifest).get('app') if manifest.exists() else None
@@ -155,6 +157,7 @@ def await_discovery(run, frame, evidence):
     """Recovery exit: retain work, invalidate old location; register no Regions."""
     if not (Path(run)/frame).is_file():raise ValueError('missing recovery frame')
     def mutate(records,state,snapshot,temp):
+        state.pop('discovery_completion',None)
         state.update(next_action_mode='discover',phase='awaiting_discovery',interactive_regions=[],
                      observation=None,pending_frame=frame,discovery_trigger=evidence,
                      reason='recovery_finished_discovery_required',handoff_summary='已回到目标应用；当前区块身份待发现步确认。')
@@ -164,12 +167,19 @@ def await_discovery(run, frame, evidence):
 def commit(root, run, call_ref):
     reg=registration();run=Path(run).resolve();call=run/'calls'/call_ref
     request,reply=reg.sibling('step_repair').submission(run,call_ref);ctx=request['discovery_context']
+    completion=reg.sibling('discovery_completion')
     contract=schema(root,ctx['mode'],ctx.get('focus') is not None)
+    if ctx.get('completion'):completion.extend_schema(contract)
     jsonschema.validate(reply,contract)
     _,known,current=load(run)
+    batch=current.get('discovery_completion') or {}
+    if call_ref in batch.get('calls',[]):return reg.read(run/'knowledge_current.json')
     if current.get('next_action_mode')!='discover':raise ValueError('not awaiting discovery')
     frame=current['pending_frame']
     if (run/request['screenshots'][0]).resolve()!=(run/frame).resolve():raise ValueError('discovery frame changed')
+    if batch.get('pending') and (completion.fingerprint(run/frame)!=batch['sha256'] or str((run/frame).resolve())!=batch['frame']):
+        raise ValueError('补全截图已变化，不能使用旧回执')
+    if not ctx.get('completion'):batch={}
     exception=reply['foreground'].get('exception','none')
     if exception!='none':
         if reply['regions'] or reply['controls']:raise ValueError('exception observation must not register Regions')
@@ -179,6 +189,8 @@ def commit(root, run, call_ref):
                 handoff_summary=reply['foreground']['description'],
                 observation={'id':'discovery:'+call_ref,'image':frame,'control_refs':[], 'foreground':reply['foreground'],'uncertainties':reply['uncertainties']})
         return publish(run,'exception-'+call_ref,recover)
+    if batch and ctx['mode']=='local' and reply['focus_presence']!='interactive':
+        raise ValueError('局部补全不能静默改变原观察范围；需重新定位')
     if ctx['mode']=='local' and reply['focus_presence']!='interactive':
         def expand(records,state,snapshot,temp):
             if offer_foreground_navigation(records,state,ctx['focus'],reply):return
@@ -187,14 +199,14 @@ def commit(root, run, call_ref):
     request,reply,audit=reg.sibling('region_identity').prepare(run,request,reply)
     ctx=request['discovery_context']
     if audit:reg.write_json(call/'visual_identity.json',{'matches':audit,'effective_candidate':reply})
-    reg.sibling('registration_diagnostics').check('discovery',{**request,'response_schema':contract},reply,known)
+    reply,missing,region_indices,control_indices=completion.prepare_registration(reply,{**request,'response_schema':contract},known,batch,reg.sibling('registration_diagnostics'))
     validate_identity(reply)
     for r in reply['regions']:
         if r['identity']=='same':
             rid=ctx['region_names'].get(r['previous_name'])
             if rid not in known:raise ValueError('unknown candidate Region')
             r['_matched_id']=rid;r['previous_name']=known[rid]['name']
-    if ctx['mode']=='local' and (len(reply['regions'])!=1 or reply['regions'][0].get('_matched_id')!=ctx['focus']):
+    if ctx['mode']=='local' and not (batch and not reply['regions']) and (len(reply['regions'])!=1 or reply['regions'][0].get('_matched_id')!=ctx['focus']):
         raise ValueError('local discovery changed focus; relocate first')
     for c in reply['controls']:
         if not 0<=c['region_index']<len(reply['regions']):raise ValueError('invalid control owner index')
@@ -204,13 +216,42 @@ def commit(root, run, call_ref):
             if cid not in known.get(rid,{}).get('controls',{}):raise ValueError('unknown candidate control')
             c['_matched_id']=cid;c['previous_name']=known[rid]['controls'][cid]['name']
     def mutate(records,state,snapshot,temp):
-        obs='discovery:'+call_ref
+        obs=batch.get('observation','discovery:'+call_ref)
+        retained={rid:deepcopy(records[rid]) for rid in batch.get('regions',[]) if rid in records}
         refs=reg.materialize_regions(records,reply,call_ref,obs,ctx['region_names'])
         reg.save_region_images(records,refs,reply,call_ref,run,frame,snapshot,temp)
+        new_controls=[]
+        for rid in refs:
+            r=records[rid]
+            for c in r['controls'].values():
+                for v in c['observations'][-1:]:
+                    if v['evidence'].get('source_call')==call_ref:
+                        i=int(v['evidence']['source_field'].split('/')[-1]);v['evidence']['source_field']=f'/controls/{control_indices[i]}'
+            r['observations'][-1]['evidence']['source_field']=f"/regions/{region_indices[refs.index(rid)]}"
+            if rid in retained:
+                old=retained[rid]
+                for k,v in old.items():
+                    if k!='controls':r[k]=v
+                for cid,c in old['controls'].items():
+                    if cid in batch.get('controls',[]):r['controls'][cid]=c
+            new_controls.extend(cid for cid,c in r['controls'].items() if c['observations'][-1]['evidence'].get('source_call')==call_ref)
+        refs=list(dict.fromkeys(batch.get('regions',[])+refs))
+        all_controls=list(dict.fromkeys(batch.get('controls',[])+new_controls))
+        if missing or batch:
+            state['discovery_completion']={'frame':str((run/frame).resolve()),'sha256':completion.fingerprint(run/frame),
+                'observation':obs,'regions':refs,'controls':all_controls,'pending':missing,'calls':batch.get('calls',[])+[call_ref],
+                'request':batch.get('request') or request}
+            reg.write_json(temp/'discovery_receipt.json',{'source_call':call_ref,'registered_regions':refs,
+                'registered_controls':all_controls,'pending':missing,'region_source_indices':region_indices,'control_source_indices':control_indices})
+        if missing:
+            state.update(next_action_mode='discover',phase='awaiting_discovery',reason='discovery_partially_registered',
+                interactive_regions=[],observation=None,pending_frame=frame)
+            return
+
         reg.sibling('task_deferral').resume_localized(records,refs,call_ref,foreground=reply['foreground'])
         state.update(source_call=call_ref,interactive_regions=refs,next_action_mode='explore' if refs else 'review_result',
             phase='ready_for_next_action',observation={'id':obs,'image':frame,
-            'control_refs':[cid for rid in refs for cid,c in records[rid]['controls'].items() if c['observations'][-1]['evidence'].get('source_call')==call_ref],
+            'control_refs':all_controls,
             'foreground':reply['foreground'],'uncertainties':reply['uncertainties']})
         state['observation']['scope']=ctx['mode']
         state.pop('discovery_mode',None)

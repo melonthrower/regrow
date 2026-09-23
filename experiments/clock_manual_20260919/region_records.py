@@ -21,6 +21,9 @@ def merge(records,state,sources,target,*,snapshot,rebase,evidence):
     """Caller establishes identity from evidence; this function never guesses it."""
     sources=[s for s in dict.fromkeys(sources) if s!=target]
     if not sources:return
+    merging=set(sources+[target])
+    if any(link.get('region') in merging for rid in merging for link in records[rid].get('distinct_regions',[])):
+        raise ValueError('已观察到行为差异的区块不能仅凭外观重新合并')
     # Work privately so a conflicting task/function cannot leave a partial merge.
     rs,st=deepcopy(records),deepcopy(state);dst=rs[target]
     aliases={s:target for s in sources}
@@ -32,10 +35,14 @@ def merge(records,state,sources,target,*,snapshot,rebase,evidence):
                 if name in values and values[name]!=item:
                     raise ValueError(f'区块合并存在不同的{field}记录：{name}；保留原记录，需先核对')
                 values[name]=item
-        for field in ('observations','transitions','reached_by'):
+        for field in ('observations','transitions','reached_by','distinct_regions'):
             values=dst.setdefault(field,[])
             for item in src.get(field,[]):
                 if item not in values:values.append(item)
+        if src.get('behavior_context'):
+            if dst.get('behavior_context') and dst['behavior_context']!=src['behavior_context']:
+                raise ValueError('行为上下文不同，不能在合并时丢弃已记录差异')
+            dst['behavior_context']=src['behavior_context']
         dst.setdefault('merged_records',[]).extend(src.get('merged_records',[]))
         dst['merged_records'].append({'id':source,'name':src['name'],'evidence':evidence,
             'task_inventory':src.get('task_inventory'),'external_entry_policy':src.get('external_entry_policy')})

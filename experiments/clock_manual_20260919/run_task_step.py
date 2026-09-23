@@ -58,6 +58,8 @@ def build_attempt_update(root,transport,folder):
         '实际入口':'系统返回' if proposal['action']=='back' else owner['name'] if proposal['action'] in ('scroll','wait') else owner['controls'][binding['control_ref']]['name'] if binding.get('control_ref') in owner['controls'] else proposal['target'],
         '动作意图':proposal,'实际动作':receipt.get('executed_steps', [proposal]),'回执':receipt,
         '登记说明':'保留工作区块，按实际前后图登记落点；系统返回属于来源区块，无控件，不为它新建控件。'}
+    from region_behavior_split import history as source_history
+    dynamic['来源区块历史行为比较']=source_history(owner,proposal.get('target',''))
     if binding.get('association'):
         dynamic['控件关联待核对']=binding['association']
         dynamic['登记说明']+=' 本动作已按模型坐标执行，控件身份尚未确认；不要把候选当事实。仍可见的实际控件按普通更新登记名称及点击框，空白关闭不虚构控件。'

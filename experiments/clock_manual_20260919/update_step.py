@@ -41,7 +41,7 @@ def build_update_request(root, dynamic, screenshots):
     parts.append({'path':'发现手册/列表代表项.prompt','text':(pr/'发现手册/列表代表项.prompt').read_text()})
     field=schema['properties']['action_result']
     field['properties']['exception']['enum']=['none','blocking_popup','unexpected_exit','external_app','unclassified']
-    field['required']=list(dict.fromkeys(field['required']+['recovery_handoff']))
+    field['required']=list(dict.fromkeys(field['required']+['recovery_handoff','returns_to_previous']))
     parts.append({'path':'异常处理/异常识别.prompt','text':(pr/'异常处理/异常识别.prompt').read_text()})
     if dynamic.get('本轮探索任务'):
         schema['properties']['task_result']={'type':'object','properties':{'name':{'type':'string'},'status':{'type':'string','enum':['done','pending','blocked']},'evidence':{'type':'string'}},'required':['name','status','evidence'],'additionalProperties':False}
@@ -67,6 +67,9 @@ def build_update_request(root, dynamic, screenshots):
             'required':['name','evidence','findings'],'additionalProperties':False}}
         schema['required'].append('related_task_results')
         parts.append({'path':'任务/同次动作关联结果.prompt','text':(pr/'任务/同次动作关联结果.prompt').read_text()})
+    identity_module=history().sibling('region_behavior_split')
+    identity_module.extend_schema(schema)
+    parts.append({'path':'共享/行为差异分离.prompt','text':(pr/'共享/行为差异分离.prompt').read_text()})
     return {'pipeline_step':'update','role':'observation_update', 'stage':stage['stage'],
             'system_prompt':'\n\n'.join(p['text'] for p in parts),
             'user_prompt':json.dumps(dynamic, ensure_ascii=False, indent=2),

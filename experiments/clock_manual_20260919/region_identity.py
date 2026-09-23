@@ -48,10 +48,12 @@ def normalize(records,snapshot,frame,reply):
     """
     normalized=deepcopy(reply);audit=[]
     if not frame or not Path(frame).is_file() or not reply.get('regions'):return normalized,audit
-    known=list(templates(records,snapshot))
+    # Once behavior disproved sharing, pixels cannot decide these identities.
+    known=[item for item in templates(records,snapshot) if not item[1].get('distinct_regions')]
     if not known:return normalized,audit
     with Image.open(frame) as image:scene=image.convert('RGB')
     for index,proposal in enumerate(normalized['regions']):
+        if proposal.get('name')==(normalized.get('source_region_split') or {}).get('name'):continue
         if proposal.get('previous_name') or not isinstance(proposal.get('bbox'),dict):continue
         box=proposal['bbox']
         if not all(k in box for k in ('left','top','right','bottom')):continue
@@ -98,7 +100,7 @@ def extend_schema(schema,required=False):
     schema['properties']['regions']['items']['properties']['task_review_reason']={'type':'string','description':'仅出现已有任务未覆盖且有信息价值的功能、参数范围、精度或适用约束问题时说明变化；新动作方式本身不构成补查理由；本轮任务对象重新可见、尚未执行或尚待反馈不需要重提任务，填空字符串'}
     if required:
         item=schema['properties']['regions']['items']
-        item['required']=list(dict.fromkeys(item['required']+['task_review_reason']))
+        item['required']=list(dict.fromkeys(item['required']+['task_review_reason','controls_complete']))
     schema['properties']['regions']['items']['properties']['controls_complete']={
         'type':'boolean','description':'本次已列出该区块全部可见控件，非增量、非局部批次；未确认时false'}
     return schema

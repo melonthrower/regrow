@@ -188,15 +188,40 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
         region_changes.append({'region':r['id'],'state':item['state'],'evidence':item['evidence']})
 
 
+    split=reply.get('source_region_split')
+    split_payload=None
+    split_record=None
+    original_source=source
+    if split:
+        if reply['action_result']['exception']!='none' or not edge.get('before_image'):
+            raise ValueError('行为分离需要正常动作结果和真实动作前截图')
+        source,control,split_payload=sibling('region_behavior_split').apply(
+            records,source,split,call_ref,edge['before_observation'],attempt_ref)
+        owner=records[source]
+        split_record=deepcopy(owner)
+        edge.update(source_region=source,source_control=control)
+        for change in region_changes:
+            if change['region']==original_source:change['region']=source
+        # A visible after-frame continuation of the new source updates that
+        # freshly created record, without another visual identity guess.
+        for i,p in enumerate(reply['regions']):
+            if p['name']==split['name']:
+                p['previous_name']=owner['name'];p['_matched_id']=source
+                for c in reply['controls']:
+                    if c['region_index']==i and not c.get('previous_name'):
+                        names=[v['name'] for v in owner['controls'].values()]
+                        if c['name'] in names:c['previous_name']=c['name']
+        if working_ref==original_source:working_ref=source
+
     delta_refs=materialize_regions(records,reply,call_ref,edge['after_observation'],request.get('region_names'))
     visibility=sibling('update_visibility')
     region_refs=visibility.regions(delta_refs,region_changes,reply['action_result']['exception'])
     old_control_refs=visibility.locate_retained(records,[{'region':rid,'state':'changed_interactive'} for rid in region_refs],call_ref,snapshot,
-        run/edge['after_image'] if edge.get('after_image') else None,sibling('image_match')) if region_refs else []
+        run/edge['after_image'] if edge.get('after_image') else None,sibling('image_match'),observation=edge['after_observation']) if region_refs else []
 
     # A fresh model observation may resolve identity, never a nearest-control guess.
     association=deepcopy(binding.get('association'))
-    if coordinate_action and association:
+    if coordinate_action and association and not split:
         matches=[]
         for cid,c in owner['controls'].items():
             if c['name'].casefold()!=association['target'].strip().casefold():continue
@@ -209,13 +234,20 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
             control=matches[0];edge['source_control']=control
             association.update(status='confirmed_by_update',control=control,source_call=call_ref)
     a=rebase(flow.action_record(edge),run,snapshot/f'regions/{source}')
-    if association:a['association']=association
+    if split:
+        a['association']={'status':'confirmed_by_update','source_call':call_ref,
+                          'original_region':original_source,'original_control':binding.get('control_ref'),
+                          'evidence':split['evidence']}
+    elif association:a['association']=association
     a['result']=deepcopy(reply['action_result'])
     a['evidence'].update(result_call=call_ref,before_regions=before['region_refs'])
     a['interactive_regions']=region_refs
     # Replace the entire assessment together, never retain old region_changes
     # under a newer result_call. Prior immutable snapshots retain old assessments.
     a['region_changes']=region_changes
+    if split:
+        for rid,r in records.items():
+            if rid!=source:r['actions'].pop(attempt_ref,None)
     owner['actions'][attempt_ref]=a
     # Re-evaluation replaces the derived edges for this attempt, not its evidence.
     for r in records.values():
@@ -229,8 +261,10 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
                           'relation':'observed_interactive_candidate'}
                 owner['transitions'].append(relation)
                 records[target]['reached_by'].append({'source_region':source,'source_control':control,'attempt':attempt_ref})
-    sibling('region_tasks').settle_task(records[binding.get('task_region',source)],binding,reply,attempt_ref)
-    sibling('related_task_results').apply(owner,binding,reply,attempt_ref,call_ref,request.get('related_task_names',[]),operation=dispatch.get('action',{}).get('action'))
+    if not split:
+        sibling('region_tasks').settle_task(records[binding.get('task_region',source)],binding,reply,attempt_ref)
+    if not split:
+        sibling('related_task_results').apply(owner,binding,reply,attempt_ref,call_ref,request.get('related_task_names',[]),operation=dispatch.get('action',{}).get('action'))
     flow.index_actions(records)
     attach_execution(records,run)
     for region in records.values():
@@ -248,7 +282,8 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
            'execution_status':'not_started',
            'observation':{'id':edge['after_observation'],'image':edge.get('after_image'),
                'control_refs':[cid for ref in region_refs for cid,c in records[ref]['controls'].items()
-                               if c['observations'][-1]['evidence'].get('source_call')==call_ref]+old_control_refs,
+                               if c['observations'][-1]['evidence'].get('source_call')==call_ref
+                               and c['observations'][-1]['evidence'].get('observation')==edge['after_observation']]+old_control_refs,
                'foreground':reply['foreground'],'uncertainties':reply['uncertainties']}}
 
     if old_control_refs:
@@ -267,7 +302,12 @@ def commit_update(root, run, graph_ref, call_ref, attempt_ref):
     snapshot.parent.mkdir(parents=True,exist_ok=True)
     temp=Path(tempfile.mkdtemp(prefix='.pending-',dir=snapshot.parent))
     try:
-        save_region_images(records,delta_refs,reply,call_ref,run,edge.get('after_image'),snapshot,temp)
+        if split_payload:
+            save_region_images({source:split_record},[source],split_payload,call_ref,run,edge['before_image'],snapshot,temp,image_tag=call_ref+'/source')
+            records[source]['observations'][0]=split_record['observations'][0]
+            for cid,c in split_record['controls'].items():
+                records[source]['controls'][cid]['observations'][0]=c['observations'][0]
+        save_region_images(records,delta_refs,reply,call_ref,run,edge.get('after_image'),snapshot,temp,observation=edge['after_observation'])
         sibling('shared_controls').refresh(records)
         for ref,r in records.items():write_json(temp/f'regions/{ref}/region.json',r)
         write_json(temp/'runtime_state.json',state)
@@ -329,7 +369,7 @@ def materialize_regions(records, reply, call_ref, observation, region_names=None
     return region_refs
 
 
-def save_region_images(records, region_refs, reply, call_ref, run, image_ref, snapshot, temp):
+def save_region_images(records, region_refs, reply, call_ref, run, image_ref, snapshot, temp, *, image_tag=None, observation=None):
     # Existing images remain referenced. New reliable boxes are saved below
     # their Region, with source metadata in that same Region JSON.
     def crop(r, name, box):
@@ -340,7 +380,7 @@ def save_region_images(records, region_refs, reply, call_ref, run, image_ref, sn
             xy=[box[k] for k in ('left','top','right','bottom')]
             if not (0<=xy[0]<xy[2]<=image.width and 0<=xy[1]<xy[3]<=image.height):
                 raise ValueError('crop box outside source frame')
-            relative=f'images/{call_ref}/{name}.png';dest=temp/f"regions/{r['id']}"/relative
+            relative=f'images/{image_tag or call_ref}/{name}.png';dest=temp/f"regions/{r['id']}"/relative
             dest.parent.mkdir(parents=True,exist_ok=True);image.crop(xy).save(dest)
         return {'image':relative,'source_image':os.path.relpath(source_image,snapshot/f"regions/{r['id']}"),'source_call':call_ref}
     for ref in region_refs:
@@ -350,7 +390,7 @@ def save_region_images(records, region_refs, reply, call_ref, run, image_ref, sn
         if visual:v.update(image=visual['image'],source_image=visual['source_image'])
         for cid,c in r['controls'].items():
             v=c['observations'][-1]
-            if v['evidence'].get('source_call')==call_ref:
+            if v['evidence'].get('source_call')==call_ref and (observation is None or v['evidence'].get('observation')==observation):
                 proposal=reply['controls'][int(v['evidence']['source_field'].split('/')[-1])]
                 visual=crop(r,cid,proposal['bbox']);icon=crop(r,cid+'_icon',proposal['icon_bbox'])
                 if visual:v.update(image=visual['image'],source_image=visual['source_image'])

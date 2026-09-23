@@ -27,6 +27,9 @@ def candidates(records, rows):
         row=deepcopy(selected[rid]);row.pop('region_ref',None)
         row.update(name=label,description=r.get('description',''),
             controls=[{'name':c['name']} for c in r.get('controls',{}).values()])
+        if r.get('behavior_context'):row['行为适用上下文']=r['behavior_context']
+        if r.get('distinct_regions'):
+            row['不可共享区块']=[records[x['region']]['name'] for x in r['distinct_regions'] if x.get('region') in records]
         if counts[r['name']]>1:row['历史名称']=r['name']
         out.append(row)
     return out,mapping

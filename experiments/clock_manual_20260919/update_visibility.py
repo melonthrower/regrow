@@ -13,7 +13,7 @@ def regions(delta_refs,changes,exception):
         [p['region'] for p in changes if p['state'] in ('retained_interactive','changed_interactive')]))
 
 
-def locate_retained(records,changes,call,snapshot,frame,matcher):
+def locate_retained(records,changes,call,snapshot,frame,matcher,*,observation=None):
     """Relocate old controls in interactive Regions, including partially changed ones."""
     refs=[]
     if not frame or not Path(frame).is_file():return refs
@@ -24,7 +24,7 @@ def locate_retained(records,changes,call,snapshot,frame,matcher):
             observations=control.get('observations',[])
             if not observations:continue
             latest=observations[-1]
-            if latest.get('evidence',{}).get('source_call')==call:continue
+            if latest.get('evidence',{}).get('source_call')==call and (observation is None or latest.get('evidence',{}).get('observation')==observation):continue
             image=latest.get('image')
             if image:
                 path=(snapshot/'regions'/rid/image).resolve()

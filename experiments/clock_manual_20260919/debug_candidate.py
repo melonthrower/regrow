@@ -134,6 +134,34 @@ def luna(request,out,before_request=None):
     finally:transport.requests.post=original
 
 
+def validate_replay_evidence(incident, request):
+    """Preserve original images, or the original text-only function evidence."""
+    incident = Path(incident)
+    frames = request.get('screenshots')
+    if frames:
+        hashes = {hashlib.sha256(p.read_bytes()).digest()
+                  for p in (incident / 'calls').glob('*/frame-*.png')}
+        if any(hashlib.sha256(Path(p).read_bytes()).digest() not in hashes for p in frames):
+            raise ValueError('replay must use incident screenshots')
+        return
+    try:
+        refs = read(incident / 'references.json')
+        run = Path(refs['run'])
+        rid = request['source']['region']
+        region = read(run / refs['snapshot']['snapshot'] / 'regions' / rid / 'region.json')
+        episode = region['registration_gaps']['function_registration']['episode']
+        original = read(run / episode)['request']
+        for value in (original, request):
+            if not (value.get('stage') == value.get('role') == 'function_registration'
+                    and value.get('screenshots') == [] and value.get('image_refs') == []
+                    and value.get('action_ready') is False and value['source']['region'] == rid):
+                raise ValueError('not an original text-only function request')
+        if json.loads(original['user_prompt']) != json.loads(request['user_prompt']):
+            raise ValueError('replay changed historical function evidence')
+    except (OSError, TypeError, KeyError, ValueError) as exc:
+        raise ValueError('missing or changed original text-only evidence: ' + str(exc)) from exc
+
+
 def repair_candidate(source,incident,before_luna=None,stopped=lambda:False):
     source=Path(source);incident=Path(incident);repo=repo_root(Path(__file__).resolve())
     candidate=incident/'candidate';new_source=workspace(repo,source,candidate);before=tree_files(candidate)
@@ -171,8 +199,7 @@ def repair_candidate(source,incident,before_luna=None,stopped=lambda:False):
         q=read(request_path)
         if q!=expected:raise ValueError('replay request was not reproducible')
         # Use evidence frames; do not accept a fabricated demonstration image.
-        evidence_hashes={hashlib.sha256(p.read_bytes()).hexdigest() for p in (incident/'calls').glob('*/frame-*.png')}
-        if not q.get('screenshots') or any(hashlib.sha256(Path(p).read_bytes()).hexdigest() not in evidence_hashes for p in q['screenshots']):raise ValueError('replay must use incident screenshots')
+        validate_replay_evidence(incident,q)
         if stopped():raise RuntimeError('paused before saved-frame validation')
         response=luna(q,incident/'luna',before_luna)
         if stopped():raise RuntimeError('paused before semantic review')

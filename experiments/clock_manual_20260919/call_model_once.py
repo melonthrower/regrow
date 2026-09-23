@@ -10,14 +10,14 @@ from model_reply_parse import parse,ReplyParseError
 call=RUN/'calls'/sys.argv[1];request=json.loads((call/'request.json').read_text())
 def save(p,v):
  with p.open('x') as f:json.dump(v,f,ensure_ascii=False,indent=2)
-cfg=load_explore_api_config(local_explore_api_config_path());agent=transport.OpenAIAPIExplorerAgent(base_url=cfg.base_url,api_key=cfg.api_key,model='gpt-5.6-luna',reasoning_effort='medium',output_root=str(call),timeout=180)
+cfg=load_explore_api_config(local_explore_api_config_path());agent=transport.OpenAIAPIExplorerAgent(base_url=cfg.base_url,api_key=cfg.api_key,model=cfg.model,reasoning_effort='medium',output_root=str(call),timeout=180)
 original=transport.requests.post;count=0
 class NoRetry(BaseException):pass
 def post(*args,**kwargs):
  global count
  if count:raise NoRetry('one request only')
  count+=1;kwargs['json']['max_output_tokens']=6500
- with (RUN/'events.jsonl').open('a') as f:f.write(json.dumps({'type':'model_request_started','call':call.name,'model':'gpt-5.6-luna'})+'\n')
+ with (RUN/'events.jsonl').open('a') as f:f.write(json.dumps({'type':'model_request_started','call':call.name,'model':cfg.model})+'\n')
  start=time.time();response=original(*args,**kwargs);save(call/'http.json',{'status':response.status_code,'seconds':time.time()-start})
  if response.ok:
   body=response.json();save(call/'raw_response.json',body)

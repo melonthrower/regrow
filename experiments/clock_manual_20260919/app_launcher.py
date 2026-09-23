@@ -11,6 +11,14 @@ import time
 import uuid
 
 
+def configured_model():
+    import sys
+    root=str(repository())
+    if root not in sys.path:sys.path.insert(0,root)
+    from gui_rewalk.src.core.explore.api_config import load_explore_api_config, local_explore_api_config_path
+    return load_explore_api_config(local_explore_api_config_path()).model
+
+
 def repository():
     return next(p for p in Path(__file__).resolve().parents if (p/'gui_rewalk').is_dir() and (p/'tools/android_web_mirror.py').is_file())
 
@@ -29,7 +37,7 @@ def create_run(parent,package,name,device,frame):
     shutil.copy2(Path(__file__).with_name('call_model_once.py'),run/'call_once.py')
     write(run/'run_manifest.json',{'record_type':'program_run_metadata','app':package,'app_name':name,'device':device,
         'created_utc':datetime.now(timezone.utc).isoformat(),'actual_model_calls':0,'actual_gui_actions':0,
-        'model_planned':'gpt-5.6-luna','framework_source':str(Path(__file__).resolve().parent),'run_directory':str(run.resolve()),'app_data_reset':False})
+        'model_planned':configured_model(),'framework_source':str(Path(__file__).resolve().parent),'run_directory':str(run.resolve()),'app_data_reset':False})
     write(run/'knowledge_snapshots/initial/runtime_state.json',{'working_region':None,'interactive_regions':[],
         'next_action_mode':'discover','phase':'awaiting_discovery','observation':None,'pending_frame':'screenshots/initial.png'})
     write(run/'knowledge_snapshots/initial/source.json',{'record_format':'region_image_knowledge','stage':'empty_initialization'})

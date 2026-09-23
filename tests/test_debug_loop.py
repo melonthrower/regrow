@@ -204,3 +204,63 @@ def test_apps_without_graph_remain_visible_in_queue_summary(tmp_path):
     status=json.loads((sup.out/'status.json').read_text())
     assert status['counts']=={'no_graph':1}
     assert status['apps'][0]['key']=='missing'
+
+
+def test_error_explanation_does_not_reset_attempt_identity():
+    assert fingerprint({'kind':'framework','stage':'recovery_action','error':'窗口消失'})==fingerprint({'kind':'framework','stage':'recovery_action','error':'应用窗口无法恢复'})
+    assert fingerprint({'kind':'framework','stage':'action'})!=fingerprint({'kind':'framework','stage':'update'})
+
+
+def test_progress_loads_selected_candidate(tmp_path):
+    from debug_loop import freeze
+    source=freeze(ROOT,tmp_path/'candidate')
+    (source/'debug_progress.py').write_text("def graph_summary(run,source):\n return {'complete':False,'progress_key':'candidate-behavior'}\n")
+    assert graph_summary(tmp_path,source)['progress_key']=='candidate-behavior'
+
+
+def test_review_validity_counts_as_progress(tmp_path,monkeypatch):
+    import debug_progress
+    from types import SimpleNamespace
+    run,s,r=seed(tmp_path);valid=[False]
+    coverage=lambda r:{'pending':[],'blocked':[],'complete':True,'inventory_complete':True}
+    monkeypatch.setattr(debug_progress,'helper',lambda source,name:SimpleNamespace(coverage=coverage) if name=='region_tasks' else SimpleNamespace(review_current=lambda *args:valid[0]))
+    before=debug_progress.graph_summary(run)
+    valid[0]=True
+    after=debug_progress.graph_summary(run)
+    assert before['progress_key']!=after['progress_key']
+    assert after['progress_key']==debug_progress.graph_summary(run)['progress_key']
+
+
+def test_resume_preserves_old_wording_attempts(tmp_path):
+    out=tmp_path/'out';write(out/'status.json',{'apps':[{'key':'app','run':str(tmp_path),'status':'queued','failures':{'old1':2,'old2':1}}]})
+    issue={'kind':'framework','stage':'recovery_action','error':'one description'}
+    for key in ('old1','old2'):write(out/'issues/app'/key/'attempt-01/issue.json',issue)
+    sup=Supervisor(out,[])
+    assert sup.apps[0]['failures']=={fingerprint(issue):3}
+    sup.save()
+    assert Supervisor(out,[]).apps[0]['failures']=={fingerprint(issue):3}
+
+
+def test_old_source_without_progress_module_resumes(tmp_path):
+    from debug_loop import freeze
+    run,s,r=seed(tmp_path);source=freeze(ROOT,tmp_path/'old')
+    (source/'debug_progress.py').unlink()
+    assert graph_summary(run,source)==graph_summary(run,ROOT)
+
+
+def test_candidate_hash_change_alone_is_not_live_progress(tmp_path,monkeypatch):
+    import debug_loop
+    from debug_loop import freeze
+    run,s,r=seed(tmp_path);source=freeze(ROOT,tmp_path/'candidate')
+    sup=Supervisor(tmp_path/'out',[],ROOT);app={'key':'a','run':str(run),'source':str(ROOT),'failures':{}}
+    folder=tmp_path/'issue';folder.mkdir()
+    monkeypatch.setattr(sup,'evidence',lambda *args:folder)
+    monkeypatch.setattr(debug_loop,'graph_summary',lambda run,src:{'complete':False,'progress_key':'new' if str(src)==str(source) else 'old'})
+    n=[0]
+    def step(*args):
+        n[0]+=1
+        return {'kind':'framework','reason':'stalled','error':'stalled','stage':'stagnation','exit_code':0} if n[0]==1 else {'kind':'continue','reason':'updated','exit_code':0}
+    monkeypatch.setattr(sup,'run_round',step)
+    sup.tick(app,lambda *args:{'accepted':True,'source':str(source),'source_hash':source_hash(source)})
+    assert app['source']==str(ROOT)
+    assert not json.loads((folder/'live_trial.json').read_text())['accepted']

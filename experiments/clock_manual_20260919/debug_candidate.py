@@ -72,6 +72,8 @@ def reader_paths(changed):
 def assert_scope(before,after):
     changed={p for p in set(before)|set(after) if before.get(p)!=after.get(p)}
     for p in changed:
+        if p in (str(REL/'debug_loop.py'),str(REL/'debug_candidate.py')):
+            raise ValueError('supervisor changes require explicit restart; repair graph progress in debug_progress.py')
         allowed=(p.startswith(str(REL)+'/') and Path(p).suffix in ('.py','.md','.prompt','.schema','.json')) or (p.startswith('tests/test_debug_regression_') and p.endswith('.py') and p not in before) or p.startswith('replay/')
         if not allowed:raise ValueError('candidate changed outside repair scope: '+p)
         if p in before and p not in after:raise ValueError('candidate deleted existing file: '+p)
@@ -98,6 +100,8 @@ def retry_http(send,before_attempt,pause=time.sleep):
 
 def luna(request,out,before_request=None):
     """Real saved-frame model call, no action tool and no GUI dispatch."""
+    repository=str(repo_root(Path(__file__).resolve()))
+    if repository not in sys.path:sys.path.insert(0,repository)
     from gui_rewalk.src.core.explore import agent as transport
     from gui_rewalk.src.core.explore.api_config import load_explore_api_config,local_explore_api_config_path
     from model_reply_parse import parse

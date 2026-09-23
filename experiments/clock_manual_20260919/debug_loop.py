@@ -37,25 +37,8 @@ def helper(root,name):
 
 
 def graph_summary(run,source=ROOT):
-    run=Path(run);pointer=read(run/'knowledge_current.json',{})
-    if not pointer:return {'complete':False,'regions':0,'done':0,'pending':0,'blocked':0,'gaps':['no_graph']}
-    base=run/pointer['snapshot'];records={p.parent.name:read(p) for p in (base/'regions').glob('*/region.json')}
-    tasks=helper(source,'region_tasks');functions=helper(source,'region_functions')
-    result={'regions':len(records),'done':0,'pending':0,'blocked':0,'gaps':[]}
-    for rid,r in records.items():
-        c=tasks.coverage(r);result['pending']+=len(c['pending']);result['blocked']+=len(c['blocked'])
-        functional=functions.review_current(r,records)
-        if c['complete'] and functional and not r.get('registration_gaps'):result['done']+=1
-        else:result['gaps'].append({'region':rid,'inventory':c['inventory_complete'],'functions':functional,'registration_gaps':r.get('registration_gaps',{})})
-    unsettled=[p for p in ('execution_pending.json','pending_step.json','ownership_review.json') if (run/p).exists()]
-    state=read(base/'runtime_state.json',{})
-    if state.get('next_action_mode') in ('recover','recover_scope','review_result','discover'):unsettled.append(state['next_action_mode'])
-    result['unsettled']=unsettled
-    result['complete']=bool(records) and result['done']==len(records) and not unsettled
-    # Ignore observation IDs, descriptions and repeat screenshots as progress.
-    semantic={rid:{'controls':sorted(r.get('controls',{})),'tasks':{n:{k:t.get(k) for k in ('status','handling')} for n,t in r.get('tasks',{}).items()},'functions':sorted(r.get('functions',{})),'transitions':[{k:t.get(k) for k in ('source_control','action','target_region','destination','returns_to_previous')} for t in r.get('transitions',[])],'inventory':r.get('task_inventory',{}).get('inventory')} for rid,r in records.items()}
-    result['progress_key']=hashlib.sha256(json.dumps(semantic,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
-    return result
+    module_source=source if (Path(source)/'debug_progress.py').exists() else ROOT
+    return helper(module_source,'debug_progress').graph_summary(run,source)
 
 
 def classify(session,result,http_status,device_error=False):
@@ -71,7 +54,7 @@ def classify(session,result,http_status,device_error=False):
 
 
 def fingerprint(issue):
-    return hashlib.sha256(json.dumps({k:issue.get(k) for k in ('kind','stage','error')},sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:20]
+    return hashlib.sha256(json.dumps({k:issue.get(k) for k in ('kind','stage')},sort_keys=True,ensure_ascii=False).encode()).hexdigest()[:20]
 
 
 def device_key(run):
@@ -127,6 +110,14 @@ class Supervisor:
         if prior and not (self.out/'STOP').exists():
             for app in self.apps:
                 if app.get('status')=='paused' and app.get('pause_reason')=='user':app['status']='queued'
+        # Preserve already spent attempts when resuming pre-normalization runs.
+        for app in self.apps:
+            merged={}
+            for key,count in app.get('failures',{}).items():
+                evidence=sorted((self.out/'issues'/app['key']/key).glob('attempt-*/issue.json'))
+                canonical=fingerprint(read(evidence[-1])) if evidence else key
+                merged[canonical]=merged.get(canonical,0)+count
+            app['failures']=merged
         self.repair_lock=threading.Lock();self.save_lock=threading.RLock()
         self.save()
 
@@ -275,11 +266,12 @@ class Supervisor:
                         old=app['source'];accepted=False
                         app.setdefault('tried_versions',[]).append(candidate['source_hash'])
                         try:
+                            trial_before=graph_summary(app['run'],candidate['source'])
                             trial=self.run_round(app,candidate['source'])
                             trial_graph=graph_summary(app['run'],candidate['source'])
                             settled=not any((Path(app['run'])/name).exists() for name in ('pending_step.json','execution_pending.json','ownership_review.json'))
                             accepted=settled and trial.get('reason')!='repair_pending' and trial['exit_code']==0 and (trial['kind']=='continue' or trial['kind']=='schedule' and trial_graph['complete'])
-                            if issue['stage']=='stagnation' and trial_graph.get('progress_key')==app.get('progress_key'):accepted=False
+                            if issue['stage']=='stagnation' and trial_graph.get('progress_key')==trial_before.get('progress_key'):accepted=False
                             write(folder/'live_trial.json',{'issue':trial,'accepted':accepted,'graph':trial_graph})
                             if accepted:
                                 self.promote(app,candidate);self.cache_version(old,signature,candidate);app['stagnant']=0;self.notify(app,'version_accepted',candidate)

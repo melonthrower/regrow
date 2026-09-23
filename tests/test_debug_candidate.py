@@ -69,3 +69,11 @@ def test_service_rejection_not_retried():
 def test_blind_reader_does_not_receive_developer_notes():
     paths=[str(d.REL/'ownership_review.py'),'tests/test_debug_regression_x.py','replay/build.py','replay/request.json','replay/README.md','replay/implementation.diff']
     assert d.reader_paths(paths)==paths[:4]
+
+
+def test_supervisor_self_edit_cannot_be_silently_promoted():
+    from debug_candidate import assert_scope,REL
+    import pytest
+    name=str(REL/'debug_loop.py')
+    with pytest.raises(ValueError,match='explicit restart'):
+        assert_scope({name:'before'},{name:'after'})

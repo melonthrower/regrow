@@ -27,3 +27,5 @@
 | unclassified | 确有阻塞但证据不足以归类，具体说明缺口 |
 
 正常的参数选择器、编辑对话框仍是功能区块，不算异常。发生异常时regions和controls留空；在recovery_handoff写明需恢复什么及未确认事项，供恢复步骤参考。本轮不恢复、不重试、不把空清单算作探索完成。无异常时recovery_handoff可为空字符串。
+
+正例：目标应用上方出现“System UI isn’t responding”或其他组件无响应提示，先报告blocking_popup，regions/controls留空，交恢复流程。反例：把系统提示作为目标应用的新区块，或把点击Wait登记为业务任务的前置条件。

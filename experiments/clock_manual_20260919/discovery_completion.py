@@ -19,8 +19,13 @@ def retrieve(records, queries, limit=5):
     for q in queries:
         query=q.get('previous_name') or q.get('name','')
         exact=[rid for rid,r in records.items() if query and query.casefold()==r['name'].casefold()]
-        if exact:
-            for rid in exact:scores[rid]=10
+        evidence=' '.join(q.get(k,'') or '' for k in ('identity_evidence','uncertainty','description')).casefold()
+        mentions=[(rid,m.start(),m.end()) for rid,r in records.items() if r['name']
+                  for m in re.finditer(r'(?<![a-z0-9])'+re.escape(r['name'].casefold())+r'(?![a-z0-9])',evidence)]
+        # A shorter name embedded in a longer named candidate is not another mention.
+        named=[rid for rid,start,end in mentions if not any(a<=start and end<=b and (a,b)!=(start,end) for _,a,b in mentions)]
+        if exact or named:
+            for rid in exact+named:scores[rid]=10
             continue
         a=tokens(query+' '+q.get('description','')+' '+q.get('icon_appearance',''))
         for rid,r in records.items():
@@ -127,10 +132,10 @@ def supplement(root,records,state,frame):
     ctx['region_names']=names
     ctx['completion']=True
     # Control identity stays scoped to the original local owner.
-    focus=ctx.get('focus');ctx['control_names']={}
+    focus=ctx.get('focus');prior_controls=list(ctx.get('control_names',{}).values());ctx['control_names']={}
     controls=records.get(focus,{}).get('controls',{}) if ctx['mode']=='local' else {}
     selected=retrieve({k:{'name':c['name'],'description':' '.join(v.get('icon_description','') for v in c.get('observations',[])[-1:])} for k,c in controls.items()},queries)
-    selected=list(dict.fromkeys(selected+[k for k in batch['controls'] if k in controls]))
+    selected=list(dict.fromkeys(selected+[k for k in prior_controls+batch['controls'] if k in controls]))
     for cid in selected:
         c=controls[cid]
         label=c['name'];n=1

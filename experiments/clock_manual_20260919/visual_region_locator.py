@@ -5,6 +5,8 @@ import importlib.util
 ANCHORS=3
 CONTROL_BATCH=8
 CANDIDATES=8
+import identity_templates as templates
+
 
 def matcher():
  s=importlib.util.spec_from_file_location('local_image_match',Path(__file__).with_name('image_match.py'))
@@ -24,7 +26,7 @@ def matcher():
  return locate
 
 def image(item):
- return next((v['image'] for v in reversed(item['observations']) if v.get('image')),None)
+ return templates.image(item)
 
 def plan(records,focus,frame,*,force_relocate=False,required_control=None,offset=0,locate=None):
  locate=locate or matcher();cache={};attempts=[]

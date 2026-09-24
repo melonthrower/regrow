@@ -26,7 +26,7 @@ def setup(tmp_path,monkeypatch):
     from PIL import Image
     for name in ['old_before','old_after','control','current']:
         Image.new('RGB',(100,100)).save(run/(name+'.png'))
-    records={'a':{'controls':{'c':{'name':'Menu','observations':[{'image':str(run/'control.png'),'bbox':{'left':0,'top':0,'right':100,'bottom':100},'click_bbox':{'left':0,'top':0,'right':100,'bottom':100}}]}},
+    records={'a':{'controls':{'c':{'name':'Menu','observations':[{'image_quality':'clear','image_quality_reason':'unobscured synthetic fixture','image':str(run/'control.png'),'bbox':{'left':0,'top':0,'right':100,'bottom':100},'click_bbox':{'left':0,'top':0,'right':100,'bottom':100}}]}},
         'actions':{'old':{'evidence':{'before_image':str(run/'old_before.png'),'after_image':str(run/'old_after.png')},'interactive_regions':['b']} }},
         'b':{'controls':{},'actions':{}}}
     state={'working_region':'b','next_action_mode':'explore','interactive_regions':['a'],'observation':{'id':'old','control_refs':['c']}}

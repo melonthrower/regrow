@@ -10,7 +10,7 @@ def fixture(tmp_path):
  template=Image.new('RGB',(90,40),'white');d=ImageDraw.Draw(template);d.text((5,10),'Search city',fill='black');d.line((3,3,80,30),fill='black',width=2)
  scene=Image.new('RGB',(240,220),'white');scene.paste(template,(20,20));scene.paste(template,(110,150))
  a=tmp_path/'template.png';b=tmp_path/'frame.png';template.save(a);scene.save(b)
- q={'source':{'region':'r','observation':'o'},'image_refs':[str(b)],'screenshots':[str(b)],'backend_candidates':[{'id':'c','name':'Search city','icon_description':'top input','image':str(a)}]}
+ q={'source':{'region':'r','observation':'o'},'image_refs':[str(b)],'screenshots':[str(b)],'backend_candidates':[{'image_quality':'clear','image_quality_reason':'unobscured synthetic fixture','id':'c','name':'Search city','icon_description':'top input','image':str(a)}]}
  return q,{'action':'click','target':'Search city','x':50,'y':40,'reason':'顶部输入框'}
 
 def test_candidates_require_explicit_disclosure_and_bounded_choice(tmp_path):

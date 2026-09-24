@@ -6,6 +6,8 @@ from visual_backtrack import choose_position
 from visual_choices import click_box
 from PIL import Image
 
+import identity_templates as templates
+
 
 def context(snapshot,records,binding,request):
     """One known click edge plus a previously successful input; no inferred routes."""
@@ -14,9 +16,9 @@ def context(snapshot,records,binding,request):
     def target(region,control,observation,frame):
         r=records[region]
         def observation_image(rows):
-            matches=[o for o in rows if o.get('evidence',{}).get('observation')==observation and o.get('image')]
+            matches=[o for o in rows if o.get('evidence',{}).get('observation')==observation and templates.usable(o)]
             return str((snapshot/'regions'/region/matches[-1]['image']).resolve()) if matches else None
-        row=next((o for o in reversed(r['controls'][control]['observations']) if o.get('evidence',{}).get('observation')==observation and o.get('image')), {})
+        row=next((o for o in reversed(r['controls'][control]['observations']) if o.get('evidence',{}).get('observation')==observation and templates.usable(o)), {})
         return {**{k:row[k] for k in ('bbox','click_bbox') if k in row},'region':region,'control':control,'name':r['controls'][control]['name'],
                 'region_image':observation_image(r['observations']),
                 'image':observation_image(r['controls'][control]['observations']), 'frame':str(frame)}

@@ -12,7 +12,7 @@ def load():
 def fixture():
     m=load(); records={r:m.new_region(r,n) for r,n in [('main','主体'),('middle','中间区'),('menu','菜单')]}
     for r in records.values():
-        r['controls']['open']={'name':'打开'+r['name'],'observations':[{'image':'crop.png','icon_description':'三个圆点','evidence':{'observation':'now'}}], 'action_refs':[]}
+        r['controls']['open']={'name':'打开'+r['name'],'observations':[{'image_quality':'clear','image_quality_reason':'unobscured synthetic fixture','image':'crop.png','icon_description':'三个圆点','evidence':{'observation':'now'}}], 'action_refs':[]}
     def edge(source,target,attempt):
         records[source]['actions'][attempt]={'control':'open','operation':'tap','delivery':'executed_receipt_zero','result':{'exception':'none'},'evidence':{}}
         records[source]['transitions'].append({'source_control':'open','target_region':target,'attempt':attempt})

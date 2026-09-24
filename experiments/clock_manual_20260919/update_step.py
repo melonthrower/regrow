@@ -6,6 +6,8 @@ import jsonschema
 
 import importlib.util
 from pathlib import Path
+import identity_templates as templates
+
 
 def history():
     spec=importlib.util.spec_from_file_location('history_context',Path(__file__).with_name('history_context.py'))
@@ -24,6 +26,8 @@ def build_update_request(root, dynamic, screenshots):
     stage = json.loads((pr / '流程/03_结果核对.json').read_text())
     parts = [{'path':p, 'text':(pr / p).read_text()} for p in stage['parts']]
     schema=json.loads((pr / stage['schema']).read_text())
+    templates.extend_schema(schema)
+    parts.append({'path':'共享/身份图准入.prompt','text':(pr/'共享/身份图准入.prompt').read_text()})
     names=[r['name'] for r in dynamic.get('已知区块',[])]
     if names and len(names)==len(set(names)):
         field=schema['properties']['previous_regions']['items']['properties']['name']

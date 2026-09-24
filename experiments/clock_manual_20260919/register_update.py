@@ -15,6 +15,8 @@ import shutil
 import tempfile
 import sys
 
+import identity_templates as templates
+
 
 def sibling(name):
     key='stepwise_transaction_'+str(Path(__file__).parent.resolve())
@@ -386,18 +388,20 @@ def save_region_images(records, region_refs, reply, call_ref, run, image_ref, sn
     for ref in region_refs:
         r=records[ref];v=r['observations'][-1]
         proposal=reply['regions'][int(v['evidence']['source_field'].split('/')[-1])]
-        visual=crop(r,'region',proposal['bbox'])
+        v['source_image']=os.path.relpath(run/image_ref,snapshot/f"regions/{r['id']}")
+        visual=crop(r,'region',templates.admitted_box(proposal))
         if visual:v.update(image=visual['image'],source_image=visual['source_image'])
         for cid,c in r['controls'].items():
             v=c['observations'][-1]
             if v['evidence'].get('source_call')==call_ref and (observation is None or v['evidence'].get('observation')==observation):
                 proposal=reply['controls'][int(v['evidence']['source_field'].split('/')[-1])]
-                visual=crop(r,cid,proposal['bbox']);icon=crop(r,cid+'_icon',proposal['icon_bbox'])
+                v['source_image']=os.path.relpath(run/image_ref,snapshot/f"regions/{r['id']}")
+                visual=crop(r,cid,templates.admitted_box(proposal));icon=crop(r,cid+'_icon',templates.admitted_box(proposal,'icon_bbox'))
                 if visual:v.update(image=visual['image'],source_image=visual['source_image'])
                 if icon:v.update(icon_image=icon['image'],source_image=icon['source_image'])
                 if 'click_bbox' in proposal:
                     click=crop(r,cid+'_click',proposal['click_bbox'])
-                    v.update(bbox=deepcopy(proposal['bbox']),click_bbox=deepcopy(proposal['click_bbox']),
+                    v.update(bbox=deepcopy(templates.admitted_box(proposal)),click_bbox=deepcopy(proposal['click_bbox']),
                              click_image=click['image'] if click else None)
 
 

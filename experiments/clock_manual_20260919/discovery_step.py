@@ -12,6 +12,8 @@ import shutil
 import tempfile
 import jsonschema
 
+import identity_templates as templates
+
 
 def registration():
     import importlib.util
@@ -21,6 +23,7 @@ def registration():
 
 def schema(root,mode,focus_present=True):
     value=json.loads((Path(root)/'遍历prompt/输出格式/首屏观察.schema').read_text())
+    templates.extend_schema(value)
     for key in ('regions','controls'):
         item=value['properties'][key]['items']
         item['properties'].update(previous_name={'type':['string','null']},identity={'type':'string','enum':['same','new','uncertain']},identity_evidence={'type':'string'})
@@ -83,7 +86,7 @@ def prepare(root,records,state,frame):
     pr=Path(root)/'遍历prompt'
     files=['任务/工作区块定位.prompt' if plan['mode']=='local' else '任务/当前区块重定位.prompt',
            '发现手册/前景与区块.prompt','发现手册/交互控件范围.prompt','发现手册/列表代表项.prompt','发现手册/身份核对.prompt',
-           '发现手册/证据与坐标.prompt','发现手册/输出填写.prompt','共享/区块身份复用.prompt','任务/新操作方式检查.prompt']
+           '共享/身份图准入.prompt','发现手册/证据与坐标.prompt','发现手册/输出填写.prompt','共享/区块身份复用.prompt','任务/新操作方式检查.prompt']
     parts=[{'path':f,'text':(pr/f).read_text()} for f in files]
     dynamic={'待继续的工作区块':records.get(state.get('working_region'),{}).get('name'),
              '本轮定位区块':records.get(focus,{}).get('name'),'程序匹配候选':candidates,'本轮局部控件':controls,
@@ -381,7 +384,7 @@ def locate_task_control(run,q,frame):
     if rid not in state.get('interactive_regions',[]):return False
     if any(c.get('id')==cid for c in q.get('backend_candidates',[])):return False
     control=records.get(rid,{}).get('controls',{}).get(cid,{})
-    row=next((x for x in reversed(control.get('observations',[])) if x.get('image')),None)
+    row=templates.latest(control)
     if not row:return False
     path=(snapshot/'regions'/rid/row['image']).resolve()
     if not path.is_file():return False

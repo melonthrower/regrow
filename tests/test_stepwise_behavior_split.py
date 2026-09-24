@@ -95,9 +95,9 @@ def test_update_registers_split_source_and_actual_edge(tmp_path,source_still_vis
     Image.new('RGB', (80, 60), 'blue').save(run/'after.png')
     graph['action_edges'][0].update(before_image='before.png', after_image='after.png')
     box = dict(left=0, top=0, right=40, bottom=30)
-    region = dict(name='B toolbar', previous_name='', parent_index=None,
+    region = dict(image_quality='clear', image_quality_reason='unobscured fixture', name='B toolbar', previous_name='', parent_index=None,
                   description='B context', bbox=box, controls_complete=True)
-    control = dict(name='Add B', previous_name='', region_index=0, bbox=box, icon_bbox=None)
+    control = dict(image_quality='clear', icon_quality='uncertain', image_quality_reason='unobscured fixture; no icon crop', name='Add B', previous_name='', region_index=0, bbox=box, icon_bbox=None)
     reply['source_region_split'] = dict(name='B toolbar', description='B context',
         context='B tab', original_context='A tab', evidence='different editor',
         region=region, controls=[control], acted_control='Add B')

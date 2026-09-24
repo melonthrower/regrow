@@ -1,6 +1,8 @@
 """Combine observed unchanged Regions with deltas; old crops remain historical."""
 from pathlib import Path
 
+import identity_templates as templates
+
 
 def has_interactive(reply):
     return bool(reply['regions'] or any(p['state'] in ('retained_interactive','changed_interactive') for p in reply['previous_regions']))
@@ -25,7 +27,7 @@ def locate_retained(records,changes,call,snapshot,frame,matcher,*,observation=No
             if not observations:continue
             latest=observations[-1]
             if latest.get('evidence',{}).get('source_call')==call and (observation is None or latest.get('evidence',{}).get('observation')==observation):continue
-            image=latest.get('image')
+            image=templates.image(control)
             if image:
                 path=(snapshot/'regions'/rid/image).resolve()
                 if path.is_file() and matcher.locate(str(path),str(frame))['accepted']:refs.append(cid)

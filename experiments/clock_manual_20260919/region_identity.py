@@ -6,6 +6,8 @@ import hashlib
 import numpy as np
 from PIL import Image
 
+import identity_templates as image_policy
+
 
 def matcher():
     spec=importlib.util.spec_from_file_location('update_image_match',Path(__file__).with_name('image_match.py'))
@@ -17,8 +19,8 @@ def templates(records,snapshot,skip=()):
         seen=set();seen_pixels=set()
         for observation in reversed(region.get('observations',[])):
             if rid in skip:break
-            path=observation.get('image')
-            if not path:continue
+            if not image_policy.usable(observation):continue
+            path=observation['image']
             path=(Path(snapshot)/'regions'/rid/path).resolve()
             if path in seen or not path.is_file():continue
             seen.add(path)
@@ -54,7 +56,7 @@ def normalize(records,snapshot,frame,reply):
     with Image.open(frame) as image:scene=image.convert('RGB')
     for index,proposal in enumerate(normalized['regions']):
         if proposal.get('name')==(normalized.get('source_region_split') or {}).get('name'):continue
-        if proposal.get('previous_name') or not isinstance(proposal.get('bbox'),dict):continue
+        if proposal.get('previous_name') or not isinstance(image_policy.admitted_box(proposal),dict):continue
         box=proposal['bbox']
         if not all(k in box for k in ('left','top','right','bottom')):continue
         crop=np.asarray(scene.crop(tuple(box[k] for k in ('left','top','right','bottom'))))
@@ -145,8 +147,8 @@ def control_matches(records,snapshot,known,crop,proposal,controls,index):
         for control in current:
             c,obs=next((c,o) for c,o in old if signature(c,o)==signature(control))
             old_path=Path(snapshot)/'regions'/rid/obs.get('image','')
-            current_box=control.get('bbox')
-            if not old_path.is_file() or not current_box:consistent=False;break
+            current_box=image_policy.admitted_box(control)
+            if not image_policy.usable(obs) or not old_path.is_file() or not current_box:consistent=False;break
             with Image.open(old_path) as image:template=np.asarray(image.convert('RGB'))
             position=match._search(template,pixels)
             if not position.get('accepted'):consistent=False;break

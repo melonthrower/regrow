@@ -13,8 +13,8 @@ def control_case(tmp_path):
     region['controls']={};reply['controls']=[];reply['regions'][0]['controls_complete']=True
     for i,(name,t,b) in enumerate([('Settings',10,30),('Help',45,65)]):
         path=tmp_path/f'control{i}.png';Image.fromarray(pixels[t:b,10:80]).save(path)
-        region['controls'][f'c{i}']={'name':name,'observations':[{'text':name,'icon_description':'','image':str(path),'evidence':{'source_call':'old'}}]}
-        reply['controls'].append({'name':name,'text':name,'icon_appearance':'','region_index':0,'previous_name':'',
+        region['controls'][f'c{i}']={'name':name,'observations':[{'image_quality':'clear','image_quality_reason':'unobscured synthetic fixture','text':name,'icon_description':'','image':str(path),'evidence':{'source_call':'old'}}]}
+        reply['controls'].append({'image_quality':'clear','image_quality_reason':'unobscured synthetic fixture','name':name,'text':name,'icon_appearance':'','region_index':0,'previous_name':'',
             'bbox':{'left':180,'top':140+t,'right':250,'bottom':140+b}})
     with Image.open(tmp_path/'after.png') as image:frame=np.array(image)
     frame[141,171]=255-frame[141,171] # region not pixel-identical; control identities unchanged

@@ -5,7 +5,7 @@ def mod(name):
  s=importlib.util.spec_from_file_location(name,ROOT/(name+'.py'));m=importlib.util.module_from_spec(s);s.loader.exec_module(m);return m
 
 def records(n=30):
- return {f'r{i}':{'name':f'Region{i}','description':'content','observations':[{'image':f'region{i}.png'}], 'controls':{f'c{j}':{'name':f'Control{j}','observations':[{'image':f'c{i}-{j}.png'}]} for j in range(100)}} for i in range(n)}
+ return {f'r{i}':{'name':f'Region{i}','description':'content','observations':[{'image_quality':'clear','image_quality_reason':'unobscured synthetic fixture','image':f'region{i}.png'}], 'controls':{f'c{j}':{'name':f'Control{j}','observations':[{'image_quality':'clear','image_quality_reason':'unobscured synthetic fixture','image':f'c{i}-{j}.png'}]} for j in range(100)}} for i in range(n)}
 
 def test_local_does_not_scan_other_regions_or_all_controls():
  m=mod('visual_region_locator');calls=[]

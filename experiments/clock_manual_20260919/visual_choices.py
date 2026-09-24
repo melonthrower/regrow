@@ -2,6 +2,7 @@
 from copy import deepcopy
 from pathlib import Path
 import importlib.util
+import identity_templates as templates
 
 
 def matcher():
@@ -25,9 +26,10 @@ def click_box(control, identity_box):
 
 def match_control(control, frame):
     """Match a control inside its visually confirmed owning Region when available."""
+    if not templates.usable(control):return {'accepted':False,'box':None,'candidates':[],'reason':'identity template not admitted'}
     m=matcher();hit=m.locate(control['image'],frame)
-    region=Path(control['image']).with_name('region.png')
-    if region.is_file():
+    region=control.get('region_image')
+    if region and Path(region).is_file():
         owner=m.locate(str(region),frame)
         if owner.get('accepted'):
             left,top,right,bottom=owner['box']

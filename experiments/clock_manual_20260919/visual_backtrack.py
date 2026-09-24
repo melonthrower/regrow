@@ -11,6 +11,8 @@ from visual_choices import click_box
 import progress
 from register_update import read, write_json
 
+import identity_templates as templates
+
 
 def same_surface(reference, frame):
     """Require whole historical surface, not one familiar icon behind an overlay."""
@@ -58,7 +60,7 @@ def confirm_regions(snapshot,records,refs,observation,frame):
     confirmed=[]
     for rid in refs:
         row=next((v for v in reversed(records.get(rid,{}).get('observations',[]))
-                  if v.get('image') and v.get('evidence',{}).get('observation')==observation),None)
+                  if templates.usable(v) and v.get('evidence',{}).get('observation')==observation),None)
         if not row:continue
         try:
             hit=image_match.locate((snapshot/'regions'/rid/row['image']).resolve(),frame)
@@ -103,7 +105,7 @@ def shortcut_match(snapshot,records,state,edge,frame):
     def path(value):return (snapshot/'regions'/source/value).resolve()
     before=path(before)
     row=next((v for v in reversed(r['controls'][cid]['observations'])
-              if v.get('image') and v.get('evidence',{}).get('observation')==evidence.get('before_observation')),None)
+              if templates.usable(v) and v.get('evidence',{}).get('observation')==evidence.get('before_observation')),None)
     if not row:return None
     box=click_box(row,locate_control(path(row['image']),before,frame))
     if box is None:return None
@@ -117,7 +119,7 @@ def shortcut_match(snapshot,records,state,edge,frame):
             and same_surface(observed_frame,frame)):
         return {'box':box,'basis':'current_observed_surface_and_control','image':str(path(row['image'])),**{k:row[k] for k in ('bbox','click_bbox') if k in row}}
     region=next((v for v in reversed(r.get('observations',[]))
-                 if v.get('image') and v.get('evidence',{}).get('observation')==evidence.get('before_observation')),None)
+                 if templates.usable(v) and v.get('evidence',{}).get('observation')==evidence.get('before_observation')),None)
     if not region:return None
     region_box=locate_control(path(region['image']),before,frame)
     if region_box and region_box[0]<=box[0]<box[2]<=region_box[2] and region_box[1]<=box[1]<box[3]<=region_box[3]:
@@ -158,7 +160,7 @@ def try_step(transport, request, frame):
               'text':None,'end_x':None,'end_y':None,'reason':'复用图中已验证导航边'}
     if proposal['action']=='click':
         control=records[source]['controls'][edge['source_control']]
-        row=shortcut if shortcut else next((v for v in reversed(control['observations']) if v.get('image')),None)
+        row=shortcut if shortcut else templates.latest(control)
         row={**row,'image':str(resolve(row['image']))} if row else None
         box=locate_control(row['image'],before,frame) if row else None
         historical={}
@@ -199,7 +201,7 @@ def try_step(transport, request, frame):
     for rid in refs:
         if rid not in records:return fail('历史落点区块缺失')
         for cid,c in records[rid]['controls'].items():
-            row=next((v for v in reversed(c['observations']) if v.get('image')),None)
+            row=templates.latest(c)
             template=(snapshot/'regions'/rid/row['image']).resolve() if row else None
             if template and locate_control(template,after,frame):controls[cid]=rid
     observation='navigation:'+folder.name
@@ -223,8 +225,8 @@ def project(records,state):
     if proof.get('observation')!=state.get('observation',{}).get('id'):return
     for cid,rid in proof.get('controls',{}).items():
         c=records.get(rid,{}).get('controls',{}).get(cid)
-        if c and c['observations']:
-            row=dict(c['observations'][-1]);row['semantic_source']=row.get('semantic_source',dict(row.get('evidence',{})))
+        if c and templates.latest(c):
+            row=dict(templates.latest(c));row['semantic_source']=row.get('semantic_source',dict(row.get('evidence',{})))
             row['visual_only']=True
             row['evidence']={**row.get('evidence',{}),'observation':proof['observation']}
             c['observations']=c['observations']+[row]

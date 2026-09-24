@@ -4,6 +4,8 @@ from pathlib import Path
 import importlib.util
 import json
 
+import identity_templates as templates
+
 
 def sibling(name):
     spec=importlib.util.spec_from_file_location(name,Path(__file__).with_name(name+'.py'))
@@ -54,7 +56,7 @@ def reference(records,snapshot,recalled,visual_hits,frame):
         # picture of a particular earlier action.
         if not source_actions:observations=list(reversed(region.get('observations',[])))
         for obs in observations:
-            if not obs.get('image'):continue
+            if not templates.usable(obs):continue
             path=(Path(snapshot)/'regions'/rid/obs['image']).resolve()
             if not path.is_file():continue
             # Use the existing matcher. A rejected match is still a historical

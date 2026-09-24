@@ -11,9 +11,9 @@ def case(tmp_path):
     Image.fromarray(pixels).save(tmp_path/'region.png')
     frame=np.zeros((260,300,3),dtype=np.uint8);frame[140:220,170:270]=pixels
     Image.fromarray(frame).save(tmp_path/'after.png')
-    records={'r0001':{'id':'r0001','name':'菜单','observations':[{'image':str(tmp_path/'region.png')}],
+    records={'r0001':{'id':'r0001','name':'菜单','observations':[{'image_quality':'clear','image_quality_reason':'unobscured synthetic fixture','image':str(tmp_path/'region.png')}],
                         'controls':{'c0001':{'name':'Settings'}}}}
-    reply={'regions':[{'name':'其他页面菜单','previous_name':'','bbox':{'left':170,'top':140,'right':270,'bottom':220}}],
+    reply={'regions':[{'image_quality':'clear','image_quality_reason':'unobscured synthetic fixture','name':'其他页面菜单','previous_name':'','bbox':{'left':170,'top':140,'right':270,'bottom':220}}],
            'controls':[{'region_index':0,'name':'Settings','previous_name':''}]}
     return m,records,reply
 

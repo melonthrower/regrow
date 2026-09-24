@@ -5,6 +5,8 @@ Adapts original canonical-operation/handling semantics without importing Page/St
 import json
 from pathlib import Path
 
+import identity_templates as templates
+
 
 def helper(name):
     import importlib.util
@@ -215,8 +217,8 @@ def attach(root,records,state,working,base):
         q['allow_scroll']=True
         q['allow_input']=True
         q['region_target']=region['name']
-        images=region.get('observations',[])
-        q['region_image']=images[-1].get('image') if images else None
+        q['region_image']=templates.image(region)
+        q['region_image_assessment']=templates.assessment(templates.latest(region) or {})
         if rid!=task_region:
             q['allow_back']=True  # Task ownership is not a command to return to its Region.
         text,q['context_evidence']=helper('task_action_context').build(records,state,task_region,name,task)

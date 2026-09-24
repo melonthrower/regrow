@@ -16,7 +16,7 @@ class NoRetry(BaseException):pass
 def post(*args,**kwargs):
  global count
  if count:raise NoRetry('one request only')
- count+=1;kwargs['json']['max_output_tokens']=6500
+ count+=1;kwargs['json']['max_output_tokens']=10000
  with (RUN/'events.jsonl').open('a') as f:f.write(json.dumps({'type':'model_request_started','call':call.name,'model':cfg.model})+'\n')
  start=time.time();response=original(*args,**kwargs);save(call/'http.json',{'status':response.status_code,'seconds':time.time()-start})
  if response.ok:

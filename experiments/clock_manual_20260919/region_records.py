@@ -6,6 +6,8 @@ REGION_KEYS={'region','region_ref','source_region','target_region','working_regi
              'parent_region','deferred_routing_target','inspection_region','return_to','destination_region'}
 REGION_LISTS={'interactive_regions','before_regions','region_refs','region_path','visited_regions','partition_children'}
 
+import identity_templates as templates
+
 
 def rewrite(value,aliases,key=None):
     if isinstance(value,dict):
@@ -59,12 +61,12 @@ def merge(records,state,sources,target,*,snapshot,rebase,evidence):
         if len(ids)<2:continue
         signatures=[]
         for cid in ids:
-            obs=dst['controls'][cid].get('observations',[])
-            image=obs[-1].get('image') if obs else None
+            observed=templates.latest(dst['controls'][cid]) or {}
+            image=observed.get('image')
             path=snapshot/'regions'/target/image if image else None
             if not path or not path.is_file():break
             with Image.open(path) as im:
-                im=im.convert('RGB');signatures.append((im.size,im.tobytes(),str((snapshot/'regions'/target/obs[-1]['source_image']).resolve()) if obs[-1].get('source_image') else cid,repr(obs[-1]['bbox']) if obs[-1].get('bbox') else cid))
+                im=im.convert('RGB');signatures.append((im.size,im.tobytes(),str((snapshot/'regions'/target/observed['source_image']).resolve()) if observed.get('source_image') else cid,repr(observed['bbox']) if observed.get('bbox') else cid))
         if len(signatures)==len(ids) and len(set(signatures))==1:
             controls.merge(rs,st,target,ids[1:],ids[0])
         else:

@@ -11,7 +11,7 @@ def records(tmp_path):
     for rid in ['source','before','old','other']:
         p=tmp_path/'regions'/rid;p.mkdir(parents=True)
         Image.fromarray(np.random.default_rng(len(rid)).integers(0,256,(30,40,3),dtype=np.uint8)).save(p/'region.png')
-        rs[rid]={'name':rid,'description':rid,'controls':{'c':{'name':'open'}},'actions':{},'observations':[{'image':'region.png','description':'historic '+rid,'evidence':{'source_call':'01','observation':'update:01'}}]}
+        rs[rid]={'name':rid,'description':rid,'controls':{'c':{'name':'open'}},'actions':{},'observations':[{'image_quality':'clear','image_quality_reason':'unobscured synthetic fixture','image':'region.png','description':'historic '+rid,'evidence':{'source_call':'01','observation':'update:01'}}]}
     return rs
 
 

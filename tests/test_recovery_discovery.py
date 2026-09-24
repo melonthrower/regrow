@@ -36,14 +36,15 @@ def seeded_run(tmp_path):
     Image.fromarray(np.random.default_rng(7).integers(0,256,(80,50,3),dtype=np.uint8)).save(run/'returned.png')
     import json,os
     snapshot,records,state=mod('discovery_step').load(run)
+    records['r1']['observations'][-1].update(image_quality='clear', image_quality_reason='synthetic unobscured frame')
     records['r1']['observations'][-1]['image']=os.path.relpath(run/'returned.png',snapshot/'regions/r1')
     (snapshot/'regions/r1/region.json').write_text(json.dumps(records['r1']))
     return run
 
 def discovery_reply():
     return {'focus_presence':'interactive','foreground':{'description':'Menu','evidence':'current image','uncertainty':''},
-      'regions':[{'name':'Menu','description':'Menu content','reason':'menu grouping','parent_index':None,'bbox':{'left':0,'top':0,'right':50,'bottom':80},'previous_name':'Menu','identity':'same','identity_evidence':'same grouping and labels'}],
-      'controls':[{'region_index':0,'text':n,'icon_appearance':'','state':'visible','possible_operation':'tap','uncertainty':'','bbox':None,'icon_bbox':None,'identity':'same','previous_name':n,'identity_evidence':'same text'} for n in ['Policy','Settings']],'excluded':[],'uncertainties':[]}
+      'regions':[{'image_quality':'clear','image_quality_reason':'unobscured synthetic fixture','name':'Menu','description':'Menu content','reason':'menu grouping','parent_index':None,'bbox':{'left':0,'top':0,'right':50,'bottom':80},'previous_name':'Menu','identity':'same','identity_evidence':'same grouping and labels'}],
+      'controls':[{'image_quality':'uncertain','icon_quality':'uncertain','image_quality_reason':'no crop in fixture','region_index':0,'text':n,'icon_appearance':'','state':'visible','possible_operation':'tap','uncertainty':'','bbox':None,'icon_bbox':None,'identity':'same','previous_name':n,'identity_evidence':'same text'} for n in ['Policy','Settings']],'excluded':[],'uncertainties':[]}
 
 def prepare_review(m,run):
     return m.request_from_run(ROOT,run)

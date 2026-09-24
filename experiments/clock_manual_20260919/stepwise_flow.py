@@ -84,6 +84,8 @@ class StepwiseFlow:
         self.phase = 'choose'
         return result
 
+import identity_templates as templates
+
 
 def region_transitions(graph):
     """Project observed endpoints; do not infer causal effects or reverse paths.
@@ -128,13 +130,13 @@ def new_region(ref, name, description=''):
 def region_observation(proposal, evidence, image=None):
     return {'description':proposal.get('description',''), 'reason':proposal.get('reason',''),
             'controls_complete':proposal.get('controls_complete',False),
-            'image':image, 'evidence':deepcopy(evidence)}
+            'image':image, **templates.assessment(proposal), 'evidence':deepcopy(evidence)}
 
 
 def control_observation(proposal, evidence, image=None, icon_image=None):
     return {'text':proposal.get('text',''), 'icon_description':proposal.get('icon_appearance',''),
             'state':proposal.get('state',''), 'possible_operation':proposal.get('possible_operation',''),
-            'uncertainty':proposal.get('uncertainty',''), 'image':image, 'icon_image':icon_image,
+            'uncertainty':proposal.get('uncertainty',''), **templates.assessment(proposal), 'image':image, 'icon_image':icon_image,
             'bbox':deepcopy(proposal.get('bbox')),
             **({'click_bbox':deepcopy(proposal['click_bbox'])} if 'click_bbox' in proposal else {}),
             'evidence':deepcopy(evidence)}
@@ -267,12 +269,14 @@ def _assemble_local_context(root, records, state, region_ref):
         statuses[cid]={'attempts':c['action_refs'],'summary':summary}
         if cid in visible:
             matching=[v for v in c['observations'] if v['evidence'].get('observation')==obs['id']]
-            # Only attach appearances belonging to the supplied observation.
+            # Current visibility is required; a historical template still needs current matching.
             if matching:
                 v=matching[-1]
-                backend.append({'id':cid,'name':c['name'],'image':v['image'],
-                                'icon_description':v['icon_description'],
-                                **{k:v[k] for k in ('bbox','click_bbox') if k in v}})
+                appearance=templates.latest(c) or {}
+                backend.append({'id':cid,'name':c['name'],'image':appearance.get('image'),
+                                **templates.assessment(appearance),
+                                'icon_description':v['icon_description'], 'region_image':templates.image(region),
+                                **{k:appearance[k] for k in ('bbox','click_bbox') if k in appearance}})
     ready=interactive and state.get('next_action_mode')=='explore'
     if not ready:lines.append('当前不生成本区块点击请求；等待处理已登记的运行分支。')
     dynamic='\n'.join(lines)
@@ -326,7 +330,7 @@ def shortest_known_path(records, state, target, *, require_control=True):
                     or not (result.get('exception')=='none' or result.get('status')=='observed_effect')):
                 continue
             if require_control and not path and not back and (cid not in obs['control_refs'] or not any(
-                    v['evidence'].get('observation')==obs['id'] and v.get('image')
+                    v['evidence'].get('observation')==obs['id'] and templates.usable(v)
                     for v in region['controls'][cid]['observations'])):
                 continue
             step={'source_region':source, 'source_control':cid,
@@ -459,8 +463,8 @@ def _assemble_action_context(root, records, state, region_ref):
             for c in _assemble_local_context(root,records,state,rid)['backend_candidates']]
         request['source']['region']=owner
         request['allow_back']=True
-        images=records[owner].get('observations',[])
-        request['region_image']=images[-1].get('image') if images else None
+        request['region_image']=templates.image(records[owner])
+        request['region_image_assessment']=templates.assessment(templates.latest(records[owner]) or {})
         request['region_target']=records[owner]['name']
         request['allow_scroll']=True
         request['allow_input']=True
@@ -601,7 +605,7 @@ def _bind_action_target(request, proposal):
         spec=importlib.util.spec_from_file_location('scroll_match',Path(__file__).with_name('image_match.py'))
         matcher=importlib.util.module_from_spec(spec);spec.loader.exec_module(matcher)
         template=request.get('region_image');frames=request.get('image_refs',[])
-        if not template or len(frames)!=1:return {**base,'status':'unresolved','reason':'Region image missing'}
+        if not templates.usable({'image':template,**request.get('region_image_assessment',{})}) or len(frames)!=1:return {**base,'status':'unresolved','reason':'Region identity template missing or not admitted'}
         match=matcher.locate(template,frames[0])
         coords=[proposal.get(k) for k in ('x','y','end_x','end_y')]
         if not match['accepted'] or any(type(v) is not int for v in coords):return {**base,'status':'unresolved','reason':'scroll Region not localized'}

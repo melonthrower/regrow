@@ -4,7 +4,7 @@ from pathlib import Path
 
 REGION_KEYS={'region','region_ref','source_region','target_region','working_region','task_region',
              'parent_region','deferred_routing_target','inspection_region','return_to','destination_region'}
-REGION_LISTS={'interactive_regions','before_regions','region_refs','region_path','visited_regions'}
+REGION_LISTS={'interactive_regions','before_regions','region_refs','region_path','visited_regions','partition_children'}
 
 
 def rewrite(value,aliases,key=None):

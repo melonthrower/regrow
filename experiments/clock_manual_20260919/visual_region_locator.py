@@ -45,7 +45,11 @@ def plan(records,focus,frame,*,force_relocate=False,required_control=None,offset
     if not path or path in seen:continue
     seen.add(path)
     hit=match(path)
-    if hit['accepted']:hits.append({'control':cid,**hit})
+    if hit['accepted']:
+     box=hit['box'];x,y=(box[0]+box[2])/2,(box[1]+box[3])/2
+     # Several templates matching the same button are only one anchor.
+     if not any(abs(x-(h['box'][0]+h['box'][2])/2)<8 and abs(y-(h['box'][1]+h['box'][3])/2)<8 for h in hits):
+      hits.append({'control':cid,**hit})
     if len(seen)>=ANCHORS:break
   # Multiple distinct matches support recall; only a consistent displacement
   # relative to the old Region image supports the local shortcut.
@@ -95,7 +99,10 @@ def plan(records,focus,frame,*,force_relocate=False,required_control=None,offset
   if rid==focus:focus_candidate=candidate
   if candidate['strong'] or candidate['anchors']:candidates.append(candidate)
   elif 'score' in candidate['whole']:weak.append(candidate)
- candidates.sort(key=lambda c:(not c['strong'],-c['whole'].get('score',0)))
+ # A just-partitioned Region can have reliable control crops but no whole crop.
+ # Rank that evidence for recall without claiming a Region boundary/locality.
+ candidates.sort(key=lambda c:(not c['strong'],-len(c['anchors']),
+     -max([h.get('score',0) for h in c['anchors']]+[c['whole'].get('score',0)])))
  # Failed exact positioning is not evidence of a new identity. Recall a small
  # ranked set for model verification, without promoting it to a visual match.
  weak.sort(key=lambda c:-c['whole'].get('score',0))

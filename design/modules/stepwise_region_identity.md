@@ -9,3 +9,13 @@
 - 当图1和图2共用调用编号时，当前控件必须属于动作后的 observation，或重新在图2匹配。图1裁图与图2裁图分目录保存。
 
 入口：`region_behavior_split.py`、`run_task_step.build_attempt_update`、`update_step.build_update_request`、`register_update.commit_update`。固定说明：`遍历prompt/共享/行为差异分离.prompt`。验证结果及边界见本月日志；保存帧模型验证不代表重新执行GUI。
+
+## 拆分后缺少整区裁图的候选召回（2026-09-24）
+
+`visual_region_locator.plan` 的重定位候选排序同时考虑独立控件锚点数量与匹配分数，不再把无整区裁图的拆分目标按缺失 whole.score 排到末尾。相同位置的多个模板命中只计一个锚点；仍最多8个候选，原focus优先。缺少整区边界时仍strong=false、relocate，由模型核对身份，不自动合并或放宽行为差异保护。
+
+显式区块合并同步改写partition_children，避免拆分父区块指向已合并身份。历史重复仍须逐对确认区块/控件和任务目标；参数及实例状态不得因共享导航而相互套用。该修复解决已复现的候选截断，不宣称已解决所有动态内容造成的重复登记。
+
+Terminal原0408保存帧：旧标签栏已存在且三锚点命中，却被第8候选上限排除；修后实际Luna选择same，隔离完整登记23→23、旧控件和任务保留。24项聚焦离线测试通过；保存帧验证0新GUI，所有遍历保持暂停。证据：experiments/clock_manual_20260919/records/identity_pause_20260924。
+
+正式维护结果：Terminal显式合并r0023→r0024及五对控件，43→42区块；保留10项任务、11笔动作与全部旧快照，仅原done且目标已核对的四对入口建立equivalent关系，不新增完成状态。16路各自冻结源仅移植本次两文件三处修改，各3项定向测试通过（共48项）；队列source及运行framework_source已指向新副本，STOP/pending/计数/状态保留，未恢复GUI。Retro/Writer的其他疑似重复尚未批量合并，不能称全图去重完成。

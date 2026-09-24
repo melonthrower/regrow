@@ -80,8 +80,8 @@ def request(root,job,context):
              '相关记录与可用能力':context,'被拒绝回复':job.get('candidate'),'具体校验错误':job.get('error'),'框架错误分类':job.get('blocked_by','none'),
              '执行状态':'动作已执行，只能修复登记，禁止重做动作' if job.get('attempt') else '本步骤未执行动作',
              '本次修复历史':job['history'],'补充观察':job.get('supplements',[]),
-             '模型回复解析错误':job.get('parse_failure'),
              '图片说明':'前面的图片仍为原请求证据；追加图片仅用于稍后的补充观察，不能代替原动作后图。'}
+    dynamic.update(helper('correction_prompts').parse_disclosure(job))
     if context.get('失败对象') and context.get('失败对象',{}).get('控件')==context.get('任务目标',{}).get('控件') and original.get('source',{}).get('region')==original.get('source',{}).get('task_region',original.get('source',{}).get('region')):
         dynamic['原动态上下文']='继续下方失败对象对应的原任务；遵守所列任务目的、动作类型和本轮约束。无关任务历史已省略。'
     if original.get('needs_task_inspection'):

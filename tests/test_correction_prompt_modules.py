@@ -31,3 +31,44 @@ def test_old_parse_failure_does_not_hide_later_semantic_rejection():
     names=mod('correction_prompts').select(job,{})
     assert '回复解析' not in names
     assert {'结果证据','登记修订','区块归属'}<=set(names)
+
+
+def parse_request(candidate):
+    import json
+    job={'stage':'function_registration','request':{'system_prompt':'登记功能','user_prompt':'本轮任务',
+        'response_schema':{'type':'object'},'screenshots':[]},'history':[],
+        'blocked_by':'model_response_parse_error','candidate':candidate,
+        'parse_failure':{'call':'old-call','reason':'incomplete_reply','reply_texts':['{"broken":']},
+        'error':'当前候选中的控件名不匹配' if candidate is not None else '模型回复解析错误：incomplete_reply'}
+    request=mod('step_repair').request(ROOT,job,{})
+    return job,json.loads(request['user_prompt']),request
+
+
+def test_generated_context_distinguishes_old_parse_failure_from_current_rejection():
+    job,context,request=parse_request({'control':'wrong name'})
+    assert context['框架错误分类']=='review_required'
+    assert '当前模型回复解析错误' not in context
+    assert '历史模型回复解析错误' not in context
+    assert job['parse_failure']['reply_texts']==['{"broken":']
+    assert 'broken' not in request['user_prompt']
+    assert '已解析' in context['当前候选解析状态']
+    assert '模型回复解析错误' not in context
+    assert job['blocked_by']=='model_response_parse_error'  # audit is not rewritten
+    assert '纠错/回复解析.prompt' not in [p['path'] for p in request['fixed_parts']]
+
+
+def test_generated_context_preserves_real_current_parse_failure():
+    job,context,request=parse_request(None)
+    assert context['框架错误分类']=='model_response_parse_error'
+    assert context['当前模型回复解析错误']==job['parse_failure']
+    assert '历史模型回复解析错误' not in context
+    assert '纠错/回复解析.prompt' in [p['path'] for p in request['fixed_parts']]
+
+
+def test_parse_audit_is_retained_even_without_a_current_candidate():
+    detail={'call':'old','reason':'incomplete_reply'}
+    context=mod('correction_prompts').parse_disclosure({'blocked_by':'review_required','parse_failure':detail})
+    assert '当前模型回复解析错误' not in context
+    assert '历史模型回复解析错误' not in context
+    assert detail=={'call':'old','reason':'incomplete_reply'}
+    assert context['框架错误分类']=='review_required'

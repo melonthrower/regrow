@@ -12,6 +12,28 @@ OWNER_CODES={'owner','control_owner_surface','duplicate_control_owner','region_o
              'parent_region','parent_cycle'}
 
 
+def current_parse_failure(job):
+    return job.get('blocked_by')=='model_response_parse_error' and job.get('candidate') is None
+
+
+def parse_disclosure(job):
+    """Expose current parsing state without rewriting retained failure evidence."""
+    current=current_parse_failure(job)
+    detail=job.get('parse_failure')
+    parsed=job.get('candidate') is not None
+    disclosed={
+        '框架错误分类':('review_required' if parsed and job.get('blocked_by')=='model_response_parse_error'
+                    else job.get('blocked_by','none')),
+        '当前候选解析状态':('当前候选已解析，仍需修正当前校验诊断指出的内容错误。'
+                       if parsed else '当前没有可解析候选。' if current else '本轮未提供候选回复。'),
+    }
+    if current and detail:
+        disclosed['当前模型回复解析错误']=detail
+    # Prior raw failures stay in the episode audit, not the next model context.
+    return disclosed
+
+
+
 def select(job, context):
     report=job.get('error')
     if isinstance(report,str):
@@ -21,7 +43,7 @@ def select(job, context):
     codes={row.get('code') for row in report.get('errors',[]) if isinstance(row,dict)}
     modules=[];stage=job['stage'];q=job['request']
     # parse_failure is retained audit evidence, not the current failure type.
-    if job.get('blocked_by')=='model_response_parse_error' and job.get('candidate') is None:
+    if current_parse_failure(job):
         modules.append('回复解析')
         if not codes or codes<={'schema'}:return modules
     if stage=='action' or job.get('blocked_by') in ('binding_conflict','control_not_visible'):

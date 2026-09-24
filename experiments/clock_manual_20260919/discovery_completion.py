@@ -113,7 +113,8 @@ def supplement(root,records,state,frame):
     q=deepcopy(batch['request']);ctx=q['discovery_context'];names={}
     queries=[g['proposal'] for g in batch['pending']]
     ids=retrieve(records,queries)
-    from region_candidate_names import candidates, with_history
+    from region_candidate_names import candidates
+    from history_matching import with_history
     describe=with_history if ctx['mode']!='local' else candidates
     rows,names=describe(records,[{'region_ref':rid,'name':records[rid]['name'],
         '提供原因':['按缺口文字检索；仍须核对当前截图'],
@@ -151,7 +152,9 @@ def supplement(root,records,state,frame):
     q.setdefault('fixed_parts',[]).append({'path':'发现手册/增量补全.prompt','text':manual})
     q['user_prompt']=q['dynamic_prompt']=json.dumps(dynamic,ensure_ascii=False,indent=2)
     q['screenshots']=[frame];extend_schema(q['response_schema'])
-    return q
+    import history_matching
+    ranking=history_matching.scan({rid:records[rid] for rid in names.values()},None,frame)
+    return history_matching.attach(q,records,ranking,names)
 
 
 def prepare_registration(reply,request,known,batch,diagnostics):

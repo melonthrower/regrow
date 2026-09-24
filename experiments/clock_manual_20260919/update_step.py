@@ -27,6 +27,8 @@ def build_update_request(root, dynamic, screenshots):
     parts = [{'path':p, 'text':(pr / p).read_text()} for p in stage['parts']]
     schema=json.loads((pr / stage['schema']).read_text())
     templates.extend_schema(schema)
+    import foreground_scope
+    foreground_scope.extend_schema(schema)
     parts.append({'path':'共享/身份图准入.prompt','text':(pr/'共享/身份图准入.prompt').read_text()})
     names=[r['name'] for r in dynamic.get('已知区块',[])]
     if names and len(names)==len(set(names)):

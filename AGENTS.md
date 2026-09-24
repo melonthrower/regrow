@@ -237,3 +237,11 @@ isolated copy of a real run, but must preserve its actual context and dependenci
 label them separately from live GUI execution. Unit/static checks remain auxiliary
 code checks and cannot replace this framework-level validation. Preserve failed
 calls and correction history, and report unresolved regressions as not accepted.
+
+## Cohesive functionality and file boundaries
+
+Keep reasonably independent, separable functionality in a dedicated file with a
+clear responsibility and a small interface, so it is easy to locate and debug.
+Consolidate shared logic there rather than duplicating it across workflow steps.
+Reuse existing modules; do not split tightly coupled trivial helpers into many
+files or introduce unnecessary abstraction merely to reduce file length.

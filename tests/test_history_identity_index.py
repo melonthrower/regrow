@@ -36,7 +36,7 @@ def test_native_discovery_exposes_unlocated_history_without_visual_evidence():
 def test_common_candidate_completion_keeps_distinct_context_and_unique_labels():
     rs = records(); rs['r01']['behavior_context'] = 'connection settings'
     rs['r01']['distinct_regions'] = [{'region': 'r00'}]
-    m = mod('region_candidate_names')
+    m = mod('history_matching')
     rows, names = m.with_history(rs, [{'region_ref': 'r00', 'name': 'Settings',
                                     '提供原因': ['动作前来源']}])
     assert len(names) == len(rs) == len(rows)
@@ -45,7 +45,7 @@ def test_common_candidate_completion_keeps_distinct_context_and_unique_labels():
     assert row['不可共享区块'] == ['Settings']
     assert row['controls'] == [{'name': 'field 1'}]
     assert row['当前状态'] == '未定位；仅供身份核对'
-    assert all(m.resolve(rs, label, names) == rid for label, rid in names.items())
+    assert all(mod('region_candidate_names').resolve(rs, label, names) == rid for label, rid in names.items())
 
 
 def test_native_supplement_retains_full_index_and_context(tmp_path):

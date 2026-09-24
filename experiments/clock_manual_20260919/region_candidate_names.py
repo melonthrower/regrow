@@ -42,18 +42,3 @@ def resolve(records,name,mapping=None):
     matches=[rid for rid,r in records.items() if r['name']==name]
     if len(matches)!=1:raise ValueError('unknown or ambiguous name: '+name)
     return matches[0]
-
-
-def with_history(records, rows):
-    """Keep identity recall independent of visual-template eligibility.
-
-    Full text inventory for current research-sized graphs; no images, positions,
-    or task completion are inferred for the additional historical candidates.
-    """
-    rows,mapping=candidates(records,rows)
-    selected=set(mapping.values())
-    evidence=[{**row,'region_ref':mapping[row['name']]} for row in rows]
-    evidence.extend({'region_ref':rid,'name':r['name'],
-        '提供原因':['历史身份索引；未进入本轮视觉或来源候选'],
-        '当前状态':'未定位；仅供身份核对'} for rid,r in records.items() if rid not in selected)
-    return candidates(records,evidence)

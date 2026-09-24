@@ -28,6 +28,13 @@ def preserve_repair_aliases(original,refreshed,records):
 
 
 def accept(root,run,job):
+    scope=helper('foreground_scope').audit(run,job)
+    result=accept_with_edits(root,run,job)
+    helper('foreground_scope').remember(run,scope)
+    return result
+
+
+def accept_with_edits(root,run,job):
     reg=helper('register_update')
     if job.get('record_edit'):
         with reg.sibling('knowledge_transaction').transaction(run):

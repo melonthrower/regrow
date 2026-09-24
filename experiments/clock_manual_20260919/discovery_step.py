@@ -24,6 +24,7 @@ def registration():
 def schema(root,mode,focus_present=True):
     value=json.loads((Path(root)/'遍历prompt/输出格式/首屏观察.schema').read_text())
     templates.extend_schema(value)
+    registration().sibling('foreground_scope').extend_schema(value)
     for key in ('regions','controls'):
         item=value['properties'][key]['items']
         item['properties'].update(previous_name={'type':['string','null']},identity={'type':'string','enum':['same','new','uncertain']},identity_evidence={'type':'string'})
@@ -54,17 +55,17 @@ def match_context(match):
     return {'匹配说明':note,'候选位置':boxes}
 
 
-def prepare(root,records,state,frame):
+def prepare(root,records,state,frame,foreground=None):
     reg=registration();locator=reg.sibling('visual_region_locator')
     if state.get('discovery_completion',{}).get('pending'):
         return reg.sibling('discovery_completion').supplement(root,records,state,frame)
     focus=state.get('inspection_region') or state.get('working_region')
     plan=locator.plan(records,focus,frame,force_relocate=state.get('discovery_mode')=='relocate',
-        required_control=state.get('required_control'),offset=state.get('control_scan',{}).get(focus,0))
+        required_control=state.get('required_control'),offset=state.get('control_scan',{}).get(focus,0),foreground=foreground)
     names={};cnames={};candidates=[]
     history_rows=[]
     if plan['mode']!='local':
-        rows,names=reg.sibling('region_candidate_names').with_history(records,
+        rows,names=reg.sibling('history_matching').with_history(records,
             [{'region_ref':c['region'],'name':records[c['region']]['name']} for c in plan['regions']])
         visual_ids={c['region'] for c in plan['regions']}
         history_rows=[row for row in rows if names[row['name']] not in visual_ids]
@@ -109,10 +110,11 @@ def prepare(root,records,state,frame):
     reg.sibling('region_identity').extend_schema(response_schema,required=True)
     response_schema['properties']['foreground']['required']+=['exception','recovery_handoff']
     response_schema['properties']['foreground']['properties']['exception']['enum']=['none','blocking_popup','unexpected_exit','external_app','unclassified']
-    return {'pipeline_step':'discovery','role':'observation','stage':'discovery','system_prompt':'\n\n'.join(p['text'] for p in parts),
+    request={'pipeline_step':'discovery','role':'observation','stage':'discovery','system_prompt':'\n\n'.join(p['text'] for p in parts),
         'user_prompt':json.dumps(dynamic,ensure_ascii=False,indent=2),'screenshots':[frame],
         'response_schema':response_schema,'fixed_parts':parts,
         'discovery_context':{'mode':plan['mode'],'focus':focus,'region_names':names,'control_names':cnames,'visual_plan':plan}}
+    return reg.sibling('history_matching').attach(request,records,plan['regions'],names)
 
 
 def load(run):
@@ -128,7 +130,8 @@ def request_from_run(root, run):
     for rid,r in records.items():
         for v in r['observations']+[v for c in r['controls'].values() for v in c['observations']]:
             if v.get('image'):v['image']=str((snapshot/'regions'/rid/v['image']).resolve())
-    request=prepare(root,records,state,str(Path(run).resolve()/state['pending_frame']))
+    frame=str(Path(run).resolve()/state['pending_frame'])
+    request=prepare(root,records,state,frame,registration().sibling('foreground_scope').load(run,frame))
     manifest=Path(run)/'run_manifest.json'
     if state.get('correction_context') and not request['discovery_context'].get('completion'):
         dynamic=json.loads(request['user_prompt']);dynamic['待核对问题']=state['correction_context']

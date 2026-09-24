@@ -1,5 +1,7 @@
 # Region 遍历、经验复用与图指导采集：设计对齐及代码位置
 
+2026-09-24 复制逐步遍历器将历史身份文字候选与合格视觉模板分离：无合格图不再隐藏旧身份，重定位/补全及更新沿原登记核对；局部范围、任务历史和模板门槛保留。3个原生Luna保存帧案例通过，非连续实机或全图去重；当前合同见stepwise_region_identity“历史身份与模板资格分离”。
+
 2026-09-18 协议接线：`contracts`维护handling和唯一阶段提交规范；`partition_review.verify_partition`按角色接收reason/权威范围；`runtime._known_action_candidate/_bind_action`复用原绑定器处理唯一候选的当前视觉确认。父子身份不折叠检查保持原路径。不改变下方Gmail条件任务、完整业务原子及图引导采集目标；假环境通过不等于Luna已可靠完成Region或全应用。
 
 2026-09-18 V2核验：恢复时仅record且从未尝试的精确当前绑定可按新适用依据进入原Task；独立漏项沿清点gap留存，未知数量不能视为0。Clock真实新增Bedtime/Clock点击并继续到Settings，r3账面5/5含旧辅助a9，不宣称“先自主complete再切区”。当前真实图的原生能力编译仍只产出到达画面的候选，不等于完整业务原子；本批生成指令/采集均0。功能粒度及Gmail if/else示例保持原要求，见`artifacts/traversal_v2_20260918_01/ASTRA_REVIEW.md`。

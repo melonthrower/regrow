@@ -113,14 +113,11 @@ def supplement(root,records,state,frame):
     q=deepcopy(batch['request']);ctx=q['discovery_context'];names={}
     queries=[g['proposal'] for g in batch['pending']]
     ids=retrieve(records,queries)
-    rows=[]
-    for rid in ids:
-        r=records[rid];label=r['name']
-        if any(v['name']==label for k,v in records.items() if k!=rid):label+=' — '+r.get('description','')
-        base=label;n=1
-        while label in names:n+=1;label=f'{base}（候选{n}）'
-        names[label]=rid
-        rows.append({'名称':label,'历史描述':r.get('description',''),'说明':'按缺口检索的历史身份，不证明当前可见或同一对象'})
+    from region_candidate_names import candidates, with_history
+    describe=with_history if ctx['mode']!='local' else candidates
+    rows,names=describe(records,[{'region_ref':rid,'name':records[rid]['name'],
+        '提供原因':['按缺口文字检索；仍须核对当前截图'],
+        '当前状态':'未定位；仅供身份核对'} for rid in ids])
     receipt=[]
     for rid in batch['regions']:
         r=records[rid];label=next((n for n,k in names.items() if k==rid),r['name'])
@@ -144,7 +141,7 @@ def supplement(root,records,state,frame):
     dynamic={'本轮定位区块':records.get(focus,{}).get('name'),'已实际登记':receipt,
         '待补事项':[{'item':g['item'],'description':g['proposal'].get('description',g['proposal'].get('identity_evidence',''))} for g in batch['pending']],
         '相关历史候选':rows,'本区块控件身份候选':list(ctx['control_names']),
-        '检索边界':'仅按缺口文字召回少量候选；未召回不等于不存在，不能凭名称自动认定身份。',
+        '检索边界':('重定位包含全部历史身份；局部补全仅提供缺口相关身份。均不证明当前可见，不能凭名称自动认定身份。'),
         '用途':'沿用原截图补交未登记内容，并检查原观察范围是否还有遗漏；已登记内容只需在作为容器或消除重复缺口时以same引用，不是重新提交整屏。'}
     for part in q.get('fixed_parts',[]):
         part['text']=(Path(root)/'遍历prompt'/part['path']).read_text()

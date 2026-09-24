@@ -85,7 +85,7 @@ def build_attempt_update(root,transport,folder):
     from update_step import known_regions
     dynamic['已知区块']=known_regions(records,state,binding,dynamic['当前截图视觉匹配到的既有区块'],source_destinations=recalled['destinations'])
     reference=source_candidates.reference(records,snapshot,recalled,dynamic['当前截图视觉匹配到的既有区块'],folder/'after.png')
-    from region_candidate_names import candidates as named_candidates
+    from region_candidate_names import with_history as named_candidates
     dynamic['已知区块'],region_names=named_candidates(records,dynamic['已知区块'])
     labels={rid:label for label,rid in region_names.items()}
     dynamic['当前截图视觉匹配到的既有区块']=[

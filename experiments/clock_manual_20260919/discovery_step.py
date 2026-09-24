@@ -62,9 +62,16 @@ def prepare(root,records,state,frame):
     plan=locator.plan(records,focus,frame,force_relocate=state.get('discovery_mode')=='relocate',
         required_control=state.get('required_control'),offset=state.get('control_scan',{}).get(focus,0))
     names={};cnames={};candidates=[]
+    history_rows=[]
+    if plan['mode']!='local':
+        rows,names=reg.sibling('region_candidate_names').with_history(records,
+            [{'region_ref':c['region'],'name':records[c['region']]['name']} for c in plan['regions']])
+        visual_ids={c['region'] for c in plan['regions']}
+        history_rows=[row for row in rows if names[row['name']] not in visual_ids]
+    labels={rid:label for label,rid in names.items()}
     for candidate in plan['regions']:
-        rid=candidate['region'];r=records[rid];label=r['name']
-        if sum(x['name']==label for x in records.values())>1:label+=f'（候选{len(names)+1}）'
+        rid=candidate['region'];r=records[rid];label=labels.get(rid,r['name'])
+        if not labels and sum(x['name']==label for x in records.values())>1:label+=f'（候选{len(names)+1}）'
         names[label]=rid
         anchors=[{'名称':r['controls'][h['control']]['name'],'位置':h['box']} for h in candidate['anchors']]
         candidates.append({'名称':label,'历史描述':r['description'],'区块图匹配':match_context(candidate['whole']),'定位锚点':anchors})
@@ -93,6 +100,8 @@ def prepare(root,records,state,frame):
              '未检查范围':'其他区块控件未枚举；本轮局部控件也不代表完整清单。',
              '省略的候选数量':plan.get('omitted_candidates',0)}
     if plan['mode']!='local':
+        dynamic['历史身份候选']=history_rows
+        dynamic['身份候选范围']='视觉候选之外的全部历史身份另列文字索引；无模板、未定位或未匹配均不等于新对象。历史描述、控件和上下文须与当前截图核对。'
         dynamic['本轮观察范围']='整张截图中实际可交互的前景功能区，目标未出现也要报告其他当前区块；本轮定位区块仅用于focus_presence，不限制regions。controls留空。'
     if plan.get('foreground_check'):
         dynamic['前景归属核对']={'候选独立区块':records[plan['foreground_check']['region']]['name'],'说明':plan['foreground_check']['reason']}

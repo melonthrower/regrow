@@ -110,29 +110,21 @@ def with_history(records, rows):
 
 
 def attach(request,records,ranking,mapping,snapshot=None):
-    """Append at most two eligible Region references without moving current frames."""
+    """Disclose historical identity as text; preserve only the caller’s evidence frames."""
     result=deepcopy(request);labels={rid:label for label,rid in mapping.items()}
     dynamic=json.loads(result['user_prompt'])
-    prior=dynamic.get('历史匹配对照',{}).get('参考图',[])
-    source=dynamic.get('区块历史裁图对照')
-    allowance=max(0,2-len(prior)-int(bool(source)))
-    rows=[];references=list(prior);added=0;seen={str(Path(p).resolve()) for p in result['screenshots']}
+    rows=[]
     for candidate in (rank(ranking) if all(r.get('foreground_confirmed') for r in ranking) else sorted(ranking,key=lambda r:r['region'])):
         rid=candidate['region']
         if rid not in labels:continue
         r=records[rid]
-        rows.append({'候选':labels[rid],'前景独立控件命中数':candidate['matched_controls'] if candidate.get('foreground_confirmed') else None,
+        rows.append({'候选':labels[rid],'历史描述':r.get('description',''),'行为适用上下文':r.get('behavior_context',''),'前景独立控件命中数':candidate['matched_controls'] if candidate.get('foreground_confirmed') else None,
             '状态':'已按同帧前景限定' if candidate.get('foreground_confirmed') else '候选位置尚未经前景核对，不是有效票数',
             '有合格模板的控件数':candidate['eligible_controls'],'历史控件总数':candidate['total_controls'],
             '命中控件':[{'名称':r['controls'][h['control']]['name'],'当前候选位置':h['box']} for h in candidate['anchors']]})
-        path=image(r,rid,snapshot)
-        if added>=allowance or not path or not Path(path).is_file() or str(Path(path).resolve()) in seen:continue
-        if not candidate['matched_controls'] and not candidate['whole'].get('accepted'):continue
-        seen.add(str(Path(path).resolve()));result['screenshots'].append(path);added+=1
-        references.append({'图号':len(result['screenshots']),'候选':labels[rid],
-                           '用途':'历史合格身份图；不是当前画面，不证明当前可见或任务完成'})
-    dynamic['历史匹配对照']={'候选匹配线索':rows,'参考图':references,
+    dynamic['历史匹配对照']={'候选匹配线索':rows,'参考图':[],
         '判断边界':'先输出当前前景范围，再只核对其中命中位置；未确认前景的原始线索不能当票数。每候选内每个历史控件及同一当前位置最多一票。同屏可有多个独立区块，不只选择全屏第一名。比较当前范围、职责、布局及行为限定，允许都不是或身份未决。'}
+    dynamic['身份定位坐标']='历史身份仅以文字和程序匹配结果提供，不附历史裁图。发现步所有框只来自当前图1，更新步所有当前框只来自动作后图2。'
     dynamic['当前前景核对']=foreground_scope.guidance()
     result['user_prompt']=json.dumps(dynamic,ensure_ascii=False,indent=2)
     if 'dynamic_prompt' in result:result['dynamic_prompt']=result['user_prompt']

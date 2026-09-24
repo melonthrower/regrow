@@ -59,6 +59,23 @@ def load(run,frame):
     return value['scope'] if value.get('frame_sha256')==fingerprint(frame) else None
 
 
+def validate_control_boxes(reply,scope):
+    """Reject identity crops using another image's coordinate space before saving."""
+    keys=('left','top','right','bottom')
+    regions=reply.get('regions',[])
+    for control in reply.get('controls',[]):
+        owner=regions[control['region_index']].get('bbox')
+        for key in ('bbox','icon_bbox'):
+            box=control.get(key)
+            if not box:continue
+            values=[box[k] for k in keys]
+            if not contains(values,scope):
+                raise ValueError('控件身份框不在当前可交互前景内；只按当前截图整屏坐标重新定位，不能使用历史裁图坐标')
+            if owner and (max(box['left'],owner['left'])>=min(box['right'],owner['right']) or
+                          max(box['top'],owner['top'])>=min(box['bottom'],owner['bottom'])):
+                raise ValueError('控件身份框与所属区块完全分离；核对当前图坐标及归属')
+
+
 def audit(run,job):
     q=job['request'];fields=q.get('response_schema',{}).get('properties',{}).get('foreground',{}).get('properties',{})
     if job['stage'] not in ('discovery','update') or 'interactive_areas' not in fields:return None
@@ -70,6 +87,7 @@ def audit(run,job):
         box=region.get('bbox')
         if box and not contains([box[k] for k in ('left','top','right','bottom')],scope):
             raise ValueError('区块身份框不在本轮声明的可交互前景内；核对前景或移除背景对象')
+    validate_control_boxes(reply,scope)
     snapshot,records,_=discovery_step.load(run)
     ranking=history_matching.scan(records,snapshot,frame,scope=scope)
     value={'source_call':job['call'],'frame_sha256':fingerprint(frame),'scope':scope,

@@ -88,10 +88,9 @@ def attach(request,reference,labels):
     label=labels.get(reference['region_ref'])
     if label is None:return request
     result=deepcopy(request)
-    result['screenshots'].append(reference['image'])
     dynamic=json.loads(result['user_prompt'])
-    dynamic['区块历史裁图对照']={'图号':len(result['screenshots']),'候选':label,
+    dynamic['区块历史文字对照']={'候选':label,
                             '当时描述':reference['description'],'历史观察':reference['source_call'],
-                            '用途':'历史区块身份参考，不是当前画面，也不证明动作或任务完成。'}
+                            '用途':'历史身份文字参考，不附历史裁图，不证明当前可见、动作或任务完成。'}
     result['user_prompt']=json.dumps(dynamic,ensure_ascii=False,indent=2)
     return result

@@ -53,8 +53,8 @@ def test_history_append_preserves_current_frame_order_and_refuses_bad_crop(tmp_p
     rows=[m.match_region(rid,r,lambda path,*a:locate(path) if str(path).startswith('c') else {'accepted':False},'frame') for rid,r in rs.items()]
     q={'screenshots':['before.png','after.png'],'user_prompt':'{}'}
     result=m.attach(q,rs,rows,{'one':'r1','two':'r2'})
-    assert result['screenshots'][:2]==q['screenshots'] and len(result['screenshots'])==3
-    assert json.loads(result['user_prompt'])['历史匹配对照']['参考图'][0]['图号']==3
+    assert result['screenshots']==q['screenshots']
+    assert json.loads(result['user_prompt'])['历史匹配对照']['参考图']==[]
     assert q['screenshots']==['before.png','after.png']
 
 

@@ -58,9 +58,9 @@ def test_low_visual_score_is_not_a_veto_and_history_is_appended(tmp_path):
     original={'user_prompt':'{}','screenshots':['before.png','after.png','older-task-after.png']}
     q=m.attach(original,reference,{'old':'完整候选标签'})
     assert q['screenshots'][:3]==original['screenshots']
-    assert len(q['screenshots'])==4
-    assert json.loads(q['user_prompt'])['区块历史裁图对照']['图号']==4
-    assert json.loads(q['user_prompt'])['区块历史裁图对照']['候选']=='完整候选标签'
+    assert q['screenshots']==original['screenshots']
+    assert '图号' not in json.loads(q['user_prompt'])['区块历史文字对照']
+    assert json.loads(q['user_prompt'])['区块历史文字对照']['候选']=='完整候选标签'
     assert original['screenshots']==['before.png','after.png','older-task-after.png']
 
 

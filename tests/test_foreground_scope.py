@@ -49,3 +49,15 @@ def test_foreground_anchors_cannot_extrapolate_a_background_local_surface(tmp_pa
         return {'accepted':True,'score':1,'box':[x,15,x+10,25]}
     result=mod('history_matching').match_region('r',r,match,frame,scope={'interactive_areas':[[0,0,60,40]],'excluded_areas':[]})
     assert result['matched_controls']==2 and not result['strong'] and result['bounds'] is None
+
+
+def test_control_identity_boxes_reject_local_coordinates():
+    m=mod('foreground_scope')
+    scope={'interactive_areas':[[239,54,1109,745]],'excluded_areas':[]}
+    owner={'bbox':dict(left=239,top=54,right=1109,bottom=101)}
+    bad={'region_index':0,'bbox':dict(left=6,top=5,right=42,bottom=41),'icon_bbox':None}
+    with pytest.raises(ValueError,match='控件身份框'):
+        m.validate_control_boxes({'regions':[owner],'controls':[bad]},scope)
+    good={**bad,'bbox':dict(left=245,top=59,right=281,bottom=95)}
+    m.validate_control_boxes({'regions':[owner],'controls':[good]},scope)
+    m.validate_control_boxes({'regions':[owner],'controls':[{**bad,'bbox':None}]},scope)

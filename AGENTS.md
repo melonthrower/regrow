@@ -221,3 +221,19 @@ This is explicit user authorization for that review subagent, not implementation
 delegation. Preserve requests/replies and distinguish saved-frame model validation
 from executed GUI validation. Do not claim successful navigation without a real
 post-action observation.
+
+## Native framework validation requirement
+
+For future framework or prompt behavior changes, acceptance tests must use requests
+built by the normal framework entry points from real run records, including their
+normal task, history, scope, and screenshot context. Use the actual Luna replies
+unchanged and pass them through the framework's normal validation, correction,
+and registration path. Inspect the resulting identities, tasks, and images;
+schema validity or successful submission alone is not semantic acceptance.
+
+Do not use hand-built or reduced prompt contexts, edited model replies, or isolated
+crop-writer probes as behavior acceptance evidence. Saved-frame tests may use an
+isolated copy of a real run, but must preserve its actual context and dependencies;
+label them separately from live GUI execution. Unit/static checks remain auxiliary
+code checks and cannot replace this framework-level validation. Preserve failed
+calls and correction history, and report unresolved regressions as not accepted.

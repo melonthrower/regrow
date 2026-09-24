@@ -11,8 +11,8 @@ def history():
     spec=importlib.util.spec_from_file_location('history_context',Path(__file__).with_name('history_context.py'))
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 
-def known_regions(records,state,binding,visual_hits):
-    return history().identity_candidates(records,state,binding,visual_hits)
+def known_regions(records,state,binding,visual_hits,source_destinations=None):
+    return history().identity_candidates(records,state,binding,visual_hits,source_destinations)
 
 
 def build_update_request(root, dynamic, screenshots):
@@ -36,6 +36,7 @@ def build_update_request(root, dynamic, screenshots):
     spec=importlib.util.spec_from_file_location('region_identity',Path(__file__).with_name('region_identity.py'));identity=importlib.util.module_from_spec(spec);spec.loader.exec_module(identity)
     identity.extend_schema(schema,required=True)
     parts.append({'path':'共享/区块身份复用.prompt','text':(pr/'共享/区块身份复用.prompt').read_text()})
+    parts.append({'path':'共享/来源动作与区块对照.prompt','text':(pr/'共享/来源动作与区块对照.prompt').read_text()})
     parts.append({'path':'任务/新操作方式检查.prompt','text':(pr/'任务/新操作方式检查.prompt').read_text()})
     parts.append({'path':'发现手册/交互控件范围.prompt','text':(pr/'发现手册/交互控件范围.prompt').read_text()})
     parts.append({'path':'发现手册/列表代表项.prompt','text':(pr/'发现手册/列表代表项.prompt').read_text()})

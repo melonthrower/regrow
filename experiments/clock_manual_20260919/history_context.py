@@ -53,15 +53,18 @@ def findings(records,state,task_region,name,task):
 
 
 
-def identity_candidates(records,state,binding,visual_hits):
+def identity_candidates(records,state,binding,visual_hits,source_destinations=None):
     """Disclose local identity context; backend matching still sees all records."""
     anchors={binding.get('region_ref'),binding.get('working_region'),binding.get('task_region'),
              *state.get('interactive_regions',[]),*state.get('region_path',[])[-1:]}
     selected=set(anchors)
-    for rid in anchors:
-        for action in records.get(rid,{}).get('actions',{}).values():
-            if rid!=binding.get('region_ref') or action.get('control')!=binding.get('control_ref'):continue
-            selected.update(action.get('interactive_regions',[]))
+    if source_destinations is not None:
+        selected.update(source_destinations)
+    else:
+        for rid in anchors:
+            for action in records.get(rid,{}).get('actions',{}).values():
+                if rid!=binding.get('region_ref') or action.get('control')!=binding.get('control_ref'):continue
+                selected.update(action.get('interactive_regions',[]))
     hit_ids=set()
     for hit in visual_hits:
         rid=hit.get('region_ref')

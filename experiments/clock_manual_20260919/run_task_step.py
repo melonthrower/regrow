@@ -58,8 +58,12 @@ def build_attempt_update(root,transport,folder):
         '实际入口':'系统返回' if proposal['action']=='back' else owner['name'] if proposal['action'] in ('scroll','wait') else owner['controls'][binding['control_ref']]['name'] if binding.get('control_ref') in owner['controls'] else proposal['target'],
         '动作意图':proposal,'实际动作':receipt.get('executed_steps', [proposal]),'回执':receipt,
         '登记说明':'保留工作区块，按实际前后图登记落点；系统返回属于来源区块，无控件，不为它新建控件。'}
-    from region_behavior_split import history as source_history
-    dynamic['来源区块历史行为比较']=source_history(owner,proposal.get('target',''))
+    import source_region_candidates as source_candidates
+    recalled=source_candidates.recall(records,binding,proposal['action'],folder.name)
+    if not recalled['confirmed']:
+        from region_behavior_split import history as source_history
+        dynamic['来源区块历史行为比较']=source_history(owner,proposal.get('target',''))
+        dynamic['旧入口说明']='这里按旧入口名称提供线索，不证明本次来源身份或历史所在标签。'
     if binding.get('association'):
         dynamic['控件关联待核对']=binding['association']
         dynamic['登记说明']+=' 本动作已按模型坐标执行，控件身份尚未确认；不要把候选当事实。仍可见的实际控件按普通更新登记名称及点击框，空白关闭不虚构控件。'
@@ -79,15 +83,18 @@ def build_attempt_update(root,transport,folder):
     from region_identity import candidates
     dynamic['当前截图视觉匹配到的既有区块']=candidates(records,snapshot,folder/'after.png')
     from update_step import known_regions
-    dynamic['已知区块']=known_regions(records,state,binding,dynamic['当前截图视觉匹配到的既有区块'])
+    dynamic['已知区块']=known_regions(records,state,binding,dynamic['当前截图视觉匹配到的既有区块'],source_destinations=recalled['destinations'])
+    reference=source_candidates.reference(records,snapshot,recalled,dynamic['当前截图视觉匹配到的既有区块'],folder/'after.png')
     from region_candidate_names import candidates as named_candidates
     dynamic['已知区块'],region_names=named_candidates(records,dynamic['已知区块'])
     labels={rid:label for label,rid in region_names.items()}
     dynamic['当前截图视觉匹配到的既有区块']=[
         {**{k:v for k,v in hit.items() if k!='region_ref'},'name':labels[hit['region_ref']]}
         for hit in dynamic['当前截图视觉匹配到的既有区块']]
+    dynamic['本次入口历史落点']=source_candidates.describe(recalled,labels)
     dynamic['区块名称使用']='身份引用使用已知区块中的完整name；同名区块附描述区别，仅用于本轮关联，不代表新建或合并。'
     u=build_update_request(root,dynamic,[str((folder/n).relative_to(run)) for n in ['before.png','after.png']])
+    u=source_candidates.attach(u,reference,labels)
     u['region_names']=region_names
     write_json(folder/'update_request.json',u)
     return u

@@ -102,6 +102,9 @@ def prepare(root,records,state,frame,foreground=None):
              '省略的候选数量':plan.get('omitted_candidates',0)}
     if plan['mode']!='local':
         dynamic['历史身份候选']=history_rows
+        dynamic['本次运行身份库']={'已登记区块总数':len(records),'空库':not records,
+            '说明':'本次运行尚未登记任何历史区块；这是空库，不是历史证据未提供。当前图中范围和职责可辨认的区块可按identity=new登记，无需旧对象比较；看不清的身份仍保留不确定。' if not records else
+            '本次运行已有历史区块；视觉候选为空或没有合格模板不代表空库，仍须对照已提供的历史身份。'}
         dynamic['身份候选范围']='视觉候选之外的全部历史身份另列文字索引；无模板、未定位或未匹配均不等于新对象。历史描述、控件和上下文须与当前截图核对。'
         dynamic['本轮观察范围']='整张截图中实际可交互的前景功能区，目标未出现也要报告其他当前区块；本轮定位区块仅用于focus_presence，不限制regions。controls留空。'
     if plan.get('foreground_check'):

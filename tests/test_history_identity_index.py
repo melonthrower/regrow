@@ -61,3 +61,14 @@ def test_native_supplement_retains_full_index_and_context(tmp_path):
     assert set(result['discovery_context']['region_names'].values()) == set(rs)
     rows = json.loads(result['user_prompt'])['相关历史候选']
     assert next(r for r in rows if r['name'] == 'Panel 11')['行为适用上下文'] == 'only in connection tab'
+
+def test_discovery_distinguishes_empty_registry_from_missing_visual_candidates():
+    m = mod('discovery_step')
+    empty = json.loads(m.prepare(ROOT, {}, {}, 'frame.png')['user_prompt'])
+    existing = json.loads(m.prepare(ROOT, records(), {'discovery_mode': 'relocate'},
+                                  'frame.png')['user_prompt'])
+    assert empty['本次运行身份库']['已登记区块总数'] == 0
+    assert empty['本次运行身份库']['空库'] is True
+    assert existing['本次运行身份库']['已登记区块总数'] == 12
+    assert existing['本次运行身份库']['空库'] is False
+    assert len(existing['历史身份候选']) == 12

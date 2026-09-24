@@ -69,7 +69,6 @@ def reopen_blocked(run,frame):
 def request(root,job,context):
     original=deepcopy(job['request'])
     if job['stage']=='action' and not original.get('needs_task_inspection'):original=helper('visual_choices').prepare(original)
-    prompt=Path(root)/'遍历prompt/纠错/步骤纠正.prompt'
     edit={'type':'object','properties':{n:{'type':'string'} for n in ('region','control','field','before','after','evidence')},
           'required':['region','control','field','before','after','evidence'],'additionalProperties':False}
     fields={'blocked_by':{'type':'string','enum':['none','blocking_popup','unexpected_exit','external_app','control_not_visible','binding_conflict','model_response_parse_error','review_required']},'reason':{'type':'string'},'resolution':{'type':'string','enum':['revise','observe','edit_record','defer','blocked']},
@@ -92,8 +91,8 @@ def request(root,job,context):
         dynamic['待消歧控件']=helper('visual_choices').describe(original)
 
     principle=Path(root)/'遍历prompt/通用/探索验证原则.prompt'
-    parts=[{'path':'纠错/步骤纠正.prompt','text':prompt.read_text()},
-           {'path':'通用/探索验证原则.prompt','text':principle.read_text()}]
+    parts=helper('correction_prompts').parts(root,job,context)
+    parts.append({'path':'通用/探索验证原则.prompt','text':principle.read_text()})
     if job['stage']=='action':
         target_prompt=Path(root)/'遍历prompt/动作/目标观察阅读.prompt'
         parts.append({'path':'动作/目标观察阅读.prompt','text':target_prompt.read_text()})

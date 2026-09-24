@@ -2394,3 +2394,7 @@ nor falsely retired. Exhausting all other work produces
 临时逐步遍历器发现步支持同截图增量登记：已确认部分先保存，身份缺口定向检索并显式补全，全部缺口处理前仍停留发现步。合同和验证边界见 [同图增量登记](modules/stepwise_discovery_completion.md)。
 
 2026-09-24：复制逐步遍历器正常更新加入来源动作候选及最多一张历史区块裁图；保留跨入口视觉召回、动作前区块和原图1/2语义。沿原身份登记，不自动并图或转移任务完成。24项聚焦与16副本各11项通过，保存帧及隔离登记通过、实机暂停；详见[区块身份](modules/stepwise_region_identity.md#来源动作候选与单张历史区块裁图2026-09-24)。
+
+### 普通纠错提示模块选择（2026-09-24）
+
+复制遍历器 `correction_prompts.py` 为 `step_repair.request` 选择公共手册及对应专项模块；共享行为核对仍走独立专用请求。模块选择依据当前阶段、结构化诊断和证据，混合错误组合加载，旧无结构诊断保留阶段指引。详见 `design/modules/stepwise_region_identity.md`。

@@ -1,3 +1,4 @@
+import json
 import pytest
 from tests.test_recovery_discovery import mod, ROOT
 
@@ -6,6 +7,10 @@ from tests.test_recovery_discovery import mod, ROOT
 @pytest.mark.parametrize('stage', ['discovery', 'task_proposal', 'action', 'update', 'recovery', 'correction'])
 def test_actual_transport_discloses_shared_environment_scope_before_model_call(monkeypatch, tmp_path, platform, stage):
     monkeypatch.syspath_prepend(str(ROOT))
+    # The shared send path now checks prerequisite records for discovery/update.
+    (tmp_path/'knowledge_current.json').write_text(json.dumps({'snapshot':'initial'}))
+    (tmp_path/'initial/regions').mkdir(parents=True)
+    (tmp_path/'initial/runtime_state.json').write_text('{}')
     module = mod('recover_external') if platform == 'android' else mod('desktop_transport')
     cls = module.RecoveryRun if platform == 'android' else module.DesktopRun
     runner = cls.__new__(cls)

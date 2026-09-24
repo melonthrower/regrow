@@ -19,3 +19,7 @@ HTTP与GUI沿原session_limits跨轮累计；候选Luna HTTP同样入账。Codex
 2026-09-23 代表性调查结束边界：共享任务结束条件区分有限反馈调查与指定效果验证。对象、真实执行及充分后续观察成立时，代表调查可记录“本次未见明确响应”结束，不证明功能有效/永久无效；明确暂停、保存等效果目标仍需对应结果。缺失/遮挡/身份不明不能机械done，继续尝试必须说明新增证据价值。提出、动作、更新、累计核对复用该提示，未新增状态或次数阈值。设计与生成请求已独立读者审查；tests/test_task_history_frames.py 3 passed。两次实际Luna保存证据核对：时间轴代表调查done，尚未点击的暂停任务pending；隔离commit通过。原图登记及恢复另记；旧before时点与c0020误合并尚未修复。证据records/representative_probe_20260923。
 
 Audio原图0193完成代表调查累计登记，旧0192未投递提案保留为superseded_by_task_review；未修改任何旧截图、旧动作或c0020身份。2HTTP/0GUI均已入账。Audio/Retro队列排空后恢复，具体后续GUI效果尚待新观察。
+
+## Chrome 基础能力范围（2026-09-24）
+
+新增运行配置 `experiments/clock_manual_20260919/scopes/chrome_basic.txt`，由启动记录写入 manifest.exploration_scope，经原共同发送入口传入各阶段。以代表性基本能力为边界，网页是测试材料，不展开网站业务、无限实例或高级配置；范围外任务仍用 record/skip_task，不伪称成功。非固定深度截断，也不是 Chrome 全功能覆盖声明。该范围目前仅用于新增 Chrome，其他运行不自动改写。

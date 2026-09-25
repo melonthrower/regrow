@@ -245,3 +245,22 @@ clear responsibility and a small interface, so it is easy to locate and debug.
 Consolidate shared logic there rather than duplicating it across workflow steps.
 Reuse existing modules; do not split tightly coupled trivial helpers into many
 files or introduce unnecessary abstraction merely to reduce file length.
+
+## GitHub synchronization and design handoff
+
+User authorization (2026-09-25): after each verified code/documentation batch,
+synchronize the approved source export to the private `melonthrower/regrow`
+repository without asking for push permission again. This is separate from the
+workspace's existing origin. Preserve remote history; do not force-push. Do not
+upload runtime records, screenshots, credentials, private endpoints, dependency
+links, or unverified edits as accepted changes. A research snapshot must clearly
+state its limited verification scope and does not imply a release/full gate.
+
+After every design, deliver a separate design document and concrete change map
+for external Astra review. Pin the map to the exported GitHub commit; include
+repository-relative file paths, verified line anchors/ranges, function names,
+current behavior, proposed edits, and acceptance cases. Label new files as new
+(no invented existing line numbers). Distinguish proposed changes, implemented
+changes, and behavior actually validated. If the source changes, issue a new
+version rather than silently retaining stale line references. Include the
+matching source/diff and a portable review package when needed.

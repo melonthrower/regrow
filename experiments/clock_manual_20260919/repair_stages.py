@@ -306,8 +306,18 @@ def observe(runner,job):
     q['user_prompt']=json.dumps(dynamic,ensure_ascii=False)
     job['observations']+=1;runner.save(job)
     ref,reply=runner.call(q)
-    jsonschema.validate(reply,q['response_schema']);discovery.validate_identity(reply)
-    job['supplements'].append({'source_call':ref,'image':str(frame.resolve()),'reply':reply})
+    # Evidence must survive rejection; preserving it does not register identities.
+    evidence={'source_call':ref,'image':str(frame.resolve()),'reply':reply,
+              'validation':{'status':'pending'}}
+    job['supplements'].append(evidence)
+    runner.save(job)
+    try:
+        jsonschema.validate(reply,q['response_schema']);discovery.validate_identity(reply)
+    except (ValueError,jsonschema.ValidationError) as error:
+        evidence['validation']={'status':'rejected','error':helper('step_repair').diagnostic(error)}
+        runner.save(job)
+        raise
+    evidence['validation']={'status':'validated'}
     runner.save(job)
     if job['stage']!='update':
         def await_frame(records,state,snapshot,temp):

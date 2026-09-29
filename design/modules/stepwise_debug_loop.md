@@ -31,3 +31,9 @@ Audio原图0193完成代表调查累计登记，旧0192未投递提案保留为s
 推断写reason；findings只写界面观察、明确的界面声明或实际历史支持的事实，注明来源与条件，不凭知识补齐未见值、完整范围或保存结果。第三步任务/任务结果核对.prompt按实际前后观察修正推断；一次针对性观察回答原问题后不追加全部选项或两两组合，指定执行目标仍须对应证据。区块探索任务.prompt只增加这一规则的入口说明，第二步、schema、状态和调度均不改。
 
 保存帧原生验收及残留边界见本月日志和artifacts/relation_planning_native_20260924_01。没有恢复正式遍历、执行新GUI或部署旧冻结运行；不能把少量减测案例推为所有有价值关系都会被识别。
+
+## 2026-09-29 失败补观察证据保留
+
+`repair_stages.observe` 在收到可解析回复后，先将原回复、截图、调用来源存入 episode.supplements，再做原格式/身份校验。每项 validation 标明 pending、rejected（含原诊断）或 validated；validated 仅表示该阶段适用的补观察校验通过，不表示身份已登记。拒绝仍抛回原纠错，原请求和一次补观察上限不变；下一次 `step_repair.request` 可看到失败补图及原始回复。action/task_proposal/function_registration 的 observe_registered 分流未改，网络/解析失败不属于此修复。
+
+Clock 原生保存帧验证采用实际运行冻结源码加此单项补丁，完整隔离运行及原任务/历史保留。首次新观察0828因输出上限截断，未覆盖新增分支；随后将历史实际0826回复原样重放，补丁保留身份拒绝，新纠错0829明确核对两张图后仍要求观察，正常Runner保持correction_blocked。合计2新HTTP/0GUI；未修改原图或部署原运行。失败证据传递已验证，遮挡取证、同图补全停滞和输出截断仍未解决，不能宣称导航或连续探索成功。记录见 records/supplement_evidence_20260929_01。

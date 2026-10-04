@@ -2,6 +2,8 @@
 
 # GUI-ReWalk
 
+当前逐步遍历开发从[本地开发入口](DEVELOPMENT.md)进入，其中明确活动源码位置及模块、prompt和测试导航。以下原项目说明保留给其他实现；不要据此在旧逐步副本上重复开发。
+
 ## Local deployment
 
 For the maintained screenshot-only visual traversal entry point, use

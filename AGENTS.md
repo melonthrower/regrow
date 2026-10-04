@@ -1,5 +1,13 @@
 # Repository working rules
 
+## Development navigation
+
+For current stepwise traversal work, start with [DEVELOPMENT.md](DEVELOPMENT.md)
+to locate the active development checkout and its module/test index. The local
+workspace root and source-export checkout may differ; do not alternate edits
+between them. A development worktree under a historical temporary path is not
+disposable test output. Other framework work retains its existing module routing.
+
 Before changing framework code:
 
 1. Read `design/CURRENT_FRAMEWORK.md` (the short global index and shared

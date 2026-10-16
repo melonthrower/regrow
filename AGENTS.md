@@ -272,3 +272,15 @@ current behavior, proposed edits, and acceptance cases. Label new files as new
 changes, and behavior actually validated. If the source changes, issue a new
 version rather than silently retaining stale line references. Include the
 matching source/diff and a portable review package when needed.
+
+## Framework simplicity memory (user confirmed 2026-10-16)
+
+- Keep each business decision in one responsible implementation: recognition identifies objects; traversal selects and advances work; records persist accepted results. Consumers reuse that implementation instead of independently interpreting the same rule.
+- Keep one authoritative record for each fact. Select history and prompt material from those records; do not maintain parallel summaries that require manual synchronization.
+- Design each call from its question and required output, then select only necessary material. Do not construct the entire ledger first and trim it in rendering.
+- Add rules only for an explicit requirement or evidenced failure. Put deterministic checks in code; do not automatically turn each failure into a permanent prompt prohibition. Retain semantic guidance the model needs to answer correctly.
+- Replace superseded logic in the same change, including obsolete branches, forwarding interfaces, and current documentation. Preserve historical evidence outside the active maintenance path.
+- Group cohesive responsibilities in readable files. Avoid trivial forwarding files and avoid mixing recognition, scheduling, and persistence merely to reduce file count.
+- For each change, show the concrete problem, responsible implementation, and retired logic. For model-behavior changes, also show representative complete prompt/history/output. Use proportionate verification and the required unfamiliar-reader review; do not substitute a short excerpt or schema validity for semantic correctness.
+- When a small requirement needs the same judgment patched in many places, inspect ownership and interfaces before adding patches. Necessary cross-module wiring is allowed; duplicated business decisions are the warning sign.
+- Next agreed focus: first trace foreground/interactive-region information through recognition, scheduling, candidate selection, execution checks, and registration. Separate scene advice from evidence-based operation validation, preserving task ownership and actual-action evidence. Then consolidate history selection at its production entry. These are pending work, not implemented or accepted behavior; do not expand features before clarifying these chains.

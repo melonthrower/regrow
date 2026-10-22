@@ -290,3 +290,11 @@ matching source/diff and a portable review package when needed.
 Luna interprets current UI semantics and actively explores; the framework supplies relevant historical identities/knowledge so Luna can distinguish old objects from new, maintains stable records and graph relationships, and executes/verifies actual operations. Do not expect Luna to remember all prior controls without supplied context. Improve (1) semantic structure registration, (2) framework visual recall and identity association with Luna confirmation, and (3) informed exploration using those records.
 
 Foreground is a shared prompt concept used where needed, including action selection, not exclusively discovery. Observed objects and visual candidates are evidence aids, not an operation whitelist; absence is not proof of inoperability, and a match is not proof of operability or success. Keyboard/global actions require their focus and scope to be considered. Do not introduce mandatory per-step foreground output merely to share its definition. These principles supersede earlier suggestions to restrict foreground guidance to discovery. Existing interactive_regions gates still operate; changing their restrictive use is pending implementation. Do not claim this memory edit removed them. Preserve current-region priority, task/preparation ownership, shared identity, and summary timing.
+
+## 纠错信息可读性记忆（用户确认 2026-10-22）
+
+- 给用户解释问题和给 Luna 提供纠错上下文时，使用具体控件名、所属区块和简短的问题描述；同名对象只补充必要的区分信息。
+- 不把 JSON 路径、数组下标或通用“格式错误、按格式修订”当作错误说明。底层路径和完整校验堆栈留在调试日志。
+- 纠错说明必须针对最新失败回复，说清哪个对象、哪里有问题、实际内容和必要要求；不要重复整份回复来代替定位问题。
+- 不在每个对象、每轮历史中重复固定解释，不堆括号补充说明。共享字段含义在定义处说明一次；上下文只提供本次判断需要的材料。
+- 本记忆是后续实现和沟通要求，不表示现有纠错实现已经修改或验证。

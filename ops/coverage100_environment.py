@@ -22,10 +22,21 @@ EMULATOR = ANDROID_SDK / "emulator/emulator"
 ADB = ANDROID_SDK / "platform-tools/adb"
 
 
-def _free_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
+def _free_port(*, even: bool = False) -> int:
+    while True:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = int(sock.getsockname()[1])
+            if not even or port % 2 == 0:
+                return port
+            # Linux may always allocate odd ephemeral ports. Probe the adjacent
+            # console port while its odd ADB peer is still held by this socket.
+            with socket.socket() as console:
+                try:
+                    console.bind(("127.0.0.1", port - 1))
+                except OSError:
+                    continue
+                return port - 1
 
 
 def _wait(predicate, timeout: float, description: str):
@@ -80,18 +91,35 @@ def start_fresh_desktop(*, name: str, qcow: str = "/tmp/System_seeded_v2.qcow2",
                         image: str = "happysixd/osworld-docker", timeout: float = 180,
                         log_path: Optional[Path] = None) -> FreshEnvironment:
     """Start a new seeded desktop container with a new storage volume."""
+    if not Path(qcow).is_file():
+        raise ValueError(f"Desktop seed is not a regular file: {qcow}")
     control, vnc, vlc, chrome = (_free_port() for _ in range(4))
     command = ["docker", "run", "-d", "--rm", "--name", name,
+               "--device", "/dev/kvm", "--cap-add", "NET_ADMIN",
+               "-e", "RAM_SIZE=4G", "-e", "CPU_CORES=4", "-e", "DISK_SIZE=32G",
                "--mount", f"type=bind,src={qcow},dst=/System.qcow2,readonly",
                "--mount", "type=volume,dst=/storage",
                "-p", f"127.0.0.1:{control}:5000", "-p", f"127.0.0.1:{vnc}:8006",
                "-p", f"127.0.0.1:{vlc}:8080", "-p", f"127.0.0.1:{chrome}:9222", image]
-    container = subprocess.check_output(command, text=True).strip()
+    if log_path is not None:
+        log_path = Path(log_path)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_path.with_suffix('.command.json').write_text(json.dumps(command, indent=2))
+    launched = subprocess.run(command, capture_output=True, text=True, check=False)
+    if log_path is not None:
+        log_path.write_text(json.dumps({'returncode': launched.returncode,
+            'stdout': launched.stdout, 'stderr': launched.stderr}, indent=2) + '\n')
+    launched.check_returncode()
+    container = launched.stdout.strip()
     environment = FreshEnvironment("desktop", control, container=container, log_path=log_path)
     try:
         import requests
-        _wait(lambda: requests.get(f"http://127.0.0.1:{control}/screenshot", timeout=5).status_code == 200,
-              timeout, "fresh desktop controller did not become ready")
+        def ready():
+            try:
+                return requests.get(f"http://127.0.0.1:{control}/screenshot", timeout=5).status_code == 200
+            except requests.RequestException:
+                return False
+        _wait(ready, timeout, "fresh desktop controller did not become ready")
     except Exception:
         environment.cleanup()
         raise
@@ -101,10 +129,10 @@ def start_fresh_desktop(*, name: str, qcow: str = "/tmp/System_seeded_v2.qcow2",
 def start_fresh_android(*, avd: str = "guitraverse_mobile_seed", feature_vulkan: bool = True,
                         timeout: float = 180, log_path: Optional[Path] = None) -> FreshEnvironment:
     """Start a disposable read-only emulator process from the seeded AVD."""
-    port = _free_port()
-    while port % 2:
-        port = _free_port()
-    grpc = port + 3000
+    port = _free_port(even=True)
+    grpc = _free_port()
+    while grpc in (port, port + 1):
+        grpc = _free_port()
     command = [str(EMULATOR), "-avd", avd, "-read-only", "-no-snapshot-save",
                "-no-window", "-no-audio", "-no-boot-anim", "-gpu", "swiftshader_indirect",
                "-port", str(port), "-grpc", str(grpc)]

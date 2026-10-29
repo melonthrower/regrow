@@ -1,3 +1,5 @@
+> 当前 regrow 框架开发入口：[DEVELOPMENT.md](DEVELOPMENT.md)，源码在本根目录 `src/regrow/`。下文保留其他研究管线的原说明。
+
 🎉 **News:** Our paper has been accepted by **IJCAI 2026**!
 
 # GUI-ReWalk

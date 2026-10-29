@@ -1,18 +1,28 @@
-# 本地开发入口
+# regrow 当前开发入口
 
-当前逐步遍历器的开发源码与模块文档在[活动开发checkout](artifacts/tmp_tests/component_scheduler_20261006_01/implementation/DEVELOPMENT.md)。
+当前逐步框架唯一维护源码是 [src/regrow](src/regrow)。先读 [当前框架](design/CURRENT_FRAMEWORK.md)，再按 [识别、遍历、记录](design/modules/stepwise/README.md) 找代码。
 
-- [按三步主流程、异常处理与共享能力找代码和prompt](artifacts/tmp_tests/component_scheduler_20261006_01/implementation/design/modules/stepwise/README.md)
-- [修改时核对跨步连接](artifacts/tmp_tests/component_scheduler_20261006_01/implementation/DEVELOPMENT.md#change-connections)
-- [按流程和模块找测试](artifacts/tmp_tests/component_scheduler_20261006_01/implementation/tests/STEPWISE_INDEX.md)
-- [任务规划：现行实现与待实现方案](artifacts/tmp_tests/component_scheduler_20261006_01/implementation/design/modules/stepwise/tasks.md)
+查当前逐步框架时，先在 `src/regrow/`、`tools/`、`tests/` 内搜索。根目录 `.ignore` 排除旧实验、工作树、运行证据和审阅副本；不要用 `rg --no-ignore` 或递归扫描整个仓库来定位当前实现。只有核对指定历史运行时才显式打开其旧路径。`gui_rewalk/` 是独立研究/采集管线，不能当作 regrow 的另一份实现，也不能按废弃副本删除。
 
-本根目录保留原GUI-ReWalk仓库、历史代码、依赖和实验原件；它的逐步源码比活动checkout少了地图/历史投影等文件。修改当前逐步框架时先进入上述checkout，不在两个位置交替修改同一功能。其他框架工作按根目录原模块文档定位。
+- 识别：`src/regrow/recognition/`，当前截图与已有身份 → 对象观察。
+- 遍历：`src/regrow/traversal/`，任务、下一步选择、结果核对、恢复与续接。
+- 记录：`src/regrow/records/`，对象/任务/动作知识、事务发布、相关历史查询。
+- 提示：[统一组成入口](src/regrow/prompts/流程/调用组成.json)；正文、规则和输出呈现均在 `src/regrow/prompts/`。
+- 平台与模型：`src/regrow/runtime/`；启动和展示工具在 `src/regrow/tools/`，不决定探索策略。
 
-活动checkout虽位于历史临时目录下，却是有效Git worktree，不得按临时测试输出删除。当前三步组件与集中调度批次从已接受513cc565独立开发，验证范围见其月度日志；有限接线验证不等于全地图或长跑验收。
+当前机器验证使用 `/data/shenghonghui/miniconda3/envs/guiwalk-android/bin/python`，须先激活 `guiwalk-android` 环境；系统默认没有 `python` 命令。环境激活后正常入口为 `python src step ...`、`python src session ...`；桌面批次使用 `python tools/run_stepwise.py ...`。`python src step --help` 可查看参数。冻结源码保留同一目录结构，直接以 `python <冻结目录> session ...` 执行，不借用宿主的另一个源码版本。
 
-原工作树 `artifacts/tmp_tests/clock_continue_20261003_01/docs-worktree` 及其中28项已有修改原样保留，作为未接受候选参考；不要继续在其中交替修改当前框架，也不得按临时测试输出删除。冻结运行仍保留各自源码引用。
+旧 `experiments/clock_manual_20260919/` 不再是开发入口。因原运行清单仍引用它，源码原样保留供历史核对；`.ignore` 将其排除出默认搜索。不要在那里继续修复，也不要把历史回放当作当前运行路径。
 
-真实实验保留原run位置；新记录集中在本工作区的 `artifacts/runs/`，导航检查按批次保存在 `artifacts/tmp_tests/<唯一批次>/`，审阅包保存在 `to_astra/<唯一批次>/`。具体批次与验证结论见活动checkout的月度变更记录，旧包不覆盖。冻结运行以其run_manifest中的源码为准，不受checkout新修改自动影响。
+先前三部分职责重组的限定验证、旧候选边界和未完成项见 [历史实施记录](design/THREE_PART_FRAMEWORK.md)；本次根目录迁移见 [目录迁移记录](design/ROOT_MIGRATION_20261025.md)。迁移前已有工作不是正确性基准。最新代码未因目录整理成为全框架已验收版本。
 
-导航整理保留源码、测试和运行证据原位置。将来迁移活动checkout到长期目录时，必须一并更新本页和引用它的工作方式，并核对旧运行的源码引用；不能只复制目录再维护两份。
+长期 Prompt 工作台继续复用 `tools/prompt_review_editor.py`；数据目录、用户笔记与历史原件不变，详见 [工作台说明](tools/prompt_review_editor/README.md)。其他 GUI-ReWalk 研究管线和独立采集原本就在本根目录，保持各自模块入口。
+
+修改代码仍须保留基线、更新对应当前模块与月志、按影响做聚焦验证和陌生读者审阅；有 GUI/Luna 验证时区分保存帧和真实执行，不默认运行全量门禁。
+
+## 2026-10-25 根目录迁移
+
+当前唯一开发目录是 `/data/shenghonghui/projects/GUI-ReWalk`，源码直接位于本目录 `src/regrow/`。原 `artifacts/tmp_tests/function_state_20261025_01/implementation/` 保留为迁移来源，不再修改；其他历史 checkout 和运行冻结源也不是当前入口。源码按原内容迁入，不改变既有候选的验收状态。迁移证据见 `artifacts/runs/root_migration_20261025_01/`。
+
+## Git源码基线（2026-10-29）
+当前`src/`及运行需要的Prompt/JSON/页面资源纳入Git；根tools只新增启动、Prompt工作台、运行看板及其依赖资源。研究测试和可选本地工具本批不新增跟踪，文件仍保留；既有已跟踪文件不删除、不取消跟踪。运行产物、截图、凭据与缓存保持本地。此基线是当前研究源码快照，不表示全框架已验收。历史experiments及旧工作树不再作为活动开发入口。

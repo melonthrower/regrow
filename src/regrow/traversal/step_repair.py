@@ -219,6 +219,10 @@ def request(root, job, context):
     if job['stage'] == 'action' and job.get('action_target_doubt'):
         from regrow.recognition import action_target_review
         return action_target_review.request(root, job)
+    if not (job.get('control_identity_pair') or job.get('control_identity_candidates')
+            or job['request'].get('needs_task_inspection') or job.get('record_edit')
+            or job.get('pre_dispatch_review') or _correction_prompts.needs_record_repair(job)):
+        return _correction_prompts.original_reply(root, job)
     original = deepcopy(job['request'])
     identity_review = bool(job.get('control_identity_pair') or job.get('control_identity_candidates'))
     if job['stage'] == 'update' and original.get('semantic_request') and not identity_review:
@@ -572,6 +576,14 @@ class Runner:
                         self.save(job)
                         continue
                 try:
+                    # Collect every schema error before readers/registration can
+                    # stop on the first malformed field. Task names can be
+                    # checked independently even when another field is invalid.
+                    if not job.get('record_edit'):
+                        _, records, _ = _record_load(self.run)
+                        _registration_diagnostics.check(
+                            'task_proposal' if job['stage'] == 'task_proposal' else 'reply',
+                            job['request'], job['candidate'], records)
                     from regrow.traversal.object_registration import complete as complete_objects
                     complete_objects(self, job)
                     result = self.adapters.accept(self.root, self.run, job)
@@ -665,6 +677,18 @@ class Runner:
             job['history'].append({'call': ref, 'role': q.get('role')})
             try:
                 if repairing:
+                    if q.get('correction_format') == 'original':
+                        # Validate and publish through the original stage below;
+                        # no proposal wrapper or partial-field merge is involved.
+                        candidate = deepcopy(reply)
+                        fingerprint = hashlib.sha256(json.dumps([candidate, job['request'], job.get('supplements'), job.get('record_edit')], sort_keys=True).encode()).hexdigest()
+                        if fingerprint in job['seen']:
+                            self.stop(job, '重复提交同一证据下已拒绝的提案')
+                        job['seen'].append(fingerprint)
+                        job.pop('rejected_reply', None)
+                        job.update(request=deepcopy(q['original_request']), candidate=candidate, status='accept')
+                        self.save(job)
+                        continue
                     if q.get('role') == 'action_target_review':
                         from regrow.recognition import action_target_review
                         reviewed, candidate = action_target_review.accept(q, reply, ref)

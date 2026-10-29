@@ -4,6 +4,48 @@ This is prompt composition only: acceptance and repair capabilities stay in
 repair_stages. Unknown older diagnostics retain stage-level record guidance.
 """
 import json
+from copy import deepcopy
+
+
+def needs_record_repair(job):
+    """Keep existing observation/edit capabilities for record-level conflicts."""
+    report = job.get('error')
+    if not isinstance(report, dict):
+        return False
+    return any(row.get('code') in {'task_owner', 'existing_control_conflict',
+        'unknown_candidate_control', 'region_ownership_review', 'control_owner_surface',
+        'duplicate_control_owner'} for row in report.get('errors', []))
+
+
+def original_reply(root, job):
+    """Ask the original question again, using its sent contract and evidence."""
+    from regrow.prompts.compose import load
+    from regrow.prompts.correction_feedback import describe
+    original = deepcopy(job['request'])
+    if job['stage'] == 'update' and original.get('semantic_request'):
+        from regrow.traversal.object_registration import semantic_revision
+        original, _ = semantic_revision(original, job.get('candidate') or {})
+    rejected = job.get('rejected_reply', job.get('candidate'))
+    feedback = {'本次需要修正的问题': describe(job.get('error'), rejected, original),
+                '最新被拒绝回复': rejected,
+                '执行状态': '原动作已经执行，本次只修正结果登记。' if job.get('attempt') else '本步骤尚未执行动作。'}
+    if isinstance(job.get('error'), dict) and job['error'].get('unchecked'):
+        feedback['尚未完成的检查'] = job['error']['unchecked']
+    if job.get('parse_failure') and rejected is None:
+        feedback['回复解析问题'] = job['parse_failure']
+    if job.get('supplements'):
+        feedback['补充观察'] = deepcopy(job['supplements'])
+    part = load(root, ['纠错/原格式重答.prompt'])[0]
+    text = original['user_prompt'] + '\n\n## 本次修正\n' + json.dumps(feedback, ensure_ascii=False, indent=2)
+    result = {**original, 'role': 'step_correction', 'stage': 'step_correction',
+            'correction_format': 'original', 'original_request': original,
+            'system_prompt': original['system_prompt'] + '\n\n' + part['text'],
+            'user_prompt': text, 'dynamic_prompt': text,
+            'fixed_parts': [*deepcopy(original.get('fixed_parts', [])), part]}
+    for key in ('_structured_user_prompt', '_presentation_digest'):
+        result.pop(key, None)
+    return result
+
 RECORD_CODES = {'duplicate_submission', 'duplicate_binding', 'existing_control_conflict', 'list_representative', 'task_owner'}
 OWNER_CODES = {'owner', 'control_owner_surface', 'duplicate_control_owner', 'region_ownership_review', 'parent_region', 'parent_cycle', 'local_region_bounds', 'local_control_owner', 'local_control_duplicate'}
 

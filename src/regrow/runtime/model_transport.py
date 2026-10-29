@@ -103,6 +103,11 @@ def compact_schema(schema):
 
 def prepare_request(root, run, request, platform='android'):
     """Build the complete send request; preview uses this exact path without sending."""
+    if request.get('correction_format') == 'original':
+        # The original is the actual sent contract, including bound aliases.
+        from regrow.prompts.frame_context import validate
+        validate(request)
+        return request
     if platform == 'desktop':
         from regrow.runtime.desktop_transport import prepare_request as desktop_context
         request = desktop_context(root, request)

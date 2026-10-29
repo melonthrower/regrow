@@ -115,6 +115,10 @@ def _record_fields(schema):
 
 def prepare(request, root):
     """One complete template per call, plus only explicitly supplied supplements."""
+    if request.get('correction_format') == 'original':
+        # The saved original already contains the exact field guide and examples.
+        # Do not substitute today's template or wrap its schema in proposal.
+        return request
     from regrow.prompts import run_context
     from regrow.prompts.compose import unindexed
     role = template_role(request, root)

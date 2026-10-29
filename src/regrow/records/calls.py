@@ -21,6 +21,8 @@ def submission(run, ref):
         return (original, candidate)
     if q.get('role') == 'step_correction':
         jsonschema.validate(reply, q['response_schema'])
+        if q.get('correction_format') == 'original':
+            return deepcopy(q['original_request']), reply
         normalized = folder / 'effective_candidate.json'
         if reply['resolution'] == 'edit_record' and normalized.exists():
             return (read(folder / 'effective_request.json'), read(normalized))

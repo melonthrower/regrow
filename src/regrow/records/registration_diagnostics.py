@@ -128,7 +128,8 @@ def collect(stage, q, p, records, binding=None, *, frame=None):
                 if row not in errors:
                     errors.append(row)
         if errors:
-            return {'errors': errors, 'unchecked': ['结构不合格，依赖这些字段的身份、归属和结果校验尚未执行。']}
+            errors.extend(task_reference_errors(stage, q, p, records))
+            return {'errors': errors, 'unchecked': ['所有结构字段已检查；任务提出时还检查了可读取的控件名称引用。依赖未通过字段的身份、归属和结果校验尚未执行。']}
     if stage in ('discovery', 'update'):
         from regrow.prompts.frame_context import primary
         if frame is None:
@@ -245,21 +246,7 @@ def collect(stage, q, p, records, binding=None, *, frame=None):
             conflicts = [k for (k, v) in controls.items() if v['name'] == name and k != cid]
             if conflicts:
                 add('existing_control_conflict', path + '/name', obj, name, {'matching_records': conflicts}, '核对旧对象后复用；已重复登记用merge_into保留历史；不同对象用可区分名称。')
-    if stage == 'task_proposal':
-        region = records.get(q.get('source', {}).get('region'), {})
-        controls = owned_controls(region)
-        for (i, op) in enumerate(p.get('operations', [])):
-            if 'task' in op:
-                continue
-            ids = [k for (k, c) in controls.items() if c['name'] == op['control']]
-            if not op['control']:
-                continue
-            if len(ids) != 1:
-                add('task_owner', f'/operations/{i}/control', op['control'], op['control'], {'matches': ids}, '多条匹配先核对并修订重复记录；无匹配先发现登记，不猜控件名称。')
-        for (i, row) in enumerate(p.get('shared_instances', [])):
-            ids = [cid for (cid, c) in controls.items() if c['name'] == row['control']]
-            if len(ids) != 1:
-                add('task_owner', f'/shared_instances/{i}/control', row['control'], row['control'], {'matches': ids}, '共享成员必须是本区块已登记控件；源身份由登记器核对。')
+    errors.extend(task_reference_errors(stage, q, p, records))
     if stage == 'update' and binding:
         owner = records.get(binding.get('task_region', binding.get('region_ref')), {})
         task = owned_tasks(owner).get(binding.get('task_name'), {})
@@ -268,6 +255,29 @@ def collect(stage, q, p, records, binding=None, *, frame=None):
             if len(matches) != 1 or matches[0] not in records:
                 add('previous_region', f'/previous_regions/{i}/ref', previous['ref'], previous['ref'], list(q.get('region_names') or [v['name'] for v in records.values()]), '按本轮候选区块编号报告可见性。')
     return {'errors': errors, 'unchecked': unchecked}
+
+def task_reference_errors(stage, q, p, records):
+    """Independent name checks remain usable when unrelated fields are invalid."""
+    if stage != 'task_proposal' or not isinstance(p, dict):
+        return []
+    controls = owned_controls(records.get(q.get('source', {}).get('region'), {}))
+    errors = []
+    for key in ('operations', 'shared_instances'):
+        rows = p.get(key, [])
+        if not isinstance(rows, list):
+            continue
+        for i, row in enumerate(rows):
+            if not isinstance(row, dict) or not isinstance(row.get('control'), str):
+                continue
+            if key == 'operations' and ('task' in row or not row['control']):
+                continue
+            ids = [cid for cid, control in controls.items() if control['name'] == row['control']]
+            if len(ids) != 1:
+                errors.append(dict(code='task_owner', path=f'/{key}/{i}/control',
+                    object=row['control'], actual=row['control'], expected={'matches': ids},
+                    repair='多条匹配先核对并修订重复记录；无匹配先发现登记，不猜控件名称。' if key == 'operations' else '共享成员必须是本区块已登记控件；源身份由登记器核对。'))
+    return errors
+
 
 def check(stage, q, p, records, binding=None, *, frame=None):
     report = collect(stage, q, p, records, binding, frame=frame)

@@ -10,7 +10,8 @@ LABELS = {'knowledge': '用途知识', 'region_index': '所属区块', 'index': 
           'findings': '参数发现', 'may_open_content': '是否打开内容',
           'needs_exploration': '是否需要探索',
           'matching_records': '匹配的旧对象', 'matches': '匹配对象',
-          'proposed_region_name': '提出的所属区块', 'proposed_region': '区块引用'}
+          'proposed_region_name': '提出的所属区块', 'proposed_region': '区块引用',
+          'foreground': '前景', 'changes': '修改内容'}
 
 
 TYPES = {'array': '列表', 'object': '对象', 'string': '文字', 'boolean': 'true 或 false',
@@ -77,6 +78,8 @@ def describe(error, reply, request=None):
     indexes = original.get('control_indexes', [])
     def label(obj):
         name = obj.get('name')
+        if not isinstance(name, str):
+            name = None
         index = obj.get('index')
         if not name and type(index) is int and 0 <= index < len(indexes):
             name = names.get(indexes[index])
@@ -86,13 +89,13 @@ def describe(error, reply, request=None):
             ref = obj['task']
             owner, separator, task = ref.partition('/')
             name = (names.get(owner, owner) + '的' + task) if separator else ref
-        if not name:
+        if not isinstance(name, str) or not name:
             return None
         ri = obj.get('region_index')
         regions = proposal.get('regions', []) if isinstance(proposal, dict) else []
-        if type(ri) is int and 0 <= ri < len(regions):
+        if isinstance(regions, list) and type(ri) is int and 0 <= ri < len(regions) and isinstance(regions[ri], dict):
             owner = regions[ri].get('name') or names.get(regions[ri].get('ref'))
-            if owner:
+            if isinstance(owner, str) and owner:
                 name = owner + '中的' + name
         return name
     rows = []
@@ -126,7 +129,7 @@ def describe(error, reply, request=None):
         if item.get('validator'):
             affected, reason = schema_feedback(item, text)
             if affected:
-                field = affected
+                field = (field + '中的' if field else '') + affected
         row = {'对象': subject, **({'字段': field} if field else {}), '问题': reason}
         actual = item.get('actual')
         if item.get('validator') in ('type', 'enum', 'const', 'minimum', 'maximum',

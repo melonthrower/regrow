@@ -47,7 +47,9 @@ def catalog(region):
             for cid,c in owned_controls(region).items() for key,fact in parameter_facts(c).items()}
 
 
-def support_rows(region, values):
+def support_rows(region, values, source=None):
+    from regrow.records.object_store import observation_history
+    call = (source or {}).get('source_call')
     result = []
     for value in values:
         if value == region['id']:
@@ -57,6 +59,15 @@ def support_rows(region, values):
             continue
         controls = owned_controls(region)
         cid = value if value in controls else None
+        if cid is None and call:
+            # New objects receive IDs only during this publication. Resolve
+            # their declared names against this call's accepted objects only.
+            matches = [key for key, control in controls.items()
+                       if control.get('name') == value and any(
+                           event.get('evidence', {}).get('source_call') == call
+                           for event in observation_history(control))]
+            if len(matches) == 1:
+                cid = matches[0]
         if cid is None:
             available = '、'.join(c['name'] + '（' + k + '）' for k,c in controls.items())
             raise ValueError('区块「' + region['name'] + '」的功能支持引用无法对应本区块对象：' + str(value) + '。请使用控件树中的控件ID或本区块ID，不拼接区块与控件引用。本区块控件：' + available + '。这不是缺少用途知识的诊断。')
@@ -138,7 +149,7 @@ def _store(region, name, fields, source, previous=None):
     if not name or not row.get('description','').strip():
         raise ValueError('功能名称和用途说明不能为空')
     if 'supports' in fields:
-        row['support_controls'] = support_rows(region,fields['supports'])
+        row['support_controls'] = support_rows(region,fields['supports'],source)
     elif not row.get('support_controls'):
         raise ValueError('首次更新旧功能时请明确它的对象知识支持')
     facts = catalog(region)

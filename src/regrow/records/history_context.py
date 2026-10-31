@@ -203,6 +203,7 @@ def task_goal(task, records, run=None, *, attempt_refs=()):
             index.setdefault(ref, []).append((region, action))
     selected = set(refs)
     events = []
+    objects = {}
     for ref in sorted(selected, key=order):
         row = {'记录': ref, '关联': '原尝试审计引用：实际作用于其他控件，不支持本控件完成' if ref in invalid else '任务证据' if ref in refs else '期间其他动作'}
         matches = index.get(ref, [])
@@ -213,6 +214,13 @@ def task_goal(task, records, run=None, *, attempt_refs=()):
             outcome = action.get('result', {})
             association = action.get('association', {})
             control = owned_controls(region).get(action.get('control'), {})
+            if ref not in invalid and action.get('delivery') == 'executed_receipt_zero' and control.get('knowledge'):
+                from regrow.records.control_knowledge import evidence
+                key = (region['id'], action['control'])
+                objects[key] = {'区块': region['name'], '控件': control['name'],
+                                'ref': action['control'],
+                                'knowledge': deepcopy(control['knowledge']),
+                                '来源': evidence(control)}
             row.update(区块=region['name'], 入口=control.get('name') or association.get('target') or '未绑定控件', 动作=action.get('operation', '未知'), 执行=action.get('delivery', '未确认'), 观察=outcome.get('description', '尚无观察'), 证据=outcome.get('evidence', ''))
             if action.get('task'):
                 row['原任务'] = action['task']
@@ -230,6 +238,10 @@ def task_goal(task, records, run=None, *, attempt_refs=()):
     if task_value(task, 'result_evidence'):
         result['原任务已有判断'] = {'所属动作': task_value(task, 'attempts', [])[-1] if task_value(task, 'attempts') else None, '当时判断': task_value(task, 'result_evidence'), '用途': '历史判断，可依据后续或此前有效证据纠正，不是完成状态的保证'}
     result['相关动作'] = events
+    if objects:
+        result['已操作对象的当前知识'] = {
+            '说明': '这些对象已有本任务所列的操作记录；当前知识可能来自后续其他任务，不代表由上列某一次动作获得。按知识来源和适用条件对照原问题判断。',
+            '对象': list(objects.values())}
     if facts:
         result['已有参数发现'] = facts
         result['历史阅读'] = reading_guidance(True)

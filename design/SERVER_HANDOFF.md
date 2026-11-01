@@ -2,7 +2,7 @@
 
 队列06的默认启动源码现为 `artifacts/runs/startup_readiness_gate_20261101_01/source`（相对旧source-v2仅两个启动门槛文件），旧应用各自冻结源、预算、图和停点未改。零模型调用的batch先保存startup_reviews并停在startup_review；root看图后调用startup_readiness.confirm，再沿原resume。不能只因进程/窗口名匹配确认，也不能自动放行。已进行调用的旧运行不被新首屏覆盖。
 
-独立Calc配置 `artifacts/runs/startup_readiness_gate_20261101_01/live-calc-retry/batch.json` 的首轮验收为2调用；随后用户询问任务质量，沿原图新增0003菜单栏清点：累计3/4测试额度、0业务GUI、无pending文件，9区块45控件及11个pending任务。剩1调用不足选择+结果，已正常停止；任务终点“各独立命令用途和条件”偏宽，尚未执行，不宣称已膨胀。其它应用尚未按此流程逐个重新准备。原全量运行目前停止，原因仍包括模型SSL、模拟器退出和已确认循环；不要按历史“16运行”描述视为正在跑。
+独立Calc配置 `artifacts/runs/startup_readiness_gate_20261101_01/live-calc-retry/batch.json` 累计11/11测试调用、1次真实GUI（a0001点击File）。0004–0011执行小轮新增8调用；后续建议引用新菜单失败，两次纠错未收敛，a0001结果归档未登记，不可重放。0011重新发现菜单，当前10区块69控件；File任务blocked、另10菜单任务pending。无活动pending_step/execution_pending文件不代表旧结果已登记，File访问边仍为空。完成条件偏宽已反映到回复，尚未操作子命令；本轮未改prompt或任务。其它应用尚未按首轮核对流程逐个重新准备。
 
 新建验证VM曾因dnsmasq无法创建inotify而失去控制网络并超时，失败无模型/应用轨迹，旧helper已保存容器尾日志后清理该无业务失败实例；不要继续盲目创建更多VM。独立Calc准备示例VM仍保留，seed和旧图未重置。源状态与实证见本次报告。
 

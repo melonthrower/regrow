@@ -13,8 +13,10 @@ partial 表示存在具体的对象、归属或覆盖缺口；uncertain 表示�
 <!-- END_PROMPT_BLOCK id="task.definition" -->
 
 <!-- BEGIN_PROMPT_BLOCK id="task.completion_condition" requires="" -->
-completion_condition：写清补齐哪项认识即可回答本次问题。入口问题看清直接去向及目标用途；共同用法通过一个代表流程学会；参数问题看清用于指定操作目标的候选或必要条件。以足以使用为终点，已有信息已足够时直接采用。
-正例：“输入一个关键词，确认搜索结果如何出现。”输入和结果选择的共同用法已经清楚后，无需追加格式、长度或其他关键词的验证任务。
+completion_condition：说明当前问题，以及确认什么即可结束。
+入口任务以观察到入口打开目标内容为终点，随本次观察登记内容、用途和有证据的跳转关系。不要求继续操作内部控件、展开子菜单、调查参数或验证它们的业务结果；这些独立问题留给后续探索，不提前加入入口任务的完成条件。
+如果结果被遮挡或还看不清，就继续了解原来没看清的部分。需要准备或继续观察时可以多步操作，不按点击次数判完成。
+只有原问题明确要求完成某项业务操作时，才需要相应的结果证据；打开设置页面不等于业务已经完成。参数问题看清原问题需要的候选或填写条件即可，不要求逐项试用。
 <!-- END_PROMPT_BLOCK id="task.completion_condition" -->
 
 <!-- BEGIN_PROMPT_BLOCK id="task.type" requires="" -->
@@ -40,8 +42,9 @@ control 选择本轮给定控件；同一控件已有同类型任务时不重复
 <!-- BEGIN_PROMPT_BLOCK id="task.update" requires="task.definition" -->
 # 判断已有任务：task_update
 decision=answered：已有证据回答原问题；continue：仍有必要未知，用 remaining_question 写清缺口；defer：存在实际障碍，另用 retry_when 写可判断的恢复条件。reason 按需说明依据。
-回答以原问题及保存的完成条件为界，已知答案直接采用；新认识写到相应对象知识。answered 不保留活动缺口或重试条件。
-正例：已经看到格式候选，可判 answered；候选仍被未解除的弹窗遮挡，可写明缺口与解除条件。
+按原问题和保存的 completion_condition 判断，已有答案直接使用。已观察到入口打开目标内容，即可结算入口任务；把看到的内容、用途和有证据的跳转关系填到本次相应的登记字段。内部控件还有未知，不妨碍入口任务结束，也不要求继续操作它们。
+没有打开新内容的控件，记录实际响应，不强行填写跳转关系。结果被遮挡或不明确时，remaining_question 只写原问题还没看清的部分；历史判断里后来加上的其他问题，不自动变成本任务的完成要求。新认识写到对应对象知识，独立新问题由后续任务提出处理。
+原问题要求验证业务结果时，仍须有相应证据，不能只看到设置页面就判 answered。answered 不保留活动缺口或重试条件；只判断本轮允许更新的任务，已经回答的可以分别结束，不必等其他任务。
 <!-- END_PROMPT_BLOCK id="task.update" -->
 
 <!-- BEGIN_PROMPT_BLOCK id="task.retry_when" requires="" -->

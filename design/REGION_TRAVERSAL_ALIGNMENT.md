@@ -529,3 +529,5 @@ collection_visual_guard.py 从冻结图外观定位当前控件，再映射点�
 
 ## 2026-10-30 原任务终点固定
 新探索任务在提出时保存completion_condition，后续按同一条件判断直接响应是否足够；入口内部的新问题归对应对象，不扩大原入口终点。该机制不把点击投递当业务成功，也不取消Gmail月报if/else等原问题需要的真实条件与结果证据；本批仅对Clock顶部入口做保存帧验证，未改独立采集流程。
+
+2026-11-01接线补正：区块任务进度统一由src/regrow/records/tasks.py:coverage读取；独立旧discovery缺口及归档结果缺口保留，不再作为有效tasks之外的额外完成门槛。已知功能可直接记录，operations允许空；未回答的有效任务仍保持pending/blocked。Gmail条件分支示例和采集边界不变。

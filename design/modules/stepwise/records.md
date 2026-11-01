@@ -105,3 +105,7 @@ completion_condition作为Task自身事实随原对象存储保存，不另建�
 2026-11-01功能支持具名接线：新对象在物化后才有ID。function_updates.support_rows仍优先接受稳定ID，名称只在本区块具有当前source_call接受事件的对象中唯一解析；当前新对象或已参与本次的旧对象可以匹配，未参与本次旧对象/跨区/歧义不放行。仍需用途知识，最终support_controls保存ID。所有apply调用共用本实现，constraints与功能修订语义不变。原0110完整原答登记通过；2HTTP新保存帧覆盖相邻路径而未触发supports字段，边界见月志。
 
 2026-11-01任务知识接线：task_goal在原已选动作范围内，补未作废、executed_receipt_zero动作所绑定控件当前knowledge和既有evidence；对象去重，与原动作结果分开，不把其他任务认识当作本动作效果。三消费者复用本入口；不扫描整个到达区块，不自动完成任务。 证据与边界见当月日志。
+
+### 2026-11-01 任务进度不再受独立旧登记缺口二次约束
+
+coverage保留首次任务提出、显式清点review、新控件未考虑和任务提出失败的既有判断；discovery.pending与suspended_branch不再单独阻止inventory_complete/complete。旧记录和错误仍存在；有效pending/blocked任务继续阻止complete。所有调度和展示读取同一结果。清点调用operations可为空，object_knowledge.apply仍在同一事务直接登记知识与function_updates，不需要先新增探索任务。

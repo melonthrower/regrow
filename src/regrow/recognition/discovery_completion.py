@@ -1,4 +1,3 @@
-from regrow.records.control_records import group_name
 from regrow.records.object_store import region_work
 'Same-frame incremental discovery and bounded historical identity recall.'
 from regrow.records.object_store import observation_history
@@ -173,7 +172,7 @@ def supplement(root, records, state, frame):
             n += 1
             label = f"{c['name']}（候选{n}）"
         ctx['control_names'][label] = cid
-    dynamic = {'本轮定位区块': records.get(focus, {}).get('name'), '已实际登记': receipt, '待补事项': [{'item': g['item'], 'description': g['proposal'].get('description', g['proposal'].get('identity_evidence', ''))} for g in batch['pending']], '相关历史候选': rows, '本区块控件身份候选': [{'名称': label, 'ref': cid} for label, cid in ctx['control_names'].items()], '检索边界': '与本次缺口相关的历史对象及本批已登记对象。', '用途': '沿用原截图补齐必要对象或操作代表，并说明哪些待补事项已有代表覆盖。'}
+    dynamic = {'本轮定位区块': records.get(focus, {}).get('name'), '已实际登记': receipt, '待补事项': [{'item': g['item'], 'description': g['proposal'].get('description', g['proposal'].get('identity_evidence', ''))} for g in batch['pending']], '相关历史候选': rows, '本区块控件身份候选': [{'名称': label, 'ref': cid} for label, cid in ctx['control_names'].items()], '检索边界': '与本次缺口相关的历史对象及本批已登记对象。', '用途': '沿用原截图核对待补对象，按控件登记与分组规则分别处理身份和共享用法。'}
     if ctx['mode'] != 'local':
         from regrow.recognition.region_candidate_names import control_candidates
         owners = set(ids) | {rid for (rid, r) in records.items() if set(owned_controls(r)) & set(batch['controls']) or any((g.get('owner') == r['name'] for g in batch['pending']))}
@@ -239,13 +238,6 @@ def prepare_registration(reply, request, known, batch, diagnostics):
         registered_names = {known[r]['name'] for r in batch['regions']}
         if any((r['identity'] == 'new' and r['name'] in registered_names for r in accepted['regions'])):
             raise ValueError('已登记区块应使用same引用；不同对象需给出可区分名称')
-        for c in accepted['controls']:
-            region = accepted['regions'][c['region_index']]
-            rid = request['discovery_context']['region_names'].get(region.get('ref'))
-            cid = request['discovery_context']['control_names'].get(c.get('ref'))
-            group = c.get('list_group')
-            if group and any((k in batch['controls'] and k != cid and (group_name(known.get(rid, {}), k) == group) for (k, old) in owned_controls(known.get(rid, {})).items())):
-                raise ValueError('同一观察的同类列表已有代表控件；补交不能重复登记')
     return (accepted, remaining, rm, cm)
 
 def recall_into_request(q, records, queries):

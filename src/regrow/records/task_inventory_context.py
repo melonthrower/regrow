@@ -142,6 +142,31 @@ def parameter_text(control):
         prose(fact[k]) for k in ('description', 'domain', 'conditions') if fact.get(k))
         for fact in parameters(control).values())
 
+def control_directory(cards, groups):
+    """Group existing material for reading; do not infer shared facts or tasks."""
+    grouped = {cid for members in groups.values() for cid in members if cid in cards}
+    lines = []
+    standalone = [cid for cid in cards if cid not in grouped]
+    if standalone:
+        lines.append('### 未分组控件')
+        for cid in standalone:
+            lines.append('**' + cid + '**：' + cards[cid])
+    if grouped:
+        lines.append('### 同类操作组')
+        for group, members in groups.items():
+            members = [cid for cid in members if cid in cards]
+            if not members:
+                continue
+            lines.append('**' + group + '**')
+            lines.append('成员：' + '、'.join(members))
+            material = {}
+            for cid in members:
+                material.setdefault(cards[cid], []).append(cid)
+            for body, sources in material.items():
+                lines.append('已有材料（' + '、'.join(sources) + '）：' + body)
+    return '\n\n'.join(lines)
+
+
 def project(records, state, rid):
     """Select prose for inventory; expose machine references only for output binding."""
     from regrow.records.control_history_context import known_information
@@ -150,11 +175,7 @@ def project(records, state, rid):
     from regrow.records.region_knowledge import text as region_knowledge
     region = records[rid]
     reasons = detail_reasons(region, state)
-    lines = []
-    for group, members in region.get('list_groups', {}).items():
-        names = [owned_controls(region)[cid]['name'] for cid in members if cid in owned_controls(region)]
-        if names:
-            lines.append('**已登记同类控件「' + group + '」**：' + '、'.join(names) + '。\n')
+    cards = {}
     edges = entries(region, records)
     for cid, control in owned_controls(region).items():
         known = '；'.join(
@@ -206,7 +227,7 @@ def project(records, state, rid):
                     sentences.append('共享结论来自' + owner.get('name', '其他区块') + '的' + target.get('name', '同类控件'))
                 else:
                     sentences.append('采用已登记的同类控件共享结论')
-        lines.append('**' + control['name'] + '**（' + cid + '）：' + '。'.join(x.rstrip('。') for x in sentences if x) + '。')
+        body = '。'.join(x.rstrip('。') for x in sentences if x) + '。'
         destinations = []
         for edge in edges:
             if edge.get('control') != cid or edge.get('status') not in ('registered_entry', 'observed_entry'):
@@ -217,13 +238,13 @@ def project(records, state, rid):
                 detail += '（' + '；'.join(edge['conditions']) + '）'
             destinations.append(detail)
         if destinations:
-            lines.append('**已知目标内容**：' + '；'.join(x.rstrip('。') for x in dict.fromkeys(destinations)) + '。')
-        lines.append('')
+            body += '\n**已知目标内容**：' + '；'.join(x.rstrip('。') for x in dict.fromkeys(destinations)) + '。'
+        cards[cid] = body
     external = []
     for rr, cid in external_sources(records, state, rid, reasons):
         source = records[rr]
         if any(t.get('control') == cid for t in owned_tasks(source).values()):
             external.append({'region':rr, 'control':cid, '区块':source['name'], '名称':owned_controls(source)[cid]['name'], '用途与依据':known_information(owned_controls(source)[cid]), '参数说明':parameter_text(owned_controls(source)[cid]), '任务条件':['；'.join(t.get('conditions', [])) for t in owned_tasks(source).values() if t.get('control') == cid and t.get('conditions')]})
     from regrow.records.environment_context import render
-    return {'控件': '\n'.join(lines).strip(), '环境位置':render(records,state,rid,kind='task_proposal'),
+    return {'控件': control_directory(cards, region.get('list_groups', {})), '环境位置':render(records,state,rid,kind='task_proposal'),
             '本次观察的未确认事项':'；'.join((state.get('observation') or {}).get('uncertainties', [])), '已有任务': task_catalog(region, state, records), '可引用同类实例': external}

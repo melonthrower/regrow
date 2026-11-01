@@ -142,3 +142,6 @@ result_updater不再提供source_region_split与entry_identity及其来源几何
 
 
 2026-11-02：入口任务以观察到打开目标内容为终点，内部未知后续探索。最终版4HTTP/0GUI，提出及File知识/跳转/结算限定通过；内部不同命令代表化问题未接受。上版失败另存，原现场未动。详见本月日志与artifacts/runs/simple_entry_tasks_20261102_02/REPORT.md。
+
+
+2026-11-02任务材料：同组相同正文集中展示并保留成员来源，区块/目录在旧任务前；无新业务规则。最终Files保存帧1HTTP/0GUI及1项聚焦检查通过，首版另1HTTP。续跑授权和设备检查见region_material_resume_20261102_01，实机结果另记。

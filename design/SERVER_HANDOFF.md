@@ -1,3 +1,11 @@
+# 2026-11-01 紧急停点：Settings352，禁止自动续跑
+原实验source-v6；0352提出点击Remove Connection Profile，a0087投递ReadTimeout，无成功回执/自动后图。稍后QEMU只读截图显示Wired连接行消失，控制HTTP接口重置；不能声称配置未变化。服务因delivery_deferred后缺pending_frame的KeyError自行退出，stop命令到达时unit已不存在。虚拟机仍运行，未恢复/重启；任何配置恢复、GUI续跑须先由用户决定，不重放a0087。
+最新主图defer-delivery-a0087-83873757a7e6；框架计数352HTTP、85GUI/74登记，另a0087实际投递结果不明且不在85次已计数GUI内；两个历史无回复仍0124/0273。证据artifacts/runs/task_cleanup_20261101_01/safety-stop-352，SUPERVISOR_STOP已置no_automatic_resume=true。下方348的继续决定已经失效。空清点门槛修复局部提交e79403b5仍为限定验证，不代表本轮整体通过。
+
+# 2026-11-01 Settings348检查点：source-v6，清理与空清点接线已验证
+当前唯一配置artifacts/runs/named_nested_20261101_01/batch/run.json；source-v6只相对v5修改coverage两处旧登记门槛，局部提交e79403b5。先人工清理3重复待办，300–305空清点又产生2重复已归档清理，原对象/动作/历史完整。当前348实机/346回复，84GUI/73登记，20done/10blocked/2pending；新增49HTTP/12GUI，12全登记，旧11缺口保留。总模型请求含所有29保存帧为377。剩1调用不足下一动作/结果，提前review_checkpoint，无pending_step/execution_pending。
+本检查窗口有4任务完成，决定按原授权继续下一50窗口至398；实际服务与配置以monitor和run.json为准。三轮强制换区块未改，同路线/结果方案已撤回，不能当后续实现计划。剩余Remove Connection Profile确认任务只按只读范围处理，不授权移除或修改配置；Automatic/Manual含义任务尚未回答。证据artifacts/runs/task_cleanup_20261101_01/checkpoint及wiring-fix；旧快照和下方停点都是历史，不重放任何已有动作。
+
 # 服务器续接工作
 
 2026-09-19 接线修复：`ops/coverage100_environment.py`及coverage100批次副本已改为每应用独立fresh桌面容器/只读Android模拟器进程，旧Calc/Impress窗口和长期模拟器不再作为新应用起点；启动/结束端点与清理由batch finally管理。分区Reviewer错误反馈、完整edits字段提示、pending独立遗漏依赖判断已在冻结核心提交`8fbc8433`中修复，88项直接回归通过。尚未重新启动新批次；现有coverage100图和ZIP仍是旧runner证据，不能混称修复后结果。

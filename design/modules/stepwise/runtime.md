@@ -185,3 +185,7 @@ Runner通过上下文借出既有剩余repairs额度；格式尝试在发送前�
 
 
 2026-10-31 保存帧测试工具：tools/prompt_review_trace.py回退历史调用时，将来源episode确已归档为未来记录的ownership活动指针一起归档；不删除原复查证据，dependency续接不走该清理。动作选择沿frame_context.primary读取原截图，支持正常next-request仅有image_refs的情况。模型题目和业务上下文不因这两处修复而缩减；保存帧提案不等于GUI执行。限定验证与边界见当月日志。
+
+### 2026-11-01 未修复限制：未知投递后的缺帧与只读边界
+
+Settings a0087的执行请求ReadTimeout，receipt.exit_code=null/steps空不能证明未执行。defer_delivery保留delivery_unconfirmed，但切换discover时没有pending_frame；run_task_step的补帧分支未覆盖delivery_deferred，后续locator触发KeyError，服务已退出。此路径尚未修复，不能把错误退出当安全拦截。当前只读提示没有阻止删除连接提案进入投递；现场Wired条目消失、控制器重置，持久配置影响未核定。禁止自动恢复/重放，保留后续QEMU只读截帧和原始执行记录；详情见SERVER_HANDOFF。

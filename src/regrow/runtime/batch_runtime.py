@@ -60,6 +60,13 @@ def execute(config_path, launch):
                 write_json(descriptor, existing)
             manifest = read(run / 'run_manifest.json')
             used = manifest['actual_model_calls']
+            if used == 0:
+                from regrow.tools import startup_readiness
+                if not startup_readiness.confirmed(run):
+                    review = startup_readiness.capture(run)
+                    save(phase='finished', reason='startup_review', run=str(run),
+                         calls_before=0, startup_review=str(review), ended_utc=utc())
+                    return 0
             remaining = config['total_call_limit'] - used
             save(run=str(run), calls_before=used, total_call_limit=config['total_call_limit'], phase='ready')
             if remaining <= 0:

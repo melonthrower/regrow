@@ -189,3 +189,8 @@ Runner通过上下文借出既有剩余repairs额度；格式尝试在发送前�
 ### 2026-11-01 未修复限制：未知投递后的缺帧与只读边界
 
 Settings a0087的执行请求ReadTimeout，receipt.exit_code=null/steps空不能证明未执行。defer_delivery保留delivery_unconfirmed，但切换discover时没有pending_frame；run_task_step的补帧分支未覆盖delivery_deferred，后续locator触发KeyError，服务已退出。此路径尚未修复，不能把错误退出当安全拦截。当前只读提示没有阻止删除连接提案进入投递；现场Wired条目消失、控制器重置，持久配置影响未核定。禁止自动恢复/重放，保留后续QEMU只读截帧和原始执行记录；详情见SERVER_HANDOFF。
+
+
+## 2026-11-01 批次首轮启动核对
+batch_runtime在新建/已有零调用run完成原环境准备后，调用tools/startup_readiness.capture保存实际首屏，结束为startup_review，不启动native session。根操作员查看该次截图，确认目标业务界面与必要样本可用后调用confirm(run, reason)；确认仅绑定该run/app/device/container与本次截图，使用单独decision留证，旧初始截图不覆盖。确认以新快照将pending_frame指向核对图，之后沿原batch resume执行。capture不会自动确认；重新capture撤销旧轮次的放行效力。已执行过模型调用的run沿原续接/预算/恢复优先级，不用新首屏覆盖实际动作证据。直接session入口不在本次门槛覆盖范围。
+并行实验队列把startup_review单独停审、不占活跃槽；仅检测到root确认后重新排队，不自动把截图或窗口尺寸当合格。无新CLI开关、无Luna输出变更、无每步额外模型调用。

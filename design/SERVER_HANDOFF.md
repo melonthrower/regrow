@@ -1,3 +1,11 @@
+# 2026-11-01 首轮启动核对已接入，旧全量任务仍停审
+
+队列06的默认启动源码现为 `artifacts/runs/startup_readiness_gate_20261101_01/source`（相对旧source-v2仅两个启动门槛文件），旧应用各自冻结源、预算、图和停点未改。零模型调用的batch先保存startup_reviews并停在startup_review；root看图后调用startup_readiness.confirm，再沿原resume。不能只因进程/窗口名匹配确认，也不能自动放行。已进行调用的旧运行不被新首屏覆盖。
+
+独立Calc验收配置 `artifacts/runs/startup_readiness_gate_20261101_01/live-calc-retry/batch.json` 已用完2调用，0业务GUI，无pending；9区块45控件，未继续遍历。其它应用尚未按此流程逐个重新准备。原全量运行目前停止，原因仍包括模型SSL、模拟器退出和已确认循环；不要按历史“16运行”描述视为正在跑。
+
+新建验证VM曾因dnsmasq无法创建inotify而失去控制网络并超时，失败无模型/应用轨迹，旧helper已保存容器尾日志后清理该无业务失败实例；不要继续盲目创建更多VM。独立Calc准备示例VM仍保留，seed和旧图未重置。源状态与实证见本次报告。
+
 # 2026-11-01 紧急停点：Settings352，禁止自动续跑
 原实验source-v6；0352提出点击Remove Connection Profile，a0087投递ReadTimeout，无成功回执/自动后图。稍后QEMU只读截图显示Wired连接行消失，控制HTTP接口重置；不能声称配置未变化。服务因delivery_deferred后缺pending_frame的KeyError自行退出，stop命令到达时unit已不存在。虚拟机仍运行，未恢复/重启；任何配置恢复、GUI续跑须先由用户决定，不重放a0087。
 最新主图defer-delivery-a0087-83873757a7e6；框架计数352HTTP、85GUI/74登记，另a0087实际投递结果不明且不在85次已计数GUI内；两个历史无回复仍0124/0273。证据artifacts/runs/task_cleanup_20261101_01/safety-stop-352，SUPERVISOR_STOP已置no_automatic_resume=true。下方348的继续决定已经失效。空清点门槛修复局部提交e79403b5仍为限定验证，不代表本轮整体通过。

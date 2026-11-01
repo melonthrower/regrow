@@ -1,3 +1,5 @@
+2026-11-02最新：简单任务材料已在局部提交7bfe43e0保存，最终Files保存帧1HTTP/0GUI通过（首版另1HTTP）。用户授权全应用无总上限续跑，原68项队列62既有批次固定到region_material_resume_20261102_01/source-v2、total_call_limit=null，100调用监督窗口保持。首批Settings107→124、Gedit100→115各陷入目标选择/核对/识别循环且无新GUI；System Monitor99→125清除搜索3次有投递及登记但无可见响应。实机合计58HTTP/3GUI；System Monitor a0027仅准备未投递（无dispatch/receipt/commit），末轮无result，须保留核对。root已暂停3条并停协调服务，未扩大其余65项；原paused_by_user标签实际为root监督停点。19 Android离线且未确认可恢复状态，另6缺准备环境；不拿新种子接旧图。原Settings352及独立Calc旧现场不动。当前问题与证据见artifacts/runs/region_material_resume_20261102_01/REPORT.md。
+
 # 2026-11-01 首轮启动核对已接入，旧全量任务仍停审
 
 队列06的默认启动源码现为 `artifacts/runs/startup_readiness_gate_20261101_01/source`（相对旧source-v2仅两个启动门槛文件），旧应用各自冻结源、预算、图和停点未改。零模型调用的batch先保存startup_reviews并停在startup_review；root看图后调用startup_readiness.confirm，再沿原resume。不能只因进程/窗口名匹配确认，也不能自动放行。已进行调用的旧运行不被新首屏覆盖。

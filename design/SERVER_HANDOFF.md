@@ -1,3 +1,11 @@
+## 2026-11-02 目标补登记实机验证与正式源码同步
+
+用户明确“先测试实际遍历，再同步源码”。Settings/Gedit沿原设备原图部署已验证source-v4，仅用原register_action_target补旧未执行提案的临时目标上下文，准备前后图/任务相同。各8调用观察窗后：Settings124→132（8HTTP/1GUI），Night Light由新动作a0012实际打开、正常登记并将原入口任务done；Gedit115→122（7HTTP/3GUI），a0021/22/23正文点击/Enter/测试文本输入全部登记，原r0007/c0038业务任务仍pending。合计15HTTP/4GUI，无pending_step/execution_pending/ownership_review/visual_navigation_pending，均review_checkpoint停止。原有未登记历史不补造。
+
+此前4保存帧HTTP/0GUI与9辅助检查另计，不重跑已通过检查。部署脚本prepare_live.py、原队列启动命令start-command.json、collect_results.py及全部原生session/calls/action_attempts持久保存于artifacts/runs/target_registration_live_20261102_01。独立部署阅读/意图对照、实机原答/图像审阅和导出核对通过。Gedit对已有缩进证据偏保守导致重复准备，作为独立质量问题保留；不是完整业务/全应用验收。失败补充/暂挂/恢复分支仍主要是辅助证据。
+
+GitHub默认codex/regrow-initial已从f18f2f4快进至efbf87d8c46ff3ed7ef9080306b2ba4e78e905c8，并保留codex/target-registration-live-20261102同版本分支。正式src对齐实际269运行文件（hash bd3ea9a16951091332ab5317b4e86a263f7f15dbce6e0b83f4b2a96dcf43c8b5），原src/README保留，90变化路径是与旧正式基线同步，不是本轮新写90文件；无runtime证据/截图/凭据上传，无强推。其他队列应用仍旧冻结源，未批量部署。Astra包to_astra/target_registration_live_20261102_01。
+
 2026-11-02最新：简单任务材料已在局部提交7bfe43e0保存，最终Files保存帧1HTTP/0GUI通过（首版另1HTTP）。用户授权全应用无总上限续跑，原68项队列62既有批次固定到region_material_resume_20261102_01/source-v2、total_call_limit=null，100调用监督窗口保持。首批Settings107→124、Gedit100→115各陷入目标选择/核对/识别循环且无新GUI；System Monitor99→125清除搜索3次有投递及登记但无可见响应。实机合计58HTTP/3GUI；System Monitor a0027仅准备未投递（无dispatch/receipt/commit），末轮无result，须保留核对。root已暂停3条并停协调服务，未扩大其余65项；原paused_by_user标签实际为root监督停点。19 Android离线且未确认可恢复状态，另6缺准备环境；不拿新种子接旧图。原Settings352及独立Calc旧现场不动。当前问题与证据见artifacts/runs/region_material_resume_20261102_01/REPORT.md。
 
 # 2026-11-01 首轮启动核对已接入，旧全量任务仍停审

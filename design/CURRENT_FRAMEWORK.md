@@ -220,3 +220,6 @@ records.tasks.coverage不再用registration_gaps.discovery.pending或suspended_b
 ## 2026-11-01 当前重大运行风险：只读Settings越界投递
 
 实机0352选择Remove Connection Profile并进入a0087投递，ReadTimeout后无成功回执；稍后QEMU图中原Wired连接行消失、控制接口不可用。尚未核定持久配置变更，不能宣称成功阻止或配置未变。当前仅依赖提示范围和模型判断的执行链未阻止该越界提案；旧任务要求检查确认框不构成删除授权。实验已停止，未实施执行准入修复或配置恢复，不重放a0087、不自动续跑；需用户决定后续处理。既有局部提示/接线验证不等于整个只读遍历通过。事故原件见task_cleanup_20261101_01/safety-stop-352，当前现场见SERVER_HANDOFF顶段。
+
+
+2026-11-02实机验证补记：目标补登记source-v4在原Settings/Gedit新增15HTTP/4GUI，全部新动作登记，Settings入口任务done；Gedit业务仍pending并有重复准备质量问题。两条停在review_checkpoint，无活动待登记指针。默认GitHub efbf87d8正式src已对齐实际运行源；非全框架/全应用验收，详细停点见SERVER_HANDOFF和target_registration_live_20261102_01。

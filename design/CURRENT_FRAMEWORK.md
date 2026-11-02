@@ -223,3 +223,6 @@ records.tasks.coverage不再用registration_gaps.discovery.pending或suspended_b
 
 
 2026-11-02实机验证补记：目标补登记source-v4在原Settings/Gedit新增15HTTP/4GUI，全部新动作登记，Settings入口任务done；Gedit业务仍pending并有重复准备质量问题。两条停在review_checkpoint，无活动待登记指针。默认GitHub efbf87d8正式src已对齐实际运行源；非全框架/全应用验收，详细停点见SERVER_HANDOFF和target_registration_live_20261102_01。
+
+
+2026-11-02最新统一短窗：全68队列默认/62已有批次source已统一为all_apps_latest_20261102_01/source，GitHub31c8fae0；GIMP展示材料修复1保存帧+7实机模型/1GUI有限通过。43环境试跑累计237模型/49GUI/40登记，9投递未登记保留；25环境未实跑。当前全部停止，不自动续跑。Characters补充请求缺schema、接口/纠错/准备问题未解决，非整应用验收。生成/采集读取器尚不支持本次objects.json快照，且生成材料可能漏掉只有控件知识的区块；详见对应模块、SERVER_HANDOFF及本月日志。

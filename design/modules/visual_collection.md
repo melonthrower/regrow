@@ -351,3 +351,8 @@ Android M13 或完整框架 certification gate。
 4. Mobile Calendar：创建资源、详情编辑、日期/表单；
 5. Mobile Todo：空/已有任务、创建/查看详情；
 6. 每个 app 同时检查 graph quality report、最少 GUI 操作计数、偏航重规划、VLM ref/final verdict 和 episode 截图可解释性。
+
+
+## 2026-11-02 当前新图读取限制（未修复）
+
+上述逐步图入口目前仍按旧regions/*/region.json布局读取，不能直接消费活动遍历已经使用的objects.json/tasks.json统一对象快照。本轮停止GIMP图的独立副本，经正常load_collection_graph在模型调用前报Stepwise snapshot has no registered Regions；0模型/0GUI，原图未改。生成与采集共用此读取器，旧Clock有限证据不能作为最新图接线验收。另inventory仅展开functions非空区块、未提供完整控件知识；本轮GIMP菜单20控件已登记而functions为空，存在已知用法被生成材料漏掉的缺口。未在本轮修改实现、图或采集边界。证据artifacts/runs/all_apps_latest_20261102_01/collection-read-check，OSWorld对照在同批OSWORLD_COMPARISON.md。

@@ -194,3 +194,6 @@ Settings a0087的执行请求ReadTimeout，receipt.exit_code=null/steps空不能
 ## 2026-11-01 批次首轮启动核对
 batch_runtime在新建/已有零调用run完成原环境准备后，调用tools/startup_readiness.capture保存实际首屏，结束为startup_review，不启动native session。根操作员查看该次截图，确认目标业务界面与必要样本可用后调用confirm(run, reason)；确认仅绑定该run/app/device/container与本次截图，使用单独decision留证，旧初始截图不覆盖。确认以新快照将pending_frame指向核对图，之后沿原batch resume执行。capture不会自动确认；重新capture撤销旧轮次的放行效力。已执行过模型调用的run沿原续接/预算/恢复优先级，不用新首屏覆盖实际动作证据。直接session入口不在本次门槛覆盖范围。
 并行实验队列把startup_review单独停审、不占活跃槽；仅检测到root确认后重新排队，不自动把截图或窗口尺寸当合格。无新CLI开关、无Luna输出变更、无每步额外模型调用。
+
+
+2026-11-02名称展示接线有限验收：history_disclosure.replace_presentation只在原展示/内部源关联有效时维护既有展示校验；named_references.render对user_prompt复用它，显示文本转换不变，人工编辑失配仍保留。GIMP正常原任务保存帧1模型/0GUI及原设备7模型/1GUI，File操作/结果登记/原任务结算通过。不是已挂纠错分支或完整遍历认证；Characters另有补充请求schema缺失。实际源与记录见all_apps_latest_20261102_01及本月日志。

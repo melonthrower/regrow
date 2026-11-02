@@ -1,3 +1,19 @@
+## 2026-11-02 全应用最新源码短窗与OSWorld覆盖对照
+
+用户要求全部应用统一最新源码并实跑，确认先补验展示材料修复。实际source为all_apps_latest_20261102_01/source（afd39567），相对已验证source-v4仅history_disclosure.replace_presentation和named_references.render两处接线：可信名称展示维持既有内部源关联，人工编辑失配不覆盖；无新字段、任务定义或执行准入变化。
+
+GIMP原生保存帧1模型/0GUI，正常原任务动作选择与绑定、投递前检查通过；原设备7模型/1GUI，File打开、20控件登记、原File任务done。Characters1模型/0GUI，补充请求缺response_schema中止，未修复。既有2项聚焦测试/原件回放不重复跑；陌生阅读、意图对照、实机原答/图像登记复核及导出复审通过限定修复。
+
+62已有batch及6未建批次的默认source统一，配置核对0差异。43可达环境分别尝试8调用监督窗（先2例，后最多4路）；19Android离线及6缺准备环境未实跑。累计237实机模型计数/49GUI记账/40新动作登记，另9投递尚未登记，不重放；保存帧1模型另计。首窗状态{'review_checkpoint': 26, 'blocked': 7, 'stopped_for_review': 10}，37应用有新调用，5旧准备中断与1scope_idle无新调用。所有首窗已停、运行0/排队0，协调/监督服务停止，launch_enabled=false，设备与原图保留。检查点不是整应用完成，不称全应用验收。原Settings352及独立Calc未动。
+
+System Monitor最大化有可见效果，随后两次Process Name点击无可辨认排序变化；Gedit仍在缩进问题的准备/确认阶段。接口失败、纠错耗尽、Characters补充合同及准备失败分别保留，不以登记数量替代效果成功。
+
+用户追加OSWorld覆盖讨论：本地经典清单368项；真实任务含具体素材、选项、对象范围、保存及文件结果评估。独立冻结GIMP图以正常collection_graph读取，0模型/0GUI报无Regions：读取器仍用regions/*/region.json，新图为objects.json/tasks.json等。GIMP r0007已有20控件知识但functions为空，现有生成inventory还会过滤无functions区块。此为已证实的读取/材料缺口，不是模型或业务覆盖率结论；没有改生成器/采集器/遍历Prompt。关于明显功能仍应进入生成材料、未知选项按需展开、代表素材补必要条件的讨论尚未实施。
+
+证据与命令：artifacts/runs/all_apps_latest_20261102_01；guiwalk-android Python运行同名artifacts/tmp_tests下gimp_saved_step.py、preflight.py、deploy.py pilot/all、start.py pilot/all、collect.py pilot/all。辅助脚本AST检查通过；原生请求/原答/截图/回执/快照完整；无全框架门禁。准备脚本两次本地检查错误及修复、打包审阅修订均在WORKLOG，成功模型未重复调用。
+
+私有GitHub默认codex/regrow-initial已非强推快进至31c8fae0bd2991c4d3e9bb8d1101bc68f9ec412d，仅2源码+已有测试+设计/行号变更图5文件；不含运行数据或凭据。便携证据包to_astra/all_apps_latest_20261102_01_v2。当前源码多处既有未提交内容保留，本轮本地只提交可分离的验证文档增量。
+
 ## 2026-11-02 目标补登记实机验证与正式源码同步
 
 用户明确“先测试实际遍历，再同步源码”。Settings/Gedit沿原设备原图部署已验证source-v4，仅用原register_action_target补旧未执行提案的临时目标上下文，准备前后图/任务相同。各8调用观察窗后：Settings124→132（8HTTP/1GUI），Night Light由新动作a0012实际打开、正常登记并将原入口任务done；Gedit115→122（7HTTP/3GUI），a0021/22/23正文点击/Enter/测试文本输入全部登记，原r0007/c0038业务任务仍pending。合计15HTTP/4GUI，无pending_step/execution_pending/ownership_review/visual_navigation_pending，均review_checkpoint停止。原有未登记历史不补造。

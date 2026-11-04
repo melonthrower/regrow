@@ -1,3 +1,11 @@
+# 2026-11-04 旧VM已清理；仅新Settings独立图运行
+
+用户授权清理的53个旧项目VM容器已全部移除，53根镜像与53 storage卷引用本地保留；37旧桌面图的指针和调用/GUI计数未改。其他服务和Android不在清理范围。旧队列launch_enabled=false且保留STOP；下方旧容器/端点/协调服务均为历史，不可照旧自动续跑。盘保留仅2例离线结构检查，未宣称完整恢复或保存RAM。详细恢复映射及私有原配置在artifacts/runs/old_vm_cleanup_20261104_01，不公开。
+
+当前Settings独立新实例与空图在artifacts/runs/settings_fresh_full_20261104_04，冻结当时当前源码；首屏人工核对后按正常batch运行，单路、总调用不限、每50调用人工检查。第二窗停点57HTTP/10业务GUI/8动作登记，8区块33控件；a0002与a0007真实执行未登记且缺口保留，不重放。5任务done/15pending/1blocked，完整图未完成。后续准确状态以该batch/run.json与native status为准，不能用本文计数替代。共享框架及Prompt未改，运行不批准已有草稿。
+
+旧图已保留供后续续接，本轮尚未验证重建设备后的旧图续接；届时须重新核对实际界面、身份和状态；已执行未知动作先处理原证据，不把新截图当旧结果。本轮仍按此前要求新建图，未将旧图替换为新图。
+
 ## 2026-11-02 全应用最新源码短窗与OSWorld覆盖对照
 
 用户要求全部应用统一最新源码并实跑，确认先补验展示材料修复。实际source为all_apps_latest_20261102_01/source（afd39567），相对已验证source-v4仅history_disclosure.replace_presentation和named_references.render两处接线：可信名称展示维持既有内部源关联，人工编辑失配不覆盖；无新字段、任务定义或执行准入变化。

@@ -1,7 +1,0 @@
-{
-  "serial": "emulator-5690",
-  "avd": "guitraverse_mobile_seed",
-  "grpc": 8690,
-  "package": "org.tasks",
-  "initialization": "existing launcher only; no reset or seed writes"
-}

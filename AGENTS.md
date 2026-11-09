@@ -1,329 +1,81 @@
-# Repository working rules
-
-## Development navigation
-
-For current stepwise traversal work, start with [DEVELOPMENT.md](DEVELOPMENT.md)
-to locate the active development checkout and its module/test index. The local
-workspace root and source-export checkout may differ; do not alternate edits
-between them. A development worktree under a historical temporary path is not
-disposable test output. Other framework work retains its existing module routing.
-
-Before changing framework code:
-
-1. Read `design/CURRENT_FRAMEWORK.md` (the short global index and shared
-   contracts).
-2. Read only the matching current-state document(s) listed in its module map.
-3. Read `design/changelog/` or other historical documents only when the task
-   depends on an earlier decision, experiment, or regression.
-
-For every code change under `gui_rewalk/`, or a behavior-affecting change under
-`ops/` or `tools/`:
-
-1. Append an entry to `design/changelog/YYYY-MM.md`.
-2. Update `design/CURRENT_FRAMEWORK.md` only when an entry point, default,
-   cross-module architecture, shared data contract, output layout, supported
-   platform, module routing, or global known-risk status changes.
-3. Update the matching `design/modules/*.md` current-state document when module
-   behavior changes.
-4. Record the verification command and result in the monthly change log. Do not
-   claim runtime validation
-   when only static or offline checks were run.
-
-## Research prototype scope
-
-This repository prioritizes rapid research iteration, testing ideas, and making
-the requested current functionality work. It is not a production-readiness
-project. Prefer the simplest readable implementation that is sufficient for the
-current experiment.
-
-Unless the user explicitly requests it or the current experiment directly
-requires it, do not add production-grade abstraction or generalization,
-comprehensive compatibility or migration layers, deployment or operations
-hardening, load/performance/scale/fault-injection testing, exhaustive edge-case
-handling, or stacked defensive layers. Verification should demonstrate that the
-requested function and directly affected paths work; it is not intended to prove
-production reliability for the whole system.
-
-Research scope does not relax the non-negotiable boundaries: never expose
-secrets, never present static or offline checks as runtime validation, and avoid
-damaging research data or artifacts. Real devices, irreversible live actions,
-and safety-sensitive work still require proportionate validation and an explicit
-account of what was and was not exercised.
-
-Choose the smallest sufficient verification tier from the changed contract and
-its impact. Test volume must be proportional to risk; a test mentioned in an old
-change-log entry does not become mandatory for later unrelated work.
-
-- **Tier 1 — documentation or non-behavioral change:** review the rendered/text
-  change and run applicable documentation, diff, or static checks. Runtime tests
-  are not required unless the edit changes an executable contract.
-- **Tier 2 — module-local behavior change:** run focused tests for the changed
-  behavior, tests for directly affected adjacent contracts, and applicable
-  syntax/static checks.
-- **Tier 3 — shared framework contract change:** for changes to shared data
-  contracts, entry points, defaults, schema, Router, resume, completion, or
-  cross-module architecture, run focused tests for the directly affected shared
-  contracts, necessary adjacent-contract tests, and applicable syntax/static
-  checks. A shared-contract change does not automatically trigger the full
-  framework regression gate.
-
-Run the explicit full framework regression gate in Section 8 of
-`design/CURRENT_FRAMEWORK.md` only when the user requests it or when preparing a
-release, baseline, certification, or formal external result. Only when that gate
-is explicitly required, record any omitted command, its reason, and the resulting
-validation gap.
-
-Never place API keys, tokens, passwords, private endpoints, or other credentials
-in documentation or source defaults. Historical documents under `research/` are
-snapshots, not the current source of truth.
-
-## Research-goal memory
-
-`design/RESEARCH_GOAL.md` is the durable source of truth for the current research
-question, contribution boundary, target method chain, and experiment acceptance
-criteria. Read it before work that changes paper framing, Region/capability
-claims, task synthesis, trajectory collection, or evaluation design.
-
-Update it in the same task when those goals or evidence boundaries change. Mark
-an item complete only after its stated implementation and verification are both
-finished. Remove rejected, superseded, or disproven directions from the current
-document instead of retaining an obsolete-plan section; Git and
-`design/changelog/` provide history. Unchecked goals are not current framework
-truth and must not override `design/CURRENT_FRAMEWORK.md` or module documents.
-
-When understanding or changing Region traversal, experience reuse, instruction
-generation, or graph-guided collection, also read
-`design/REGION_TRAVERSAL_ALIGNMENT.md`. Keep its worked examples (including the
-Gmail monthly-report if/else task), code locations, and implementation status
-current in the same task as relevant changes. Examples explain the intended
-design; they are not application-specific rules to encode in the framework.
-
-## Root implementation and independent review
-
-Use the root agent directly for investigation, planning, implementation, tests,
-and reporting. Do not delegate implementation or testing by default.
-
-The user explicitly requires a fresh unfamiliar-reader agent after every change.
-This is standing authorization for review, including prompt, code, configuration,
-and documentation changes. Give the reviewer no conversation history or intended
-conclusion: first let it infer meaning and behavior from the changed artifact and
-necessary adjacent context, then compare that reading against the user's intent.
-Preserve the independent reading and the subsequent comparison separately. Resolve
-material findings and obtain a focused follow-up review of resulting revisions
-before reporting completion; do not recursively review review reports alone.
-
-Other subagents still require an explicit user request. Keep the task in the root
-agent even when it spans multiple files or modules; use a short plan only when
-helpful, without turning small changes into delegated work packages.
-
-Do not mechanically rerun a command that already has complete, credible evidence
-unless code changed after verification, the result failed or is incomplete, an
-important environment difference exists, or the user explicitly requests an
-independent rerun.
-
-## Verified-change checkpointing
-
-At the start of every change task, record `git status --porcelain` and treat all
-pre-existing modifications as user-owned state. After the task's requested
-success criteria, required documentation updates, and smallest sufficient
-verification tier all pass, create a local Git commit without waiting for a
-separate save request.
-
-Stage only the exact task-owned paths or hunks. Never use `git add .` or
-`git add -A`, and do not include pre-existing changes, unrelated edits, runtime
-artifacts, caches, or temporary test directories. Before committing, inspect the
-staged path list and summary and run `git diff --cached --check`.
-
-Do not commit when required verification failed or remains incomplete, when the
-task's changes cannot be separated safely from pre-existing work, or when the
-staged scope contains an unexpected path. Report that condition instead. An
-offline Tier 1, 2, or 3 task may still be committed when that is the required
-verification scope; record any live or full-gate validation that was not run.
-Create an incomplete checkpoint only when the user explicitly requests one.
-
-Automatic saving means a local commit only. Do not push, open a pull request,
-tag a release, or modify a remote unless the user separately requests it. Report
-the commit hash, committed scope, verification result, and remaining worktree
-state at handoff.
-
-## Remote evidence transfer safety
-
-For the prepared personal-server workspace or an SSH/Handoff continuation, read
-`design/SERVER_HANDOFF.md` for the environment, current stopped runs, and evidence
-boundaries before resuming GUI work.
-
-Never recursively download an entire remote run root with `scp -r`. Remote
-`repo/` directories may contain `OSWorld` symbolic links, and recursive SCP
-dereferences those links. Use `ops/pull_remote_run_evidence.ps1`, which transfers
-only `results/` and root-level run logs/status files, refuses symbolic links and
-oversized evidence, and never downloads `repo/`, `OSWorld/`, or deployment
-archives.
-
-## Test files and historical designs
-
-- Maintained automated tests belong in `tests/`.
-- Put disposable test scripts, saved-frame probes, pytest temporary directories,
-  and their outputs together in `artifacts/tmp_tests/<unique-task-or-run>/`.
-  Set pytest `--basetemp` inside that run directory; parallel runs must use
-  different directories. Do not create test directories at the repository root.
-- Store superseded design documents and implementation plans in
-  `design/archive/<topic-or-date>/`. Its contents are historical context, not
-  current instructions. Keep current contracts in `design/CURRENT_FRAMEWORK.md`
-  and `design/modules/`; monthly change logs remain in `design/changelog/`.
-- Real traversal requests, replies, screenshots, checkpoints, and collected
-  trajectories are research evidence, not disposable test output. Keep each run
-  together under the runtime/data boundary; do not delete it merely because it
-  is old or contains duplicate screenshots.
-- Before cleanup, verify ownership, references, resolved paths, and that the
-  producing process has stopped. Delete only confirmed disposable material;
-  never follow dependency links such as `OSWorld` or a shared `artifacts` link.
-
-## User communication preferences
-
-- After each test round, package the report, referenced screenshots, relevant
-  requests/replies and ledgers, related source/diffs, and verification logs for
-  Astra in `to_astra/<test-name>/`. Include a ZIP with working relative report
-  links and a short contents/version note. Remove credentials and private
-  endpoints from exported copies, preserve original evidence, distinguish frozen
-  runtime source from current source, and never overwrite an older delivery.
-
-- When explaining GUI traversal or visual execution, show the corresponding real
-  screenshot (or an existing evidence crop) for each step, with a short caption.
-  Identify reused frames, blocked actions, and later recovery explicitly; never
-  invent an execution screenshot for a step that did not happen.
-- Keep explanations and documentation brief. Prefer screenshots and concise
-  conclusions to long design documents; maintain only the necessary current
-  contracts and verification records required by this file.
-
-- Prefer one maintained execution path. Do not add CLI feature switches unless
-  explicitly requested; consolidate accepted experimental behavior and remove
-  superseded branches instead of retaining parallel legacy variants.
-
-- Keep API and GUI budgets in framework accounting and enforcement; do not put
-  remaining-budget counters into Luna prompts.
-
-## Collection development boundary
-
-Instruction-generation and trajectory-collection work must not modify the
-traversal framework, its prompts, active runs, or source graphs. Develop and
-verify collection changes separately, using a frozen, read-only graph and
-separate collection outputs. Reuse existing visual matching through a pinned
-read-only implementation; do not change traversal behavior to fix collection.
-Keep control identity crops and click areas distinct: locate the recorded
-appearance in the current screenshot, then compare Luna's coordinates with the
-current click area. Missing or ambiguous visual evidence is not proof that a
-coordinate is wrong, and geometric agreement is not proof of action success.
-
-Collection graph routes are advisory. If a later route control is already visible
-and operable on the current active surface, the collector may use it directly to
-reach the current goal, skipping unnecessary navigation. This does not authorize
-skipping required business prerequisites, condition observations, or confirmations.
-
-## Traversal change review preference
-
-For future traversal framework/prompt behavior changes, after focused verification,
-ask an independent unfamiliar-reader agent to review the relevant generated prompts,
-screenshots, and changed contracts. Address findings, then validate with an actual
-Luna call on representative saved evidence before declaring the behavior accepted.
-This is explicit user authorization for that review subagent, not implementation
-delegation. Preserve requests/replies and distinguish saved-frame model validation
-from executed GUI validation. Do not claim successful navigation without a real
-post-action observation.
-
-## Native framework validation requirement
-
-For future framework or prompt behavior changes, acceptance tests must use requests
-built by the normal framework entry points from real run records, including their
-normal task, history, scope, and screenshot context. Use the actual Luna replies
-unchanged and pass them through the framework's normal validation, correction,
-and registration path. Inspect the resulting identities, tasks, and images;
-schema validity or successful submission alone is not semantic acceptance.
-
-Do not use hand-built or reduced prompt contexts, edited model replies, or isolated
-crop-writer probes as behavior acceptance evidence. Saved-frame tests may use an
-isolated copy of a real run, but must preserve its actual context and dependencies;
-label them separately from live GUI execution. Unit/static checks remain auxiliary
-code checks and cannot replace this framework-level validation. Preserve failed
-calls and correction history, and report unresolved regressions as not accepted.
-
-## Cohesive functionality and file boundaries
-
-Keep reasonably independent, separable functionality in a dedicated file with a
-clear responsibility and a small interface, so it is easy to locate and debug.
-Consolidate shared logic there rather than duplicating it across workflow steps.
-Reuse existing modules; do not split tightly coupled trivial helpers into many
-files or introduce unnecessary abstraction merely to reduce file length.
-
-## GitHub synchronization and design handoff
-
-User authorization (2026-09-25): after each verified code/documentation batch,
-synchronize the approved source export to the private `melonthrower/regrow`
-repository without asking for push permission again. This is separate from the
-workspace's existing origin. Preserve remote history; do not force-push. Do not
-upload runtime records, screenshots, credentials, private endpoints, dependency
-links, or unverified edits as accepted changes. A research snapshot must clearly
-state its limited verification scope and does not imply a release/full gate.
-
-After every design, deliver a separate design document and concrete change map
-for external Astra review. Pin the map to the exported GitHub commit; include
-repository-relative file paths, verified line anchors/ranges, function names,
-current behavior, proposed edits, and acceptance cases. Label new files as new
-(no invented existing line numbers). Distinguish proposed changes, implemented
-changes, and behavior actually validated. If the source changes, issue a new
-version rather than silently retaining stale line references. Include the
-matching source/diff and a portable review package when needed.
-
-## Framework simplicity memory (user confirmed 2026-10-16)
-
-- Keep each business decision in one responsible implementation: recognition identifies objects; traversal selects and advances work; records persist accepted results. Consumers reuse that implementation instead of independently interpreting the same rule.
-- Keep one authoritative record for each fact. Select history and prompt material from those records; do not maintain parallel summaries that require manual synchronization.
-- Design each call from its question and required output, then select only necessary material. Do not construct the entire ledger first and trim it in rendering.
-- Add rules only for an explicit requirement or evidenced failure. Put deterministic checks in code; do not automatically turn each failure into a permanent prompt prohibition. Retain semantic guidance the model needs to answer correctly.
-- Replace superseded logic in the same change, including obsolete branches, forwarding interfaces, and current documentation. Preserve historical evidence outside the active maintenance path.
-- Group cohesive responsibilities in readable files. Avoid trivial forwarding files and avoid mixing recognition, scheduling, and persistence merely to reduce file count.
-- For each change, show the concrete problem, responsible implementation, and retired logic. For model-behavior changes, also show representative complete prompt/history/output. Use proportionate verification and the required unfamiliar-reader review; do not substitute a short excerpt or schema validity for semantic correctness.
-- When a small requirement needs the same judgment patched in many places, inspect ownership and interfaces before adding patches. Necessary cross-module wiring is allowed; duplicated business decisions are the warning sign.
-- Next agreed focus: first trace foreground/interactive-region information through recognition, scheduling, candidate selection, execution checks, and registration. Separate scene advice from evidence-based operation validation, preserving task ownership and actual-action evidence. Then consolidate history selection at its production entry. These are pending work, not implemented or accepted behavior; do not expand features before clarifying these chains.
-
-## Traversal responsibility memory (user confirmed 2026-10-16)
-
-Luna interprets current UI semantics and actively explores; the framework supplies relevant historical identities/knowledge so Luna can distinguish old objects from new, maintains stable records and graph relationships, and executes/verifies actual operations. Do not expect Luna to remember all prior controls without supplied context. Improve (1) semantic structure registration, (2) framework visual recall and identity association with Luna confirmation, and (3) informed exploration using those records.
-
-Foreground is a shared prompt concept used where needed, including action selection, not exclusively discovery. Observed objects and visual candidates are evidence aids, not an operation whitelist; absence is not proof of inoperability, and a match is not proof of operability or success. Keyboard/global actions require their focus and scope to be considered. Do not introduce mandatory per-step foreground output merely to share its definition. These principles supersede earlier suggestions to restrict foreground guidance to discovery. Existing interactive_regions gates still operate; changing their restrictive use is pending implementation. Do not claim this memory edit removed them. Preserve current-region priority, task/preparation ownership, shared identity, and summary timing.
-
-## 纠错信息可读性记忆（用户确认 2026-10-22）
-
-- 给用户解释问题和给 Luna 提供纠错上下文时，使用具体控件名、所属区块和简短的问题描述；同名对象只补充必要的区分信息。
-- 不把 JSON 路径、数组下标或通用“格式错误、按格式修订”当作错误说明。底层路径和完整校验堆栈留在调试日志。
-- 纠错说明必须针对最新失败回复，说清哪个对象、哪里有问题、实际内容和必要要求；不要重复整份回复来代替定位问题。
-- 不在每个对象、每轮历史中重复固定解释，不堆括号补充说明。共享字段含义在定义处说明一次；上下文只提供本次判断需要的材料。
-- 本记忆是后续实现和沟通要求，不表示现有纠错实现已经修改或验证。
-
-## 功能实现与验证方式偏好
-
-用户于2026-10-22明确要求：不要自行增加发送指纹、图片哈希、额外工具扩展或为这些扩展编写测试。不要将功能工作扩大成审计工程。实现已对齐的功能后，选少量当时的真实上下文和截图，沿正常框架调用 Luna，检查实际回复和登记结果；发现问题就针对修复。该要求优先于此前会导致扩大审计或验证范围的约定。
-
-## 词项/字段对齐与变更前讨论（用户确认 2026-10-23）
-
-- 每当一个词项/字段出现问题，或准备修改它的定义、输入输出、解释方式、判定条件及引发的行为，先调查现状，再用定义和具体示例与用户讨论清楚；不得先改实现或 prompt 再解释。
-- 对齐时明确四件事：它表示什么、不表示什么、谁负责判断和写入、变化后框架应该做什么。给出具体正例、反例和必要边界例；优先使用当时的真实案例，并区分已有事实与拟议行为。
-- 修改前展示“当前定义/行为 → 问题及原因 → 拟修改定义/行为”，点明会影响哪些已有约定。不能只说“理解了”，不能在实现时偷偷增加没有对齐的前提、门槛或另一套判断。
-- 讨论清楚后按用户授权范围执行；如果实现中发现需要改变已对齐的含义，再拿出具体例子讨论。不能以重命名字段、增加校验或修复 bug 为由绕过语义对齐。
-- 始终分别说明：已约定的目标语义、代码实际实现、真实验证结果。确认定义不等于代码已实现，程序检查通过不等于模型/GUI行为已经接受。
-- 确认后的定义写回现有对象说明和 prompt，保持一个维护来源；不另建需要手动同步的平行术语表。以下是协作及目标语义约定，不宣称当前候选已全部实现或验收。
-
-当前核心约定：
-- task 是待解决探索问题的唯一清单。Luna判断问题及进展，框架保存归属、状态和真实过程；不在 tasks 之外再维护必须清零的“清点疑问清单”。pending、blocked 均表示未解决；blocked 可先保留，继续顺序中的其他可推进任务。
-- knowledge 是对控件或区块已有的认识，包含适用条件和不确定性，归对应对象保存；后续任务直接使用，不另存一套重复的任务答案。
-- inventory 服务于本次给定范围的考虑和必要任务提出，不是另一套待解决问题，也不成为区块完成的第二道独立门槛。
-- 区块探索完成：已经进行过任务提出，且本区块范围内有效任务均已解决。第一次提出任务前不能因空列表判完成；不额外要求总结刷新、所有历史控件重现或每个按钮都点过。
-- 离开区块与区块完成不同：当前没有可推进工作时可转去其他区块，同时保留未完成任务；不为了把完成标记置真而困住遍历。
-
-共同核对例：历史 Show All 当前未出现且不影响已有任务，不因此强制解释、补查或新建验证任务；“闹钟”标签用途明显但目标内容尚未了解，仍须提出入口探索任务；某任务暂挂而下一任务可执行，继续下一任务；对象知识已足够回答原问题时直接结算，不要求重复提交任务答案。漏任务修任务提出，任务困难落回对应 task，不增设平行完成标准。
-
-## Prompt 泛用性与审阅顺序（用户确认 2026-11-02）
-
-- 通用 Prompt 的正文及正反例不使用具体应用名称或应用专属场景。正反例应以不依赖特定应用的对象关系、观察差异和判断依据说明规则，不能把遇到的个案直接写成通用示例或专用处理规则。
-- 真实应用案例可用于与用户讨论需求、诊断及行为验证；这不等于允许将案例写入通用 Prompt。实际调用的截图、任务和历史仍保留真实上下文，不为泛用性删减验收材料。
-- 所有 Prompt 修改先向用户展示设计理由、完整候选及修改对照，用户确认后才能修改源文件；审查、讨论或打包请求不视为实施确认。
-- 本次纠正：曾把用于解释登记范围的具体应用案例直接拟为 Prompt 正反例，混淆了讨论材料与通用提示。后续先提炼可迁移的判断依据，再编写通用示例。本条是协作要求，不表示相关 Prompt 已修改或验收。
+# ReGROW：Codex 开发约定
+
+本文件提供跨任务稳定的项目目的、工程边界与阅读入口，不是历史设计或实现细节的全集。当前用户明确确认的设计决定优先于旧讨论；**设计意图、活动源码和验证证据回答不同的问题**：设计说明应当怎样工作，源码说明现在怎样工作，测试与轨迹说明哪些行为得到证实。不能因为代码已提交就称设计已经实现或行为已经验收。
+
+## 项目目的与知识归属
+
+ReGROW（Region-Centric Graph Exploration for GUI Task and Trajectory Generation）包含三个相互衔接的阶段：
+
+1. **遍历**：Luna 观察真实 GUI，以 Region 组织局部控件和功能认识，探索有价值的未知，依据真实动作及前后可见证据积累可复用的能力与访问图。
+2. **任务生成**：从已知功能、作用对象、参数与必要条件组合有明确业务目标的指令；不编造尚未提供的对象、选项或参数范围。
+3. **轨迹采集**：根据指令所需子操作，在图中定位控件并规划路径，在当前真实界面中执行和采集轨迹；失败保留证据供修订。
+
+遍历要积累的是：**功能在哪里、能对什么目标做什么、目标怎样定位、可指定哪些参数、使用前需要什么条件、如何到达。** 不是穷举按钮、替采集 Agent 完成每个业务操作，也不是保存一份当前截图的物品清单。界面已明确揭示的用法可以直接登记；未知选项或必要条件才值得继续探索。不同文件、闹钟等同质实例通常复用共同用法，但 Save、Export、Print 等独立命令不能因外观相近合并。
+
+抽象服务后续尚未出现的指令。例如，探索搜索框时输入一个关键词、打开一条结果，价值在于学到如何用任意关键词搜索、怎样在结果区定位指定条目；通常不应为当前关键词建专有结果区，也不必逐条登记所有结果。若排序选择框的候选未知，弄清**排序方式有哪些选项**却是独立且有价值的知识缺口。实例的名称和内容可留给生成/采集阶段填入；只有当实例揭示新能力、条件或定位方式时才需区分。完整思想及四类对象的正反例见 [抽象设计](design/ABSTRACTION.md)，涉及识别、任务、知识或 Prompt 语义时按需阅读。
+
+知识归属：
+
+- **Region**：按功能角色组织可复现的界面内容；一次局部识别只关注一个 focus Region 的直属控件，菜单、对话框等在各自 Region 的调用中认识。
+- **Control**：保存可定位操作、作用目标、参数、必要条件及知识；同类实例不因此复制同一能力，不同独立功能也不合并为一个代表按钮。
+- **Function**：组织一个或多个 Control/Region 协作的可组合能力和参数来源；相关 Region 不要求相邻或存在父子路径。
+- **Task**：唯一的未解决探索问题清单；答案保存在 Region、Control、Function，不在 Task 中另存平行知识。
+- **已验证访问关系**：来源是实际操作与前后可见结果，猜测、外观相似或同屏共现不是已验证边。
+
+通常由调度器选择 focus Region，Luna 先局部识别，再对必要未知提出探索任务，执行操作后更新相关对象知识、访问关系和任务进度。动作后的知识更新可以涉及多个 Region，不等于一次局部识别必须识别全屏。新 Region 进入独立提题前应先完成自身局部识别。旧 Region 何时重新识别等尚有争议的机制，必须依据可定位的**已确认设计**；找不到该设计时列为未决，不能擅自发明触发器。
+
+Luna 判断截图语义和探索取舍；Recognition 负责局部识别与对象身份；Traversal 负责任务选择、路线、继续和离开；Records 保存对象、功能、任务和图；执行层负责动作投递与回执。避免为同一事实新增平行状态系统。
+
+### 从探索到指令与轨迹：闹钟示例
+
+以一个支持新增、编辑闹钟的应用为例。遍历阶段，Luna 在「闹钟列表」Region 认识新增入口；点击后观察到编辑界面，登记新的 Region 和经过验证的访问关系。在编辑界面局部认识时间选择器、标签入口等控件；打开标签编辑界面后，了解如何输入并确认文本。相应的功能、作用目标、参数和必要条件归入对象知识，实际操作及前后可见结果形成图中的已验证转移。已有的不同闹钟通常只是同质实例，不必逐一打开、登记相同能力。
+
+这样积累的不是「某次把闹钟设为 6:30」的固定操作录像，而是「新增闹钟」「设置时间（目标时间）」「设置标签（标签文本）」「保存」等可复用操作，以及到达相应控件的路径。生成阶段可据此组合出「创建一个早上 6:30、标签为『起床铃』的闹钟」，即使遍历时从未执行过这个具体组合；不添加尚未掌握的重复日期、铃声等要求。
+
+轨迹采集阶段再根据这项指令选取子操作，利用已验证访问关系规划可执行路径，在当前真实 GUI 中定位、执行并保存截图与动作。若界面与已有知识不符，就依据实际观察重新定位或恢复，而不是机械重放遍历时的动作。**遍历负责积累可复用能力和访问知识，生成负责组合具体目标，采集负责实际执行并留证。**
+
+## 找到本次改动的真实入口
+
+- 从 [开发入口](DEVELOPMENT.md) 定位活动代码 `src/regrow/`、实际调用和必要验证方式；`gui_rewalk/` 是另一条研究管线，不是 `src/regrow/` 的废弃副本。历史工作树、旧测试和讨论材料不能自动成为现行需求。
+- 牵涉框架语义时，阅读 [当前框架](design/CURRENT_FRAMEWORK.md) 与相关模块说明；抽象问题另读 `design/ABSTRACTION.md`。涉及新设计则读本次对应的已确认设计记录，不为小改动通读全部历史。
+- 确认一项变更时依次弄清：**给 Luna 什么截图和已有知识 → 希望其做出什么判断及输出 → 真实接收、登记或调度怎样消费 → 哪个现有模块负责**。沿实际执行的 Prompt、上下文构造、字段、消费者和状态交接定位问题。
+- 修复真正造成问题的位置：若旧拼装抵消了 Prompt 意图，改拼装；若字段变了但消费者仍按旧格式读取，同步修改直接消费者。不以新兜底、兼容转发或字段层掩盖问题。
+- **实现新路径时针对性寻找并移除被替代的旧路径**，包括 Prompt、字段、分支、调用者和失效测试；保留必要的兼容边界与动作防重投保护。无关全仓清理不借题扩大。
+
+## 修改 Luna Prompt
+
+- 先看实际构造出的**完整请求**，区分固定正文、动态截图与知识、任务历史、字段合同、完整例子、Schema、接收层的问题。改冲突来源，不在末尾叠加禁令。
+- 用 GUI 探索者能够理解的目的和取舍解释判断：为什么某些用法看一眼可知、为何选项内容仍需探索、为什么同质实例复用、独立能力要分开、原探索问题何时得到回答。不要以“合理探索、避免重复、保持准确”代替解释，也不要求为明显功能逐项验证想象中的特殊条件。
+- 按调用目的组织**角色与全局目标 → 本次目标、观察和已有证据 → 本次输出字段的含义、填写/留空条件、格式及正反例**。正反例解释产生判断的原因，跨应用成立；不将当前测试图片的标准答案写入通用 Prompt。
+- 改动字段时核对含义、引用、输出结构、示例、Schema、接收及存储，删除旧字段同步清理直接消费者。至少确认一份完整示例在真实接收路径上可用；若只改文案，验证重点仍是语义而非 JSON 能否解析。
+- 已确认的 Prompt 原文与例子原样接入，不自行润色。若设计已确定而具体文案尚未批准，提交完整候选正文、涉及字段和正反例供确认；纯接线修改不重写 Prompt 语义。
+
+## 记录设计决定，而不是累加指令
+
+重要设计讨论经用户确认后，在现有 `design/proposals/<date-topic>/` 留下一份可独立阅读的记录；具体代码变更与验证结果继续写入现有 `design/changelog/YYYY-MM.md`，不再新设一套重复的变更日志。简单文字、小范围修复不强制建立独立设计包。
+
+记录要让没有参与聊天的 Codex 恢复真正的取舍：
+
+1. **问题与证据**：原行为、真实输入和结果、为什么妨碍遍历及后续生成/采集。
+2. **确认的设计与理由**：完整解释，包含能区分正确与错误判断的例子；Prompt 原文只保存在一个明确位置。
+3. **实施边界**：影响哪些真实调用链和职责、替代哪些旧路径、明确不做什么；未确认问题不变成实现指令。
+4. **可观察验收**：给定条件、预期行为、容易出现的错误行为；完成后回填实际修改/删除、检查层级、结果、未通过事项和提交。
+
+记录同时说明**设计是否已确认或被替代、实现是否未完成/部分落地/已提交、哪些行为经过何种验证**。这些是文档事实，不为运行框架增加状态字段。遇到冲突，先指出具体文件与相互矛盾的主张，再按本次用户确认决定处理；不得以“已提交”替代语义验收。`design/CURRENT_FRAMEWORK.md` 更新当前已确认设计时，显式保留未落地缺口；历史记录保留原因与取代关系，不能继续充当当前需求。
+
+## 验证：工作台检查 Prompt，真实遍历检查效果
+
+- **普通 Prompt 文案、例子或字段解释修改**：在现有工作台选取相关真实调用，预览最终完整请求，确认修改模块确实进入 Prompt、与当前截图、知识、历史及输出字项不冲突，即可结束。不默认新建测试、调用 Luna、运行保存帧、pytest、多应用回归或 GUI。工作台的职责是核对请求拼装，不能据此宣称 Luna 已理解语义或调度正确。
+- **确实修改了上下文构造、输出协议、接收或调度代码**：只核对直接受影响的接线及必要的相邻路径，不自动展开全框架测试。更多真实行为问题交给下面的遍历运行检查，不为每次小改动重复建立测试体系。
+- **按批次开发，而不是改一点就遍历一遍**：先集中整理并修复一批已确认的问题；每项 Prompt 修改可在工作台轻量预览，整批修复完成后再启动一次真实测试遍历。不要为批次内每个小改动分别启动 GUI 或 Luna 回归。
+- **经用户授权启动这次测试遍历后，按每轮最多 50 次实际 Luna 调用推进**，包括正常调用、纠错和重试；若遍历提前完成则提前结束。达到 50 次是暂停检查点，不是任务完成。每轮结束简要查看实际轨迹与进展，重点发现明显循环、错误探索方向、严重错漏登记、调度卡死或任务无法收口；不逐项审计所有正确步骤。
+- **检查没有发现需要处理的问题，就从同一遍历的已有状态继续下一轮最多 50 次调用**，按此循环直到框架报告正常遍历完成。保留原截图、动作、记录与任务进度，不为每轮重新建图或从头启动。途中发现的新问题先保留证据并归入下一批修复；只有影响继续探索的实质问题才暂停，不边运行边频繁修代码、重开遍历。
+- 这是一项**已授权遍历运行内部的持续推进方式**，不表示可以擅自开始新的应用、设备或付费测试。用户已明确授权该次遍历后，各个 50 调用检查点不再重复申请许可；改变目标或扩大运行范围时另行确认。
+- 现有 40 张 benchmark 截图、8 组桌面动作前后图和工作台入口，见 [GUI Prompt 验证指引](design/GUI_PROMPT_VALIDATION.md)，它们是可选材料而非每次修改的必测清单。截图没有完整任务、知识和历史时，不冒充正式请求。报告时区分工作台拼装、保存帧与真实 GUI 证据；不把测试调用额度用完说成遍历完成。
+
+## 代码、证据与 Git
+
+- 保留用户的未提交修改、原始截图、请求、动作、轨迹和研究证据。临时检查放在 `artifacts/tmp_tests/`，服务器材料先看 `design/SERVER_HANDOFF.md`；不递归拉取可能含符号链接的运行根目录。
+- 用户授权实现后，针对本次文件修改完成必要检查、自动 commit 并 push **已经核实归属的开发跟踪分支**：先检查分支、工作树和远端确属 `melonthrower/regrow`，只暂存本次文件并复查暂存差异。主分支、受保护/共享且归属不明的分支、远端冲突或权限阻断时停止确认；不用 `git add .`、强推、擅自切分支或绕过保护。不要推送凭据、私网地址或原始运行证据。
+- 若授权范围只支持静态检查，允许将相应代码保存为**行为尚未验收的研究快照**，必须如实说明；没有达到本次要求的检查范围不能声称完成。只讨论、评估或诊断时不修改或提交。
+- 最终报告实际修改与删除的文件、测试输入与层级及结果、仍影响行为的缺口、提交/推送结果。维护本文件时优先替换、合并、删除过时内容；事故细节放回设计记录和证据，不在这里堆叠口号。

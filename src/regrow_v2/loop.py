@@ -818,9 +818,6 @@ class TraversalLoop:
                         src_ctrl = _unique_control_at(data, ordered_vis, act.get("coordinate") or [])
                         if src_ctrl is not None:
                             src_rid = data["controls"][src_ctrl]["region_id"]
-                        elif (task is not None and src_rid == task["region_id"] and vis_before
-                              and vis_before[0] == src_rid and task.get("control_id") in data["controls"]):
-                            src_ctrl = task["control_id"]
                     if act["action"] == "key" and src_rid and src_rid != dest_rid:
                         self.store.add_transition(src_rid, None, dest_rid, action=edge_action)
                     elif src_ctrl is not None:
@@ -840,7 +837,7 @@ class TraversalLoop:
                 if _should_record_return_edge(close_rid, dest_rid, vis_before, reported_vis):
                     close_ctrl = _return_control(data, close_rid, act, explicit_ctrl) if target_matched else None
                     self.store.add_transition(close_rid, close_ctrl, dest_rid, action=edge_action, note="return")
-            if (change == "same" and vis_before and reported_vis
+            if (change == "same" and upd["effective"] and vis_before and reported_vis
                     and act["action"] != "type" and not non_return_key):
                 close_rid = vis_before[0]
                 if target_matched and explicit_ctrl is not None and src_rid in vis_before and src_rid not in reported_vis:

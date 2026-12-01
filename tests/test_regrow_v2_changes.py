@@ -1710,6 +1710,56 @@ def test_open_edge_requires_different_frames_without_hiding_visible_regions(tmp_
     }])
 
 
+def test_open_click_records_edge_only_with_evidenced_source_control(tmp_path):
+    before, after = tmp_path / "before.png", tmp_path / "after.png"
+    Image.new("RGB", (48, 48), "black").save(before)
+    Image.new("RGB", (48, 48), "white").save(after)
+    for case, point in (("miss", [40, 40]), ("overlap", [15, 15]),
+                        ("unique", [25, 25]), ("explicit", [15, 15])):
+        loop = TraversalLoop(tmp_path / case, app_name="Editor", screenshot_fn=None, execute_action_fn=None,
+                             call_model=Mock(return_value={"change": "open", "effective": True, "dest_region": "Tools"}))
+        store = loop.store
+        source = store.add_or_get_region("Canvas")["id"]
+        owner = store.add_or_merge_control(source, "Task owner", bbox=[0, 0, 20, 20])["id"]
+        opener = store.add_or_merge_control(source, "Open tools", bbox=[10, 10, 30, 30])["id"]
+        task = store.add_task(source, "Which tools are available?", owner)
+        store.data["visible_regions"] = [source]
+        action = {"action": "left_click", "coordinate": point}
+        if case == "explicit":
+            action["control_id"] = opener
+        result = loop._settle_update(tid=task["id"], act_focus=source, act=action, frame=str(before),
+                                     after_frame=str(after), receipt={"exit_code": 0}, cache_hit=False,
+                                     nav_dist_before=0, attempts_before=0)
+
+        assert result["status"] == "step_done"
+        saved = json.loads(store.path.read_text())
+        dest = result["region"]
+        assert saved["visible_regions"][0] == dest and saved["regions"][dest]["name"] == "Tools"
+        assert not saved["regions"][dest]["inspected"]
+        entry, = saved["tasks"][task["id"]]["history"]
+        assert (entry["action"], entry["coordinate"], entry["change"]) == ("left_click", point, "open")
+        assert saved["regions"][source]["transitions"] == ([] if case in ("miss", "overlap") else [{
+            "from_control": opener, "to_region": dest, "action": "left_click", "note": "",
+        }]), case
+
+
+def test_ineffective_same_does_not_infer_return_from_missing_foreground(tmp_path):
+    before, after = tmp_path / "before.png", tmp_path / "after.png"
+    Image.new("RGB", (48, 48), "black").save(before)
+    Image.new("RGB", (48, 48), "white").save(after)
+    loop = TraversalLoop(tmp_path, app_name="Editor", screenshot_fn=None, execute_action_fn=None, call_model=Mock())
+    parent = loop.store.add_or_get_region("Canvas")["id"]
+    dialog = loop.store.add_or_get_region("Tools")["id"]
+    loop.store.data["visible_regions"] = [dialog, parent]
+    loop.call_model.return_value = {"change": "same", "effective": False, "visible_regions": [parent]}
+    result = loop._settle_update(tid="", act_focus=dialog, act={"action": "key", "keys": ["esc"]},
+                                 frame=str(before), after_frame=str(after), receipt={"exit_code": 0},
+                                 cache_hit=False, nav_dist_before=0, attempts_before=None)
+
+    assert result["status"] == "step_done" and result["visible_regions"] == [parent]
+    assert json.loads(loop.store.path.read_text())["regions"][dialog]["transitions"] == []
+
+
 @pytest.mark.parametrize("change", ["return", "same"])
 @pytest.mark.parametrize("restored_page", [False, True], ids=["single-visible-parent", "newly-visible-page"])
 @pytest.mark.parametrize(("action", "keys", "edge_changes"), [

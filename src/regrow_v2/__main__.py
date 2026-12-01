@@ -45,9 +45,10 @@ def main() -> None:
     collect.add_argument("--tasks", type=Path, required=True)
     collect.add_argument("--task-id", required=True)
     collect.add_argument("--out-dir", type=Path, required=True)
-    collect.add_argument("--controller", default="")
+    device = collect.add_mutually_exclusive_group(required=True)
+    device.add_argument("--controller")
     collect.add_argument("--container")
-    collect.add_argument("--serial", default="")
+    device.add_argument("--serial")
     collect.add_argument("--adb", default="adb")
     collect.add_argument("--max-steps", type=int, default=None,
                          help="Override the step budget estimated from the frozen graph")
@@ -61,7 +62,8 @@ def main() -> None:
     export.add_argument("--with-think", action="store_true")
     export.add_argument("--keep-noop-steps", action="store_true")
     export.add_argument("--max-history-images", type=int, default=3)
-    export.add_argument("--include-failed", action="store_true")
+    export.add_argument("--allow-unverified", action="store_true",
+                        help="Offline debugging only: admit done trajectories without positive verification")
     args = parser.parse_args()
 
     if args.command == "export-qwen3vl":
@@ -71,7 +73,7 @@ def main() -> None:
                                sample_format=args.sample_format, with_think=args.with_think,
                                drop_noop_steps=not args.keep_noop_steps,
                                max_history_images=args.max_history_images,
-                               include_failed=args.include_failed)
+                               allow_unverified=args.allow_unverified)
         print(json.dumps(stats, ensure_ascii=False))
         return
 
@@ -105,11 +107,13 @@ def main() -> None:
         print(json.dumps(data, ensure_ascii=False, indent=2))
         return
     if args.command == "collect":
-        from .collect import collect_trajectory
+        from .collect import run_collection
 
         if args.serial:
+            platform = "android"
             adapter = AndroidAdapter(args.serial, adb_bin=args.adb)
         elif args.controller:
+            platform = "desktop"
             adapter = DesktopAdapter(args.controller, container=args.container)
         else:
             parser.error("collect requires --serial or --controller")
@@ -117,11 +121,13 @@ def main() -> None:
         task = next((item for item in tasks if item["id"] == args.task_id), None)
         if task is None:
             parser.error(f"Unknown task ID: {args.task_id}")
-        result = collect_trajectory(args.graph, task, args.out_dir, call_model=LunaAdapter(),
-                                    screenshot_fn=adapter.screenshot, execute_action_fn=adapter.execute,
-                                    max_steps=args.max_steps, verify_outcome=args.verify_outcome)
+        result = run_collection(args.graph, task, args.out_dir, platform=platform, call_model=LunaAdapter(),
+                                screenshot_fn=adapter.screenshot, execute_action_fn=adapter.execute,
+                                max_steps=args.max_steps, verify_outcome=args.verify_outcome)
         print(json.dumps({k: result[k] for k in ("status", "reason", "calls_used", "steps_executed")},
                          ensure_ascii=False))
+        if result["status"] != "done":
+            raise SystemExit(1)
         return
     if args.command in ("run-desktop", "run-android"):
         from .adapter import local_patch_unchanged

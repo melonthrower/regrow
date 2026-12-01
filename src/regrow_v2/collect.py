@@ -171,7 +171,7 @@ def _plan_goals(model: _JsonModel, context: dict, graph: dict, entry_hints: list
                 "goal": item["goal"].strip(),
                 "done_signal": item["done_signal"].strip(),
             })
-        vis = _valid_ids(data.get("visible_regions", []), regions) or entry_hints
+        vis = _valid_ids(data.get("visible_regions", []), regions)
         return vis, cleaned
 
     observation = {**context, "target_regions": targets, "region_details": details}
@@ -333,9 +333,12 @@ def verify_trajectory_outcome(task: dict, final_frame: Path | str | Sequence[Pat
     )
 
 
-def collect_trajectory(frozen_graph_path: Path, task_item: dict, out_dir: Path, *,
-                       call_model, screenshot_fn, execute_action_fn, max_steps: int | None = None,
-                       max_consecutive_noops: int = 4, verify_outcome: bool = False) -> dict:
+def run_collection(frozen_graph_path: Path, task_item: dict, out_dir: Path, *,
+                   platform: str, call_model, screenshot_fn, execute_action_fn,
+                   max_steps: int | None = None, max_consecutive_noops: int = 4,
+                   verify_outcome: bool = False) -> dict:
+    if platform not in ("desktop", "android"):
+        raise ValueError("platform must be desktop or android")
     if max_steps is not None and (type(max_steps) is not int or max_steps < 1):
         raise ValueError("max_steps must be a positive integer")
     if max_consecutive_noops < 1:
@@ -363,7 +366,7 @@ def collect_trajectory(frozen_graph_path: Path, task_item: dict, out_dir: Path, 
     history: list[dict] = []
     plan: list[dict] = []
     steps: list[dict] = []
-    visible = list(entry_hints)
+    visible = []
     active_goal_id = ""
     predicted_region: str | None = None
     executed = 0
@@ -386,13 +389,10 @@ def collect_trajectory(frozen_graph_path: Path, task_item: dict, out_dir: Path, 
             before = first_before if step == 1 else frames / f"step_{step:04d}_before.png"
             if step > 1:
                 screenshot_fn(before)
-            candidate_visible = _valid_ids(
-                [*([predicted_region] if predicted_region else []), *visible], regions
-            ) or entry_hints
             record = {
                 "step": step,
-                "visible_regions": candidate_visible,
-                "current_region": candidate_visible[0] if candidate_visible else "",
+                "visible_regions": visible,
+                "current_region": visible[0] if visible else "",
                 "active_goal": active_goal_id,
                 "effect": None,
                 "before": str(before),
@@ -402,8 +402,8 @@ def collect_trajectory(frozen_graph_path: Path, task_item: dict, out_dir: Path, 
             idx = goal_map.get(active_goal_id, 0)
             active_obj = plan[idx]
             next_obj = plan[idx + 1] if idx + 1 < len(plan) else None
-            nav_active, active_rids = _navigation(graph, candidate_visible, active_obj["target_region"])
-            nav_next, next_rids = (_navigation(graph, candidate_visible, next_obj["target_region"])
+            nav_active, active_rids = _navigation(graph, visible, active_obj["target_region"])
+            nav_next, next_rids = (_navigation(graph, visible, next_obj["target_region"])
                                    if next_obj else (None, []))
             detail_ids = _valid_ids([
                 *([predicted_region] if predicted_region else []),
@@ -416,7 +416,7 @@ def collect_trajectory(frozen_graph_path: Path, task_item: dict, out_dir: Path, 
             observation = {
                 **context,
                 "skeleton": skeleton,
-                "visible_regions": candidate_visible,
+                "visible_regions": visible,
                 "goals": plan,
                 "active_goal": active_obj["id"],
                 "navigation": nav_active,
@@ -428,11 +428,7 @@ def collect_trajectory(frozen_graph_path: Path, task_item: dict, out_dir: Path, 
             reply = model.ask("collect", _PROMPT, observation, _SCHEMA,
                               screenshots=screenshots, validate=_parse_step)
 
-            reported_vis = _valid_ids(reply["visible_regions"], regions)
-            if reported_vis:
-                visible = reported_vis
-            elif predicted_region in regions:
-                visible = [predicted_region]
+            visible = _valid_ids(reply["visible_regions"], regions)
             if reply["active_goal"] in goal_map:
                 active_goal_id = reply["active_goal"]
 
@@ -450,12 +446,28 @@ def collect_trajectory(frozen_graph_path: Path, task_item: dict, out_dir: Path, 
 
             action = reply["action"]
             record["action"] = action
-            record["receipt"] = execute_action_fn(action)
-            executed += 1
+            receipt = record["receipt"] = execute_action_fn(action)
+            exit_code = receipt.get("exit_code", 0)
+            previous = {
+                "step": step, "action": action["action"], "coordinate": action["coordinate"],
+                "target": action["target"], "active_goal": active_goal_id, "reason": reply["reason"],
+            }
+            history.append(previous)
+            prev_before = before
+            if exit_code != 0:
+                record["status"] = "failed"
+                previous.update(status="failed", exit_code=exit_code, error=receipt.get("error", ""))
+                predicted_region = None
+                consecutive_noops = 0
+            else:
+                executed += 1
             after = frames / f"step_{step:04d}_after.png"
             screenshot_fn(after)
             record["after"] = str(after)
+            if exit_code != 0:
+                continue
             record["effect"] = _visual_delta(before, after, action)
+            previous["effect"] = record["effect"]
             if action["action"] != "wait" and _is_noop_effect(record["effect"]):
                 consecutive_noops += 1
                 if consecutive_noops >= max_consecutive_noops:
@@ -465,16 +477,6 @@ def collect_trajectory(frozen_graph_path: Path, task_item: dict, out_dir: Path, 
             else:
                 consecutive_noops = 0
             predicted_region = _predict_opened_region(graph, visible, action, record["effect"])
-            history.append({
-                "step": step,
-                "action": action["action"],
-                "coordinate": action["coordinate"],
-                "target": action["target"],
-                "active_goal": active_goal_id,
-                "reason": reply["reason"],
-                "effect": record["effect"],
-            })
-            prev_before = before
     except Exception as error:
         status, reason = "failed", f"{type(error).__name__}: {error}"
         if steps:
@@ -490,7 +492,12 @@ def collect_trajectory(frozen_graph_path: Path, task_item: dict, out_dir: Path, 
         if not verification["verified"]:
             status, reason = "unverified", verification["reason"]
 
+    for step in steps:
+        for field in ("before", "after"):
+            if field in step:
+                step[field] = str(Path(step[field]).relative_to(output.parent))
     result = {
+        "platform": platform,
         "task": task_item,
         "status": status,
         "reason": reason,
@@ -505,3 +512,6 @@ def collect_trajectory(frozen_graph_path: Path, task_item: dict, out_dir: Path, 
         result["verification"] = verification
     _write_json(output, result)
     return result
+
+
+collect_trajectory = run_collection

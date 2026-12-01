@@ -2,6 +2,7 @@
 import hashlib
 import json
 import sys
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import Mock
@@ -219,7 +220,7 @@ def test_writer_0037_menu_dismissal_does_not_record_return_edge(tmp_path, legacy
     if legacy_order:
         store.data["visible_regions"] = [status, *page[:-1], zoom]  # Original 0037 pre-action order.
     remaining = [status, *page[:-1]]
-    model.return_value = {"change": change, "effective": True, "target_matched": True,
+    model.return_value = {"change": change, "effective": True, "target_matched": True, "actual_control_id": file,
                           "dest_region": status if change == "return" else "", "visible_regions": remaining}
     click = {"action": "left_click", "control_id": file, "coordinate": [240, 140]}
     action_seq = store.data["action_seq"]
@@ -228,8 +229,7 @@ def test_writer_0037_menu_dismissal_does_not_record_return_edge(tmp_path, legacy
         assert result["visible_regions"] == remaining
     assert set(store.data["visible_regions"]) == set(page)
     assert store.data["action_seq"] == action_seq + 1
-    assert store.data["regions"][menu]["transitions"] == []
-    assert store.data["regions"][zoom]["transitions"] == []
+    assert all(not region["transitions"] for region in store.data["regions"].values())
 
 
 def test_unchanged_background_action_preserves_foreground_for_next_return(tmp_path):
@@ -478,16 +478,20 @@ def test_generation_waves_use_preconditions(tmp_path, mode, legacy):
 
 def test_update_and_audit_requests_include_targeted_guidance():
     update = build_request("update", context="", screenshots=[])["system_prompt"]
-    assert (
-        "切换标签页若替换表单主体，即使仍在同一对话框也必须填 open，dest_region 指向该标签页的独立区块。"
-        "若切回对话框默认打开的首个标签页，直接复用原对话框区块 ID，不新建区块。"
-    ) in update
-    assert (
-        "命中但效果推翻旧用途时填 true，在 learned 写完整修订 usage，删除被证伪的猜测，保留成立的事实。"
-        "重写时须保留其他触发方式（如左击与右击）仍成立的既有线索。"
-    ) in update
-    assert "同一宿主页面/上下文或跨页完全一致的全局面板复用 ID" in update
-    assert "不同宿主且功能项不同的局部菜单或面板即使相似也填带宿主的区块新名称" in update
+    first, rest = update.split("第2步：")
+    second, third = rest.split("第3步：")
+    assert "第1步：" in first
+    assert first.index("先看图1红圈圆心是否在原控件所属区块") < first.index("再看是否落在该控件的图标或位置上")
+    assert "命中原位置即使效果推翻旧名称或用途猜测也填 true，在 learned 更正" in first
+    assert "另一区块的同类图标填 false" in first
+    assert "actual_control_id：填实际触发生效的已登记控件 ID" in first
+    assert '点击被前景菜单吞掉、仅使菜单关闭，或对象未登记、无法确认时填 ""' in first
+    assert "切换标签页若替换表单主体，填 open，指向该标签页独立区块" in second
+    assert "切回对话框默认首页复用原对话框 ID" in second
+    assert "仅在同一宿主或跨页一致的全局面板复用旧 ID" in second
+    assert "不同宿主的菜单即使图标相同，功能项不同就填带宿主的新名" in second
+    assert '多区块同屏、仅浮层消失填 ""' in second
+    assert "写完整修订 usage，删除被证伪的猜测，保留成立事实及其他触发方式（如左击与右击）的线索" in third
     audit = build_request("audit_gaps", context="", screenshots=[])["system_prompt"]
     assert "小粒度" in audit
     assert "一个具体操作或问题" in audit
@@ -495,17 +499,25 @@ def test_update_and_audit_requests_include_targeted_guidance():
     assert "创建、编辑、删除等多个阶段分别提题" in audit
 
 
-def test_update_schema_requires_new_booleans_and_accepts_legacy_replies():
+def test_update_schema_requires_attribution_fields_and_accepts_legacy_replies():
     schema = build_request("update", context="", screenshots=[])["schema"]
     for field in ("target_matched", "continue_in_dest"):
         assert field in schema["required"]
         assert schema["properties"][field]["type"] == "boolean"
         assert parse_reply("update", {"change": "open", field: "false"}, schema=schema)[0] is None
+    assert "actual_control_id" in schema["required"]
+    assert schema["properties"]["actual_control_id"]["type"] == "string"
     for change in ("open", "return", "same", "external"):
         result, error = parse_reply("update", {"change": change}, schema=schema)
         assert error is None
+        assert result["actual_control_id"] == ""
         assert result["target_matched"] is True
         assert result["continue_in_dest"] is (change == "open")
+    legacy_schema = deepcopy(schema)
+    del legacy_schema["properties"]["actual_control_id"]
+    legacy_schema["required"].remove("actual_control_id")
+    result, error = parse_reply("update", {"change": "open"}, schema=legacy_schema)
+    assert error is None and result["actual_control_id"] == ""
 
 
 def test_system_prompt_lengths():
@@ -523,8 +535,8 @@ def test_inspect_request_lists_only_directly_clickable_regions():
 def test_update_request_distinguishes_in_place_controls_from_child_regions():
     prompt = build_request("update", context="", screenshots=[])["system_prompt"]
     assert (
-        "仅当已有区块自身内部原地展开或露出新控件时将其 ID 填入 regions_with_new_controls"
-        "（打开独立子菜单/新弹窗时，新控件属于 dest_region，勿把不变的父区块填入此字段）。"
+        "regions_with_new_controls：仅填自身原地展开或露出新控件的已有区块 ID。"
+        "打开独立子菜单或弹窗时，新控件属于目的区，不填不变的父区块。"
     ) in prompt
 
 
@@ -1714,7 +1726,7 @@ def test_open_click_records_edge_only_with_evidenced_source_control(tmp_path):
     before, after = tmp_path / "before.png", tmp_path / "after.png"
     Image.new("RGB", (48, 48), "black").save(before)
     Image.new("RGB", (48, 48), "white").save(after)
-    for case, point in (("miss", [40, 40]), ("overlap", [15, 15]),
+    for case, point in (("miss", [40, 40]), ("overlap", [15, 15]), ("observed", [15, 15]),
                         ("unique", [25, 25]), ("explicit", [15, 15])):
         loop = TraversalLoop(tmp_path / case, app_name="Editor", screenshot_fn=None, execute_action_fn=None,
                              call_model=Mock(return_value={"change": "open", "effective": True, "dest_region": "Tools"}))
@@ -1727,6 +1739,9 @@ def test_open_click_records_edge_only_with_evidenced_source_control(tmp_path):
         action = {"action": "left_click", "coordinate": point}
         if case == "explicit":
             action["control_id"] = opener
+            loop.call_model.return_value["actual_control_id"] = owner
+        elif case == "observed":
+            loop.call_model.return_value["actual_control_id"] = opener
         result = loop._settle_update(tid=task["id"], act_focus=source, act=action, frame=str(before),
                                      after_frame=str(after), receipt={"exit_code": 0}, cache_hit=False,
                                      nav_dist_before=0, attempts_before=0)
@@ -1741,6 +1756,43 @@ def test_open_click_records_edge_only_with_evidenced_source_control(tmp_path):
         assert saved["regions"][source]["transitions"] == ([] if case in ("miss", "overlap") else [{
             "from_control": opener, "to_region": dest, "action": "left_click", "note": "",
         }]), case
+
+
+@pytest.mark.parametrize("actual_cid", [" c0005 ", "", "c9999", "c0006", "c0001"],
+                         ids=["observed", "empty", "unknown", "not-visible-before", "rejected-control"])
+def test_missed_open_attributes_only_the_observed_edge(tmp_path, actual_cid):
+    before, after = tmp_path / "before.png", tmp_path / "after.png"
+    Image.new("RGB", (48, 48), "black").save(before)
+    Image.new("RGB", (48, 48), "white").save(after)
+    model = Mock()
+    loop = TraversalLoop(tmp_path, app_name="Editor", screenshot_fn=None, execute_action_fn=None, call_model=model)
+    store = loop.store
+    source, sidebar, dest = [store.add_or_get_region(name)["id"] for name in ("Toolbar", "Sidebar", "Menu")]
+    intended = store.add_or_merge_control(source, "Toolbar options", usage="Toolbar commands")["id"]
+    store.data["next_ids"]["c"] = 5
+    actual = store.add_or_merge_control(sidebar, "Sidebar options")["id"]
+    hidden = store.add_or_merge_control(dest, "Menu item")["id"]
+    assert (intended, actual, hidden) == ("c0001", "c0005", "c0006")
+    task = store.add_task(source, "Which toolbar commands are available?", intended)
+    store.data["visible_regions"] = [source, sidebar]
+    model.return_value = {"change": "open", "effective": True, "target_matched": False, "actual_control_id": actual_cid,
+                          "dest_region": dest, "visible_regions": [dest], "task_done": True, "answer": "Wrong answer",
+                          "learned": [{"control_id": intended, "name": "Wrong", "usage": "Wrong usage"}]}
+
+    action = {"action": "left_click", "control_id": intended, "coordinate": [24, 24]}
+    result = loop._settle_update(tid=task["id"], act_focus=sidebar, act=action,
+                                 frame=str(before), after_frame=str(after), receipt={"exit_code": 0},
+                                 cache_hit=False, nav_dist_before=0, attempts_before=0)
+
+    assert result["status"] == "step_done" and result["visible_regions"] == [dest]
+    assert _action_summary(model.call_args.args[0])["source_control_region"] == f"{source} Toolbar"
+    saved = json.loads(store.path.read_text())
+    assert saved["tasks"][task["id"]]["status"] == "pending"
+    intended_control = saved["controls"][intended]
+    assert (intended_control["name"], intended_control["usage"]) == ("Toolbar options", "Toolbar commands")
+    edges = [(rid, edge) for rid, region in saved["regions"].items() for edge in region["transitions"]]
+    assert edges == ([(sidebar, {"from_control": actual, "to_region": dest, "action": "left_click", "note": ""})]
+                     if actual_cid.strip() == actual else [])
 
 
 def test_ineffective_same_does_not_infer_return_from_missing_foreground(tmp_path):

@@ -63,7 +63,8 @@ SCHEMAS: dict[str, dict] = {
         change={"type": "string", "enum": _CHANGES},
         effective={"type": "boolean", "description": "动作是否产生实质界面变化（点空、被遮挡、滚到底无实质变化填false）"},
         target_matched={"type": "boolean"},
-        dest_region={"type": "string", "description": "open/return到达的目标区块ID或新区块名称；same/external时留空"},
+        actual_control_id=_STRING,
+        dest_region={"type": "string", "description": "open 到达的区块 ID 或新名称；return 仅填明确退回的底层或唯一父区；其余留空"},
         continue_in_dest={"type": "boolean"},
         visible_regions=_array(_STRING),
         task_done={"type": "boolean"},
@@ -121,23 +122,24 @@ _SYSTEM_PROMPTS = {
         '- control_id 仅在操作已登记控件时填写，动态条目留空 ""；type 仅用英文/ASCII，需聚焦时可附 coordinate；scroll 填非零 pixels（负数向下、正数向上），hscroll 填非零 pixels（负数向左、正数向右）；未用字段填 []、"" 或 0。'
     ),
     "update": _SHARED_GOAL + "\n" + (
-        "本步职责：对比动作前后截图报告结果。\n"
-        "- effective：动作是否产生实质界面变化（点空、被遮挡、滚到底仅滚动条闪动等无实质变化填 false，否则填 true）。\n"
-        "- target_matched：用图1红圈圆心（若有）核对落点。点击或悬停在别处（含同类按钮）填 false，勿给原控件写 learned 或填 task_done=true。"
-        "命中但效果推翻旧用途时填 true，在 learned 写完整修订 usage，删除被证伪的猜测，保留成立的事实。"
-        "重写时须保留其他触发方式（如左击与右击）仍成立的既有线索。未指定控件填 true。\n"
-        "- change：原地变化或无变化填 same；进入目标区块/弹窗填 open；退出子页或收起弹窗、下拉列表、对话框（包括 ESC 或选中后自动收起）填 return。"
-        "open/return 的 dest_region 填到达区块 ID 或新区块名。进入其他应用、帮助文档或静态信息窗填 external，visible_regions 填 []；same/external 的 dest_region 留空。\n"
-        "- dest_region 只在同一宿主页面/上下文或跨页完全一致的全局面板复用 ID；不同宿主且功能项不同的局部菜单或面板即使相似也填带宿主的区块新名称。\n"
-        "- 切换标签页若替换表单主体，即使仍在同一对话框也必须填 open，dest_region 指向该标签页的独立区块。"
-        "若切回对话框默认打开的首个标签页，直接复用原对话框区块 ID，不新建区块。"
-        "该页控件归属该区块，勿因换页把原对话框列入 regions_with_new_controls。\n"
-        "- visible_regions：列出图2当前所有可见且未被模态弹窗遮挡的可交互区块（已有填 ID，新出现填名称）。\n"
-        "- 若准备动作证实了使原任务的目标控件可用的前置条件，将其记入 learned 中该控件的 conditions。若准备动作尚未回答原问题，保持 task_done=false。\n"
-        "- answer 写本步结论。只有观察已直接回答原问题才填 task_done=true。若原问题只问能否到达或入口通往哪里，到达目标即可结案。"
-        "若原问题问下拉选项、选中值回填到哪里、向导下一步有哪些控件，或提交、删除后的结果，仅点击入口或打开中间确认框、来源对话框时保持 task_done=false，直到观察到所问结果。\n"
-        "- continue_in_dest：open/return 且 task_done=false，原任务下一步直接在 dest_region 继续时填 true（如进入目标子页、选中工具后回画布放置）。仅取消/关闭、需回原区重试或其他情况填 false。\n"
-        "- learned 按控件ID登记，更新来源控件usage时写完整用法，其他控件只补新发现；认错原名时更正 name。仅当已有区块自身内部原地展开或露出新控件时将其 ID 填入 regions_with_new_controls（打开独立子菜单/新弹窗时，新控件属于 dest_region，勿把不变的父区块填入此字段）。"
+        "第1步：对比图1（动作前）与图2（动作后），核对落点和效果。\n"
+        "- effective：有实质界面变化填 true；点空、被遮挡或滚到底仅滚动条闪动填 false。\n"
+        "- target_matched：先看图1红圈圆心是否在原控件所属区块（source_control_region）内，再看是否落在该控件的图标或位置上。"
+        "命中原位置即使效果推翻旧名称或用途猜测也填 true，在 learned 更正；偏到别处或另一区块的同类图标填 false，不给原控件写知识、不结案原任务。未指定控件填 true。\n"
+        '- actual_control_id：填实际触发生效的已登记控件 ID，不照抄操作意图。点击被前景菜单吞掉、仅使菜单关闭，或对象未登记、无法确认时填 ""。\n'
+        "- change：原地变化或无变化填 same；进入子页、菜单或弹窗填 open；退出子页、收起弹窗或下拉列表（含 ESC、选中后自动收起）填 return；进入其他应用、帮助文档或静态信息窗填 external。\n"
+        "第2步：登记到达的区块和图2可交互的区块。\n"
+        "- dest_region：open 填到达区块的 ID 或新名称，仅在同一宿主或跨页一致的全局面板复用旧 ID。不同宿主的菜单即使图标相同，功能项不同就填带宿主的新名，如“设置页更多选项菜单”，不复用主页菜单。"
+        "切换标签页若替换表单主体，填 open，指向该标签页独立区块；切回对话框默认首页复用原对话框 ID。"
+        'return 仅从独占子页或模态框退回明确底层或唯一父区时填目的区块；多区块同屏、仅浮层消失填 ""。same/external 也填 ""。\n'
+        "- visible_regions：列出图2所有可见且可直接交互的区块（已有填 ID，新出现填名称），排除被模态框遮挡的背景；external 填 []。\n"
+        "第3步：按原问题结算任务，登记可复用的知识。\n"
+        "- answer 写观察结论；只有直接回答原问题才填 task_done=true。若原问题只问能否到达或入口通往哪里，到达目标即可结案。"
+        "若问下拉选项、选中值回填到哪里、向导下一步有哪些控件，或提交、删除后的结果，仅打开中间确认框、来源对话框时保持 task_done=false，直到观察到所问结果。\n"
+        "- continue_in_dest：open/return 后任务未结，且下一步直接在目的区继续才填 true；仅取消、关闭或需回原区重试填 false。\n"
+        "- learned：按控件 ID 登记。命中原控件时写完整修订 usage，删除被证伪的猜测，保留成立事实及其他触发方式（如左击与右击）的线索；认错名称则更正 name。其他控件只补新发现。"
+        "若准备动作证实了原任务目标控件的前置条件，记入 learned 中该控件的 conditions。若准备动作尚未回答原问题，保持 task_done=false。\n"
+        "- regions_with_new_controls：仅填自身原地展开或露出新控件的已有区块 ID。打开独立子菜单或弹窗时，新控件属于目的区，不填不变的父区块。"
     ),
 }
 
@@ -391,6 +393,7 @@ def parse_reply(stage: str, raw: str | dict, *, schema: dict | None = None) -> t
     elif stage == "update":
         if result["change"] not in _CHANGES:
             return None, "change 无效"
+        result.setdefault("actual_control_id", "")
         if not isinstance(data.get("effective"), bool):
             result["effective"] = True
         for key, default in (("target_matched", True), ("continue_in_dest", result["change"] == "open")):

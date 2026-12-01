@@ -711,6 +711,9 @@ class TraversalLoop:
             "reason": act.get("reason", ""), "receipt": receipt,
             **({"effect_observation": effect_observation} if effect_observation is not None else {}),
         }
+        if source_control := data["controls"].get(act.get("control_id")):
+            rid = source_control["region_id"]
+            summary["source_control_region"] = f"{rid} {data['regions'][rid]['name']}"
         if source_usage:
             summary["source_control_usage"] = source_usage
         with _marked_action_frame(frame, coordinate) as marked_frame:
@@ -812,16 +815,22 @@ class TraversalLoop:
                 dest_rid = self._resolve_region_ref(dest_raw, create=change == "open" and not recovering)
                 if change == "return" and dest_rid is None and not recovering and not upd.get("visible_regions"):
                     dest_rid = self._resolve_region_ref(dest_raw, create=True)
-                if change == "open" and target_matched and dest_rid and not identical_frame:
-                    if src_ctrl is None and act["action"] in ("left_click", "double_click", "right_click"):
-                        ordered_vis = sorted(vis_before, key=lambda rid: rid != src_rid)
-                        src_ctrl = _unique_control_at(data, ordered_vis, act.get("coordinate") or [])
-                        if src_ctrl is not None:
-                            src_rid = data["controls"][src_ctrl]["region_id"]
-                    if act["action"] == "key" and src_rid and src_rid != dest_rid:
-                        self.store.add_transition(src_rid, None, dest_rid, action=edge_action)
-                    elif src_ctrl is not None:
-                        self.store.add_transition(src_rid, src_ctrl, dest_rid, action=edge_action)
+                if change == "open" and dest_rid and not identical_frame:
+                    actual_cid = upd.get("actual_control_id", "").strip()
+                    actual_rid = data["controls"].get(actual_cid, {}).get("region_id")
+                    if (actual_rid in vis_before and actual_cid != explicit_ctrl
+                            and (not target_matched or not act.get("control_id"))):
+                        self.store.add_transition(actual_rid, actual_cid, dest_rid, action=edge_action)
+                    elif target_matched:
+                        if src_ctrl is None and act["action"] in ("left_click", "double_click", "right_click"):
+                            ordered_vis = sorted(vis_before, key=lambda rid: rid != src_rid)
+                            src_ctrl = _unique_control_at(data, ordered_vis, act.get("coordinate") or [])
+                            if src_ctrl is not None:
+                                src_rid = data["controls"][src_ctrl]["region_id"]
+                        if act["action"] == "key" and src_rid and src_rid != dest_rid:
+                            self.store.add_transition(src_rid, None, dest_rid, action=edge_action)
+                        elif src_ctrl is not None:
+                            self.store.add_transition(src_rid, src_ctrl, dest_rid, action=edge_action)
 
             reported_vis = []
             # A confirmed no-op leaves the previous foreground and its return path intact.

@@ -5,22 +5,21 @@ from pathlib import Path
 
 from PIL import Image, ImageChops
 
-_SYSTEM_PROMPT = (
-    "You are a GUI agent operating a Linux desktop. Given the user's instruction and the current "
-    "screenshot, output the next desktop action using the `computer_use` tool. "
-    "Coordinates are normalized to [0, 1000] relative to the image width and height. "
-    "When the user's goal is visibly completed on screen, call `computer_use` with "
-    "`{\"action\": \"terminate\", \"status\": \"success\"}`.\n\n"
-    "Tool definition:\n"
-    '{"type": "function", "function": {"name": "computer_use", "description": "Control mouse and keyboard.", '
-    '"parameters": {"type": "object", "properties": {'
-    '"action": {"type": "string", "enum": ["left_click", "right_click", "double_click", "mouse_move", '
-    '"left_click_drag", "type", "key", "scroll", "hscroll", "wait", "terminate"]}, '
-    '"coordinate": {"type": "array", "items": {"type": "integer"}}, '
-    '"text": {"type": "string"}, "keys": {"type": "array", "items": {"type": "string"}}, '
-    '"pixels": {"type": "integer"}, "status": {"type": "string", "enum": ["success", "failure"]}'
-    '}, "required": ["action"]}}}'
-)
+from regrow.runtime.qwen_actions import argument_schema
+
+from .adapter import AndroidAdapter
+from .prompts import android_swipe_points
+
+
+def _system_prompt(platform: str, coord_mode: str) -> str:
+    tool = "mobile_use" if platform == "android" else "computer_use"
+    device = "Android device" if platform == "android" else "Linux desktop"
+    coords = "screenshot pixels" if coord_mode == "pixel" else "OSWorld's 0–999 relative coordinates"
+    return (f"Complete the user's instruction on the {device}. Use {coords}. "
+            f"Write an Action: line, then one <tool_call> per executed {tool} operation. "
+            "When the goal is visibly complete, terminate with status success. "
+            f"Tool arguments: {json.dumps(argument_schema(platform, outcomes=True))}")
+
 
 _ID_LEAK_RE = re.compile(r"\b(?:r|c|f|sg|g)\d{1,4}\b")
 _PRIVILEGED_PATTERNS = (
@@ -33,12 +32,12 @@ _PRIVILEGED_PATTERNS = (
 
 
 def _norm_point(point: list, width: int, height: int, coord_mode: str) -> list[int]:
-    x, y = int(point[0]), int(point[1])
+    if (not isinstance(point, list) or len(point) != 2 or any(type(n) is not int for n in point)
+            or not 0 <= point[0] < width or not 0 <= point[1] < height):
+        raise ValueError("Invalid screenshot coordinate")
     if coord_mode == "pixel":
-        return [x, y]
-    nx = min(1000, max(0, round(x * 1000 / max(1, width))))
-    ny = min(1000, max(0, round(y * 1000 / max(1, height))))
-    return [nx, ny]
+        return point
+    return [min(998, round(n * 999 / size)) for n, size in zip(point, (width, height))]
 
 
 def _is_noop_step(step: dict) -> bool:
@@ -109,32 +108,66 @@ def _clean_think(step: dict) -> str:
     return f"执行下一步操作：{target}。" if target else "推进当前任务。"
 
 
-def _format_arguments(step: dict, width: int, height: int, coord_mode: str) -> dict | None:
-    if step.get("status") == "done":
-        return {"action": "terminate", "status": "success"}
-    if step.get("status") == "failed":
-        return {"action": "terminate", "status": "failure"}
-    action = step.get("action")
-    if not isinstance(action, dict) or not action.get("action"):
-        return None
+def _action_calls(action: dict, platform: str, size: tuple[int, int], coord_mode: str) -> list[dict]:
+    """Translate the primitives issued by the v2 adapters in their original order."""
     kind = action["action"]
-    args: dict = {"action": kind}
-    point = action.get("coordinate")
-    if isinstance(point, list) and len(point) == 2:
-        args["coordinate"] = _norm_point(point, width, height, coord_mode)
-    if kind == "type":
-        args["text"] = action.get("text", "")
-    elif kind == "key":
-        args["keys"] = [str(k).strip().lower() for k in action.get("keys", []) if str(k).strip()]
+    mobile = platform == "android"
+    click = "click" if mobile else "left_click"
+    point = action.get("coordinate", [])
+    if point:
+        point = _norm_point(point, *size, coord_mode)
+    if kind in ("left_click", "right_click", "double_click", "mouse_move", "left_click_drag"):
+        if not point:
+            raise ValueError("Missing pointer position")
+        if not mobile:
+            return [{"action": kind, "coordinate": point}]
+        if kind == "right_click":
+            return [{"action": "long_press", "coordinate": point, "time": 0.6}]
+        if kind in ("left_click", "double_click"):
+            return [{"action": click, "coordinate": point}] * (2 if kind == "double_click" else 1)
     elif kind in ("scroll", "hscroll"):
-        args["pixels"] = int(action.get("pixels", 0))
-    return args
+        pixels = action["pixels"]
+        if type(pixels) is not int or not pixels:
+            raise ValueError("Invalid scroll distance")
+        if mobile:
+            x1, y1, x2, y2 = android_swipe_points(action, size)
+            return [{"action": "swipe", "coordinate": [x1, y1], "coordinate2": [x2, y2]}]
+        # DesktopAdapter.execute sends this many wheel ticks to pyautogui.
+        ticks = (1 if pixels > 0 else -1) * max(1, min(8, round(abs(pixels) / 100)))
+        move = [{"action": "mouse_move", "coordinate": point}] if point else []
+        return [*move, {"action": kind, "pixels": ticks}]
+    elif kind == "type":
+        if not isinstance(action["text"], str) or not action["text"]:
+            raise ValueError("Missing typed text")
+        focus = [{"action": click, "coordinate": point}] if point else []
+        return [*focus, {"action": kind, "text": action["text"]}]
+    elif kind == "key":
+        keys = action["keys"]
+        if (not isinstance(keys, list) or not keys
+                or not all(isinstance(k, str) and k.strip() for k in keys)):
+            raise ValueError("Invalid key action")
+        if not mobile:
+            return [{"action": kind, "keys": [k.strip().lower() for k in keys]}]
+        if len(keys) == 1:
+            key = keys[0].strip().upper().removeprefix("KEYCODE_")
+            key = AndroidAdapter._KEY_ALIASES.get(key, key)
+            button = {"BACK": "Back", "HOME": "Home", "ENTER": "Enter", "APP_SWITCH": "Menu"}.get(key)
+            if button:
+                return [{"action": "system_button", "button": button}]
+            return [{"action": kind, "text": key}]
+    elif kind == "wait":
+        return [{"action": kind, "time": 1.2}]
+    raise ValueError(f"No exact {platform} tool action for {action!r}")
 
 
-def _assistant_text(arguments: dict, think: str | None) -> str:
-    payload = json.dumps({"name": "computer_use", "arguments": arguments}, ensure_ascii=False)
-    call = f"<tool_call>\n{payload}\n</tool_call>"
-    return f"<think>\n{think}\n</think>\n{call}" if think else call
+def _assistant_text(calls: list[dict], think: str | None, tool: str) -> str:
+    parts = [f"Action: {', '.join(call['action'] for call in calls)}"]
+    if think:
+        parts.insert(0, f"<think>\n{think}\n</think>")
+    for arguments in calls:
+        payload = json.dumps({"name": tool, "arguments": arguments}, ensure_ascii=False)
+        parts.append(f"<tool_call>\n{payload}\n</tool_call>")
+    return "\n".join(parts)
 
 
 def _discover_trajectories(inputs: list[Path]) -> list[Path]:
@@ -152,11 +185,57 @@ def _without_noops(steps: list[dict]) -> list[dict]:
     return [step for step in steps if not _is_noop_step(step)]
 
 
+def _admit_trajectory(path: Path, allow_unverified: bool, coord_mode: str) -> dict | None:
+    """Check the complete manifest and decode its evidence before any pruning."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("status") != "done":
+            return None
+        if not allow_unverified and (data.get("verification") or {}).get("verified") is not True:
+            return None
+        platform = data["platform"]
+        if platform not in ("android", "desktop") or not isinstance(data["task"]["instruction"], str):
+            return None
+        steps = data["steps"]
+        if not isinstance(steps, list) or not steps or steps[-1].get("status") != "done":
+            return None
+        sizes = {}
+        for index, step in enumerate(steps):
+            for field in ("before", "after", "frame_before", "frame_after"):
+                if field in step:
+                    frame = (path.parent / step[field]).resolve()
+                    if frame not in sizes:
+                        with Image.open(frame) as img:
+                            img.load()
+                            sizes[frame] = img.size
+                    step[field] = str(frame)
+            before = step.get("before") or step["frame_before"]
+            if index == len(steps) - 1:
+                if "action" in step or "receipt" in step:
+                    return None
+                calls = [{"action": "terminate", "status": "success"}]
+            else:
+                if step.get("status") not in (None, "continue"):
+                    return None
+                code = step["receipt"]["exit_code"]
+                if type(code) is not int or code != 0:
+                    return None
+                mode = "pixel" if platform == "android" else coord_mode
+                calls = _action_calls(step["action"], platform, sizes[Path(before)], mode)
+            step["calls"] = calls
+        return data
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, Image.DecompressionBombError):
+        return None
+
+
 def convert_trajectory(traj_path: Path, *, coord_mode: str = "norm1000",
                        sample_format: str = "multiturn", with_think: bool = False,
-                       drop_noop_steps: bool = True, max_history_images: int = 3) -> tuple[list[dict], int]:
-    data = json.loads(Path(traj_path).read_text(encoding="utf-8"))
-    steps = data.get("steps", [])
+                       drop_noop_steps: bool = True, max_history_images: int = 3,
+                       allow_unverified: bool = False) -> tuple[list[dict], int]:
+    data = _admit_trajectory(Path(traj_path), allow_unverified, coord_mode)
+    if data is None:
+        return [], 0
+    steps = data["steps"]
     kept = _without_noops(steps) if drop_noop_steps else steps
     samples = _convert_steps(
         traj_path, data, kept, coord_mode=coord_mode, sample_format=sample_format,
@@ -169,32 +248,24 @@ def _convert_steps(traj_path: Path, data: dict, steps: list[dict], *, coord_mode
                    sample_format: str, with_think: bool, max_history_images: int) -> list[dict]:
     instruction = data["task"]["instruction"]
     task_id = data["task"].get("id", "")
-    turns: list[tuple[str, dict, str | None]] = []
-    for step in steps:
-        before = step.get("before") or step.get("frame_before")
-        if not before or not Path(before).is_file():
-            continue
-        with Image.open(before) as img:
-            width, height = img.size
-        if data.get("status") == "unverified" and step.get("status") == "done":
-            step = {"status": "failed", "reason": data.get("verification", {}).get("reason", "")}
-        args = _format_arguments(step, width, height, coord_mode)
-        if args is None:
-            continue
-        think = _clean_think(step) if with_think else None
-        turns.append((str(Path(before).resolve()), args, think))
-    if not turns:
-        return []
+    platform = data["platform"]
+    if platform == "android":
+        coord_mode = "pixel"
+    system = _system_prompt(platform, coord_mode)
+    tool = "mobile_use" if platform == "android" else "computer_use"
+    turns = [(step.get("before") or step["frame_before"],
+              _assistant_text(step["calls"], _clean_think(step) if with_think else None, tool))
+             for step in steps]
 
     if sample_format == "step":
         samples: list[dict] = []
         keep_imgs = max(1, max_history_images) if max_history_images > 0 else len(turns)
         for idx in range(len(turns)):
-            messages: list[dict] = [{"role": "system", "content": _SYSTEM_PROMPT}]
+            messages: list[dict] = [{"role": "system", "content": system}]
             images: list[str] = []
             img_start = max(0, idx - keep_imgs + 1)
             for j in range(idx + 1):
-                img_path, args, think = turns[j]
+                img_path, assistant = turns[j]
                 user_content: list[dict] = []
                 if j == 0:
                     user_content.append({"type": "text", "text": f"Instruction: {instruction}"})
@@ -204,7 +275,7 @@ def _convert_steps(traj_path: Path, data: dict, steps: list[dict], *, coord_mode
                 elif not user_content:
                     user_content.append({"type": "text", "text": "(earlier screenshot omitted)"})
                 messages.append({"role": "user", "content": user_content})
-                messages.append({"role": "assistant", "content": _assistant_text(args, think)})
+                messages.append({"role": "assistant", "content": assistant})
             samples.append({
                 "messages": messages,
                 "images": images,
@@ -213,14 +284,14 @@ def _convert_steps(traj_path: Path, data: dict, steps: list[dict], *, coord_mode
             })
         return samples
 
-    messages = [{"role": "system", "content": _SYSTEM_PROMPT}]
+    messages = [{"role": "system", "content": system}]
     images = []
-    for idx, (img_path, args, think) in enumerate(turns):
+    for idx, (img_path, assistant) in enumerate(turns):
         user_content = [{"type": "image", "image": img_path}]
         if idx == 0:
             user_content.insert(0, {"type": "text", "text": f"Instruction: {instruction}"})
         messages.append({"role": "user", "content": user_content})
-        messages.append({"role": "assistant", "content": _assistant_text(args, think)})
+        messages.append({"role": "assistant", "content": assistant})
         images.append(img_path)
     return [{
         "messages": messages,
@@ -233,13 +304,17 @@ def _convert_steps(traj_path: Path, data: dict, steps: list[dict], *, coord_mode
 def export_qwen3vl(inputs: list[Path], output_path: Path, *, coord_mode: str = "norm1000",
                    sample_format: str = "multiturn", with_think: bool = False,
                    drop_noop_steps: bool = True, max_history_images: int = 3,
-                   include_failed: bool = False, prune_loops: bool = True) -> dict:
+                   allow_unverified: bool = False, prune_loops: bool = True) -> dict:
     paths = _discover_trajectories(inputs)
+    output_path = Path(output_path)
+    if any(output_path.resolve() == path.resolve() or
+           (output_path.exists() and output_path.samefile(path)) for path in paths):
+        raise ValueError("Output would overwrite an input trajectory.json")
     records: list[dict] = []
     exported_trajs = skipped_trajs = pruned_steps = loop_steps_pruned = 0
     for path in paths:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not include_failed and data.get("status") != "done":
+        data = _admit_trajectory(path, allow_unverified, coord_mode)
+        if data is None:
             skipped_trajs += 1
             continue
         steps = data.get("steps", [])
@@ -257,11 +332,11 @@ def export_qwen3vl(inputs: list[Path], output_path: Path, *, coord_mode: str = "
         if samples:
             exported_trajs += 1
             records.extend(samples)
-    output_path = Path(output_path)
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    with output_path.open("w", encoding="utf-8") as fh:
-        for rec in records:
-            fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    if records:
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        with output_path.open("w", encoding="utf-8") as fh:
+            for rec in records:
+                fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return {"trajectories_found": len(paths), "trajectories_exported": exported_trajs,
             "trajectories_skipped": skipped_trajs, "noop_steps_pruned": pruned_steps,
             "loop_steps_pruned": loop_steps_pruned,

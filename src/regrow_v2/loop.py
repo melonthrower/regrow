@@ -227,6 +227,12 @@ def _keep_foreground(previous: list[str], visible: list[str]) -> list[str]:
     return visible
 
 
+def _should_record_return_edge(close_rid: str, dest_rid: str, vis_before: list[str],
+                               reported_vis: list[str]) -> bool:
+    return (bool(close_rid) and close_rid != dest_rid and close_rid not in reported_vis
+            and (dest_rid not in vis_before or len(reported_vis) <= 1))
+
+
 def _return_control(data: dict, close_rid: str, act: dict, explicit_ctrl: str | None) -> str | None:
     if act["action"] == "key":
         return None
@@ -831,7 +837,7 @@ class TraversalLoop:
                 close_rid = src_rid
                 if vis_before and vis_before[0] in data["regions"] and vis_before[0] != dest_rid:
                     close_rid = vis_before[0]
-                if close_rid and close_rid != dest_rid and close_rid not in reported_vis:
+                if _should_record_return_edge(close_rid, dest_rid, vis_before, reported_vis):
                     close_ctrl = _return_control(data, close_rid, act, explicit_ctrl) if target_matched else None
                     self.store.add_transition(close_rid, close_ctrl, dest_rid, action=edge_action, note="return")
             if (change == "same" and vis_before and reported_vis
@@ -839,7 +845,8 @@ class TraversalLoop:
                 close_rid = vis_before[0]
                 if target_matched and explicit_ctrl is not None and src_rid in vis_before and src_rid not in reported_vis:
                     close_rid = src_rid
-                if close_rid in data["regions"] and close_rid not in reported_vis:
+                if (close_rid in data["regions"]
+                        and _should_record_return_edge(close_rid, reported_vis[0], vis_before, reported_vis)):
                     close_ctrl = _return_control(data, close_rid, act, explicit_ctrl) if target_matched else None
                     self.store.add_transition(close_rid, close_ctrl, reported_vis[0], action=edge_action, note="return")
                     data["consecutive_stalled_tasks"] = 0

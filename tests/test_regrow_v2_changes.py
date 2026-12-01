@@ -192,7 +192,8 @@ def test_region_ref_with_conflicting_name_resolves_by_name(tmp_path):
 
 
 @pytest.mark.parametrize("legacy_order", [False, True], ids=["after-inspect", "saved-wrong-foreground"])
-def test_writer_menu_dismissal_preserves_foreground_and_return_source(tmp_path, legacy_order):
+@pytest.mark.parametrize("change", ["return", "same"])
+def test_writer_0037_menu_dismissal_does_not_record_return_edge(tmp_path, legacy_order, change):
     model = Mock()
     loop = TraversalLoop(tmp_path, app_name="Writer", call_model=model, screenshot_fn=None, execute_action_fn=None)
     store = loop.store
@@ -218,15 +219,17 @@ def test_writer_menu_dismissal_preserves_foreground_and_return_source(tmp_path, 
     if legacy_order:
         store.data["visible_regions"] = [status, *page[:-1], zoom]  # Original 0037 pre-action order.
     remaining = [status, *page[:-1]]
-    model.return_value = {"change": "return", "effective": True, "target_matched": True,
-                          "dest_region": status, "visible_regions": remaining}
+    model.return_value = {"change": change, "effective": True, "target_matched": True,
+                          "dest_region": status if change == "return" else "", "visible_regions": remaining}
     click = {"action": "left_click", "control_id": file, "coordinate": [240, 140]}
-    assert loop._settle_update(**kwargs, act=click)["visible_regions"] == remaining
+    action_seq = store.data["action_seq"]
+    result = loop._settle_update(**kwargs, act=click)
+    if change == "return":
+        assert result["visible_regions"] == remaining
+    assert set(store.data["visible_regions"]) == set(page)
+    assert store.data["action_seq"] == action_seq + 1
     assert store.data["regions"][menu]["transitions"] == []
-    if not legacy_order:
-        assert store.data["regions"][zoom]["transitions"] == [
-            {"from_control": None, "to_region": status, "action": "left_click", "note": "return"}
-        ]
+    assert store.data["regions"][zoom]["transitions"] == []
 
 
 def test_unchanged_background_action_preserves_foreground_for_next_return(tmp_path):
@@ -1692,6 +1695,7 @@ def test_open_edge_requires_different_frames_without_hiding_visible_regions(tmp_
 
 
 @pytest.mark.parametrize("change", ["return", "same"])
+@pytest.mark.parametrize("restored_page", [False, True], ids=["single-visible-parent", "newly-visible-page"])
 @pytest.mark.parametrize(("action", "keys", "edge_changes"), [
     ("key", ["ctrl", "a"], set()),
     ("key", ["esc"], {"return", "same"}),
@@ -1699,19 +1703,23 @@ def test_open_edge_requires_different_frames_without_hiding_visible_regions(tmp_
     ("key", [" ALT + Left "], {"return", "same"}),
     ("type", [], {"return"}),
 ])
-def test_settlement_filters_return_edges_but_updates_visibility(tmp_path, change, action, keys, edge_changes):
+def test_settlement_filters_return_edges_but_updates_visibility(tmp_path, change, restored_page,
+                                                            action, keys, edge_changes):
     def call_model(request):
         assert request["stage"] == "update"
         return {
             "change": change, "dest_region": parent["id"] if change == "return" else "",
-            "visible_regions": [parent["id"]], "effective": True,
+            "visible_regions": reported_vis, "effective": True,
         }
 
     loop = TraversalLoop(tmp_path, app_name="Clock", call_model=call_model,
                          screenshot_fn=None, execute_action_fn=None)
     parent = loop.store.add_or_get_region("Alarms")
     dialog = loop.store.add_or_get_region("Alarm editor")
-    loop.store.data["visible_regions"] = [dialog["id"], parent["id"]]
+    reported_vis = [parent["id"]]
+    if restored_page:
+        reported_vis.append(loop.store.add_or_get_region("Sidebar")["id"])
+    loop.store.data["visible_regions"] = [dialog["id"]] if restored_page else [dialog["id"], parent["id"]]
     act = {"action": action, "keys": keys, "text": "Standup" if action == "type" else ""}
 
     result = loop._settle_update(
@@ -1720,9 +1728,9 @@ def test_settlement_filters_return_edges_but_updates_visibility(tmp_path, change
     )
 
     assert result["status"] == "step_done"
-    assert result["visible_regions"] == [parent["id"]]
+    assert result["visible_regions"] == reported_vis
     saved = json.loads(loop.store.path.read_text(encoding="utf-8"))
-    assert saved["visible_regions"] == [parent["id"]]
+    assert saved["visible_regions"] == reported_vis
     edges = saved["regions"][dialog["id"]]["transitions"]
     if change in edge_changes:
         assert edges == [{

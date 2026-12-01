@@ -512,6 +512,22 @@ def test_system_prompt_lengths():
     assert all(len(prompt) <= 1350 for prompt in _SYSTEM_PROMPTS.values())
 
 
+def test_inspect_request_lists_only_directly_clickable_regions():
+    prompt = build_request("inspect", context="", screenshots=[])["system_prompt"]
+    assert (
+        "- other_visible_regions：列出同屏其他当前可直接点击的独立区块（已有填 ID，未登记填名称）。"
+        "若当前聚焦的是模态对话框/弹窗且背景已变暗或无法直接交互，必须填 []，不含未点开的目标页。"
+    ) in prompt
+
+
+def test_update_request_distinguishes_in_place_controls_from_child_regions():
+    prompt = build_request("update", context="", screenshots=[])["system_prompt"]
+    assert (
+        "仅当已有区块自身内部原地展开或露出新控件时将其 ID 填入 regions_with_new_controls"
+        "（打开独立子菜单/新弹窗时，新控件属于 dest_region，勿把不变的父区块填入此字段）。"
+    ) in prompt
+
+
 def test_act_request_distinguishes_occlusion_from_disabled_controls():
     prompt = build_request("act", context="", screenshots=[])["system_prompt"]
     assert "被顶层弹窗、菜单、对话框或临时界面遮挡，先执行关闭或退出该界面的动作" in prompt

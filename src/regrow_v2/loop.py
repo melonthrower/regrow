@@ -221,11 +221,17 @@ def _is_return_key(keys: list[str]) -> bool:
                         "ctrl+w", "ctrl+q", "cmd+w", "cmd+q"}
 
 
+def _keep_foreground(previous: list[str], visible: list[str]) -> list[str]:
+    if previous and previous[0] in visible:
+        return [previous[0], *(rid for rid in visible if rid != previous[0])]
+    return visible
+
+
 def _return_control(data: dict, close_rid: str, act: dict, explicit_ctrl: str | None) -> str | None:
     if act["action"] == "key":
         return None
-    if explicit_ctrl is not None and data["controls"][explicit_ctrl]["region_id"] == close_rid:
-        return explicit_ctrl
+    if explicit_ctrl is not None:
+        return explicit_ctrl if data["controls"][explicit_ctrl]["region_id"] == close_rid else None
     if act["action"] in ("left_click", "double_click"):
         return _unique_control_at(data, [close_rid], act.get("coordinate") or [])
     return None
@@ -402,7 +408,10 @@ class TraversalLoop:
             return ref
         m = _RID_PREFIX.match(ref)
         if m and m.group(1) in regions:
-            return m.group(1)
+            rid = m.group(1)
+            ref = ref[m.end():].strip()
+            if ref.casefold() == regions[rid]["name"].strip().casefold():
+                return rid
         for rid, region in regions.items():
             if region["name"].strip().casefold() == ref.casefold():
                 return rid
@@ -463,7 +472,8 @@ class TraversalLoop:
             reply, err = parse_reply("inspect", self._call(retry))
 
         if reply["is_external"] or (placeholder and not reply["controls"] and match in regions and match != rid):
-            data["visible_regions"] = [] if reply["is_external"] else self._other_visible_regions(reply, rid)
+            visible = [] if reply["is_external"] else self._other_visible_regions(reply, rid)
+            data["visible_regions"] = _keep_foreground(data["visible_regions"], visible)
             if placeholder:
                 del regions[rid]
                 data["entry_regions"] = [entry for entry in data["entry_regions"] if entry != rid]
@@ -509,7 +519,8 @@ class TraversalLoop:
                 region["new_controls"] = list(dict.fromkeys([*previous_new_controls, *added_cids]))
             region["proposed"] = False
 
-        data["visible_regions"] = [actual_rid, *self._other_visible_regions(reply, actual_rid)]
+        visible = [actual_rid, *self._other_visible_regions(reply, actual_rid)]
+        data["visible_regions"] = _keep_foreground(data["visible_regions"], visible)
         if not region["controls"]:
             region["proposed"] = True
         self._save_inspection()
@@ -808,13 +819,6 @@ class TraversalLoop:
                         self.store.add_transition(src_rid, None, dest_rid, action=edge_action)
                     elif src_ctrl is not None:
                         self.store.add_transition(src_rid, src_ctrl, dest_rid, action=edge_action)
-                elif change == "return" and dest_rid and not non_return_key:
-                    close_rid = src_rid
-                    if vis_before and vis_before[0] in data["regions"] and vis_before[0] != dest_rid:
-                        close_rid = vis_before[0]
-                    if close_rid and close_rid != dest_rid:
-                        close_ctrl = _return_control(data, close_rid, act, explicit_ctrl) if target_matched else None
-                        self.store.add_transition(close_rid, close_ctrl, dest_rid, action=edge_action, note="return")
 
             reported_vis = []
             # A confirmed no-op leaves the previous foreground and its return path intact.
@@ -823,6 +827,13 @@ class TraversalLoop:
                 vid = self._resolve_region_ref(raw_v, create=False)
                 if vid:
                     reported_vis.append(vid)
+            if change == "return" and dest_rid and not non_return_key:
+                close_rid = src_rid
+                if vis_before and vis_before[0] in data["regions"] and vis_before[0] != dest_rid:
+                    close_rid = vis_before[0]
+                if close_rid and close_rid != dest_rid and close_rid not in reported_vis:
+                    close_ctrl = _return_control(data, close_rid, act, explicit_ctrl) if target_matched else None
+                    self.store.add_transition(close_rid, close_ctrl, dest_rid, action=edge_action, note="return")
             if (change == "same" and vis_before and reported_vis
                     and act["action"] != "type" and not non_return_key):
                 close_rid = vis_before[0]
@@ -838,7 +849,8 @@ class TraversalLoop:
                 data["visible_regions"] = list(dict.fromkeys([dest_rid, *reported_vis]))
             elif reported_vis:
                 lead = [src_rid] if change == "same" and src_rid in reported_vis else []
-                data["visible_regions"] = list(dict.fromkeys([*lead, *reported_vis]))
+                visible = list(dict.fromkeys([*lead, *reported_vis]))
+                data["visible_regions"] = _keep_foreground(vis_before, visible) if change == "same" else visible
             if data["visible_regions"]:
                 data["external_overlay"] = False
                 data.pop("external_return", None)

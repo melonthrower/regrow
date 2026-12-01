@@ -16,7 +16,10 @@ from regrow_v2.consolidate import _clean_edges, consolidate_graph
 from regrow_v2.generate import generate_tasks
 from regrow_v2.loop import TraversalLoop, _action_intent_digest, _measure_effect
 from regrow_v2.prompts import _SYSTEM_PROMPTS, build_request, parse_reply
-from regrow_v2.tree import compute_entry_depths, render_context, render_global_audit_context
+from regrow_v2.tree import (
+    compute_entry_depths, find_region_path, format_region_path, render_context,
+    render_global_audit_context, render_skeleton_tree,
+)
 
 
 def _request_context(request):
@@ -170,6 +173,60 @@ def test_scroll_cache_checks_foreground_and_replays_at_box(tmp_path, legacy, ove
         assert result["status"] == "task_done_no_action"
         assert call_model.call_args.args[0]["stage"] == "act"
         execute.assert_not_called()
+
+
+def test_region_ref_with_conflicting_name_resolves_by_name(tmp_path):
+    loop = TraversalLoop(tmp_path, app_name="Writer", call_model=None, screenshot_fn=None, execute_action_fn=None)
+    loop.store.data["next_ids"]["r"] = 7
+    old = loop.store.add_or_get_region("Area 标签页")
+    resolve = loop._resolve_region_ref
+    for create in (False, True):
+        assert resolve("r0007", create=create) == old["id"]
+        assert resolve("r0007  AREA 标签页 ", create=create) == old["id"]
+    ref = "r0007 Page 标签页"
+    assert resolve(ref, create=False) is None
+    new = resolve(ref, create=True)
+    assert new != old["id"] and loop.store.data["regions"][new]["name"] == "Page 标签页"
+    assert resolve(ref, create=False) == resolve("Page 标签页") == resolve(ref) == new
+    assert old["name"] == "Area 标签页"
+
+
+@pytest.mark.parametrize("legacy_order", [False, True], ids=["after-inspect", "saved-wrong-foreground"])
+def test_writer_menu_dismissal_preserves_foreground_and_return_source(tmp_path, legacy_order):
+    model = Mock()
+    loop = TraversalLoop(tmp_path, app_name="Writer", call_model=model, screenshot_fn=None, execute_action_fn=None)
+    store = loop.store
+    names = ("文档编辑区", "菜单栏", "标准工具栏与格式工具栏", "右侧侧边栏", "通知横幅", "状态栏")
+    page = [store.add_or_get_region(name)["id"] for name in names]
+    menu, status = page[1], page[-1]
+    store.data["next_ids"]["r"] = 9
+    zoom = store.add_or_get_region("缩放比例菜单")["id"]
+    store.add_or_merge_control(page[0], "文档正文编辑区")
+    file = store.add_or_merge_control(menu, "File 菜单")["id"]
+    store.add_or_merge_control(status, "页数与字数统计")
+    # A stale box in the overlay must not override the confirmed click on File.
+    store.add_or_merge_control(zoom, "缩放比例", bbox=[230, 130, 250, 150])
+    store.data["visible_regions"] = [zoom, *page]
+    model.return_value = {"region_match": status, "region_name": "状态栏", "other_visible_regions": [*page[:-1], zoom]}
+    assert loop._inspect(status, "frame.png")["status"] == "inspected"
+    assert store.data["visible_regions"][0] == zoom
+
+    kwargs = dict(tid="", act_focus=menu, frame="before.png", after_frame="after.png",
+                  receipt={"exit_code": 0}, cache_hit=False, nav_dist_before=0, attempts_before=None)
+    model.return_value = {"change": "same", "effective": True, "visible_regions": [*page, zoom]}
+    assert loop._settle_update(**kwargs, act={"action": "scroll"})["visible_regions"][0] == zoom
+    if legacy_order:
+        store.data["visible_regions"] = [status, *page[:-1], zoom]  # Original 0037 pre-action order.
+    remaining = [status, *page[:-1]]
+    model.return_value = {"change": "return", "effective": True, "target_matched": True,
+                          "dest_region": status, "visible_regions": remaining}
+    click = {"action": "left_click", "control_id": file, "coordinate": [240, 140]}
+    assert loop._settle_update(**kwargs, act=click)["visible_regions"] == remaining
+    assert store.data["regions"][menu]["transitions"] == []
+    if not legacy_order:
+        assert store.data["regions"][zoom]["transitions"] == [
+            {"from_control": None, "to_region": status, "action": "left_click", "note": "return"}
+        ]
 
 
 def test_unchanged_background_action_preserves_foreground_for_next_return(tmp_path):
@@ -424,6 +481,7 @@ def test_update_and_audit_requests_include_targeted_guidance():
     ) in update
     assert (
         "命中但效果推翻旧用途时填 true，在 learned 写完整修订 usage，删除被证伪的猜测，保留成立的事实。"
+        "重写时须保留其他触发方式（如左击与右击）仍成立的既有线索。"
     ) in update
     assert "同一宿主页面/上下文或跨页完全一致的全局面板复用 ID" in update
     assert "不同宿主且功能项不同的局部菜单或面板即使相似也填带宿主的区块新名称" in update
@@ -800,6 +858,26 @@ def test_traversal_schedules_setup_then_normal_then_cleanup(tmp_path, legacy):
         assert (result["status"], result["task"]) == ("task_done_no_action", task["id"])
         assert call_model.call_args.args[0]["stage"] == "act"
     execute_action.assert_not_called()
+
+
+def test_skeleton_ignores_return_edges_while_paths_keep_actions(tmp_path):
+    loop = TraversalLoop(tmp_path, app_name="Editor", call_model=None, screenshot_fn=None, execute_action_fn=None)
+    store = loop.store
+    dialog, entry, sidebar = [store.add_or_get_region(name)["id"] for name in ("Dialog", "Canvas", "Sidebar")]
+    control = store.add_or_merge_control(entry, "Object")["id"]
+    store.add_transition(entry, control, dialog, action="right_click")
+    for parent in (entry, sidebar):
+        store.add_transition(dialog, None, parent, action="key:ESC", note="return")
+
+    lines = render_skeleton_tree(store.data).splitlines()
+    assert [line.split(" (")[0] for line in lines] == [
+        f"{entry} Canvas", f"  ├─ 经 Object[right_click] -> {dialog} Dialog", f"{sidebar} Sidebar",
+    ]
+    regions = store.data["regions"]
+    path = find_region_path(regions, entry, sidebar)
+    assert format_region_path(store.data, path) == (
+        f"{entry} --[{control} Object[right_click]]--> {dialog} --[区块[key:ESC]]--> {sidebar}"
+    )
 
 
 def test_compute_entry_depths_ignores_return_edges():

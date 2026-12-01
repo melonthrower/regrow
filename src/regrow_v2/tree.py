@@ -6,6 +6,10 @@ def _via(data, cid):
     return data.get("controls", {}).get(cid, {}).get("name") or cid or "区块"
 
 
+def _action_tag(action):
+    return f"[{action}]" if action and action not in ("left_click", "click") else ""
+
+
 def compute_entry_depths(regions: dict, entry_regions: list[str]) -> dict[str, int]:
     """Find the shortest forward depth from any registered entry region."""
     depths = {rid: 0 for rid in entry_regions if isinstance(rid, str) and rid in regions}
@@ -60,7 +64,7 @@ def format_region_path(data: dict, path: list[dict]) -> str:
         cid = hop["from_control"]
         name = _via(data, cid)
         label = f"{cid} {name}" if cid and name != cid else name
-        parts.append(f" --[{label}]--> {hop['to_region']}")
+        parts.append(f" --[{label}{_action_tag(hop.get('action'))}]--> {hop['to_region']}")
     return "".join(parts)
 
 
@@ -88,7 +92,8 @@ def render_skeleton_tree(
                     expanded_names.add(dest)
                 if dest in anchors:
                     expanded_names.add(rid)
-    incoming = {edge["to_region"] for region in regions.values() for edge in region["transitions"]}
+    incoming = {edge["to_region"] for region in regions.values() for edge in region["transitions"]
+                if edge.get("note") != "return"}
     starts = [rid for rid in regions if rid not in incoming]
     seen = set()
     lines = []
@@ -102,8 +107,7 @@ def render_skeleton_tree(
                 continue
             seen.add(rid)
             region = regions[rid]
-            act_tag = f"[{act}]" if act and act not in ("left_click", "click") else ""
-            via = f"├─ 经 {_via(data, cid)}{act_tag} -> " if depth else ""
+            via = f"├─ 经 {_via(data, cid)}{_action_tag(act)} -> " if depth else ""
             tags = []
             if rid == focus_region:
                 tags.append("当前聚焦")
@@ -121,7 +125,8 @@ def render_skeleton_tree(
                 f"({status}){mark}"
             )
             for edge in reversed(region["transitions"]):
-                stack.append((edge["to_region"], depth + 1, edge["from_control"], edge.get("action", "")))
+                if edge.get("note") != "return":
+                    stack.append((edge["to_region"], depth + 1, edge["from_control"], edge.get("action", "")))
     return "\n".join(lines)
 
 

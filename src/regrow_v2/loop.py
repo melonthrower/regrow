@@ -282,6 +282,7 @@ class TraversalLoop:
         self.max_gap_audits = max_gap_audits
         self.enable_local_audit = enable_local_audit
         self.calls_used = 0
+        self._last_open_edge = None
         frames = (self.work_dir / "frames").glob("frame_[0-9]*.png")
         self._frame_seq = max((int(p.stem[6:]) for p in frames if p.stem[6:].isdecimal()), default=0)
         calls = (self.work_dir / "calls").glob("[0-9]*_*.json")
@@ -478,6 +479,7 @@ class TraversalLoop:
             reply, err = parse_reply("inspect", self._call(retry))
 
         if reply["is_external"] or (placeholder and not reply["controls"] and match in regions and match != rid):
+            self._last_open_edge = None
             visible = [] if reply["is_external"] else self._other_visible_regions(reply, rid)
             data["visible_regions"] = _keep_foreground(data["visible_regions"], visible)
             if placeholder:
@@ -525,7 +527,17 @@ class TraversalLoop:
                 region["new_controls"] = list(dict.fromkeys([*previous_new_controls, *added_cids]))
             region["proposed"] = False
 
-        visible = [actual_rid, *self._other_visible_regions(reply, actual_rid)]
+        pre_existing = set(data["regions"])
+        other_ids = self._other_visible_regions(reply, actual_rid)
+        if self._last_open_edge is not None:
+            edge_src_rid, edge_src_ctrl, edge_action, opened_rid = self._last_open_edge
+            if actual_rid == opened_rid and data.get("first_action_done"):
+                for oid in other_ids:
+                    if oid not in pre_existing and oid != edge_src_rid:
+                        self.store.add_transition(edge_src_rid, edge_src_ctrl, oid, action=edge_action)
+            self._last_open_edge = None
+
+        visible = [actual_rid, *other_ids]
         data["visible_regions"] = _keep_foreground(data["visible_regions"], visible)
         if not region["controls"]:
             region["proposed"] = True
@@ -669,6 +681,7 @@ class TraversalLoop:
                        already_executed: bool = False, action_seq_before: int | None = None,
                        trace: dict | None = None, action_lock: dict | None = None,
                        effect_observation: dict | None = None) -> dict:
+        self._last_open_edge = None
         if effect_observation is None and (not isinstance(receipt, dict) or type(receipt.get("exit_code")) is not int):
             return {"status": "paused_unconfirmed_action", "lock": str(self.lock_path)}
         if receipt is not None and receipt["exit_code"] != 0:
@@ -815,30 +828,45 @@ class TraversalLoop:
                 dest_rid = self._resolve_region_ref(dest_raw, create=change == "open" and not recovering)
                 if change == "return" and dest_rid is None and not recovering and not upd.get("visible_regions"):
                     dest_rid = self._resolve_region_ref(dest_raw, create=True)
-                if change == "open" and dest_rid and not identical_frame:
-                    actual_cid = upd.get("actual_control_id", "").strip()
-                    actual_rid = data["controls"].get(actual_cid, {}).get("region_id")
-                    if (actual_rid in vis_before and actual_cid != explicit_ctrl
-                            and (not target_matched or not act.get("control_id"))):
-                        self.store.add_transition(actual_rid, actual_cid, dest_rid, action=edge_action)
-                    elif target_matched:
-                        if src_ctrl is None and act["action"] in ("left_click", "double_click", "right_click"):
-                            ordered_vis = sorted(vis_before, key=lambda rid: rid != src_rid)
-                            src_ctrl = _unique_control_at(data, ordered_vis, act.get("coordinate") or [])
-                            if src_ctrl is not None:
-                                src_rid = data["controls"][src_ctrl]["region_id"]
-                        if act["action"] == "key" and src_rid and src_rid != dest_rid:
-                            self.store.add_transition(src_rid, None, dest_rid, action=edge_action)
-                        elif src_ctrl is not None:
-                            self.store.add_transition(src_rid, src_ctrl, dest_rid, action=edge_action)
+
+            edge_src_rid = edge_src_ctrl = None
+            if change == "open" and not identical_frame:
+                actual_cid = upd.get("actual_control_id", "").strip()
+                actual_rid = data["controls"].get(actual_cid, {}).get("region_id")
+                if (actual_rid in vis_before and actual_cid != explicit_ctrl
+                        and (not target_matched or not act.get("control_id"))):
+                    edge_src_rid, edge_src_ctrl = actual_rid, actual_cid
+                elif target_matched:
+                    if src_ctrl is None and act["action"] in ("left_click", "double_click", "right_click"):
+                        ordered_vis = sorted(vis_before, key=lambda rid: rid != src_rid)
+                        src_ctrl = _unique_control_at(data, ordered_vis, act.get("coordinate") or [])
+                        if src_ctrl is not None:
+                            src_rid = data["controls"][src_ctrl]["region_id"]
+                    if act["action"] == "key" and src_rid and src_rid != dest_rid:
+                        edge_src_rid = src_rid
+                    elif src_ctrl is not None:
+                        edge_src_rid, edge_src_ctrl = src_rid, src_ctrl
+            verified_open = edge_src_rid in data["regions"] and (act["action"] == "key" or edge_src_ctrl is not None)
+            if verified_open and dest_rid:
+                self.store.add_transition(edge_src_rid, edge_src_ctrl, dest_rid, action=edge_action)
 
             reported_vis = []
             # A confirmed no-op leaves the previous foreground and its return path intact.
             preserve_visibility = target_matched and change == "same" and upd["effective"] is False and identical_frame
+            pre_existing = set(data["regions"])
+            create_visible = change == "open" and not recovering and not preserve_visibility
             for raw_v in (() if preserve_visibility else upd.get("visible_regions", [])):
-                vid = self._resolve_region_ref(raw_v, create=False)
+                vid = self._resolve_region_ref(raw_v, create=create_visible)
                 if vid:
                     reported_vis.append(vid)
+            if verified_open:
+                for vid in reported_vis:
+                    if vid == dest_rid or vid == edge_src_rid or vid in vis_before:
+                        continue
+                    if vid not in pre_existing or vid not in data.get("entry_regions", []):
+                        self.store.add_transition(edge_src_rid, edge_src_ctrl, vid, action=edge_action)
+                if dest_rid:
+                    self._last_open_edge = (edge_src_rid, edge_src_ctrl, edge_action, dest_rid)
             if change == "return" and dest_rid and not non_return_key:
                 close_rid = src_rid
                 if vis_before and vis_before[0] in data["regions"] and vis_before[0] != dest_rid:

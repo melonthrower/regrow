@@ -532,6 +532,14 @@ def test_inspect_request_lists_only_directly_clickable_regions():
     ) in prompt
 
 
+def test_inspect_and_update_treat_async_notifications_as_external():
+    inspect = build_request("inspect", context="", screenshots=[])["system_prompt"]
+    assert "非动作触发的异步通知浮层（如闹钟响铃横幅、系统弹出通知）也填 is_external=true，不登记为应用区块" in inspect
+    update = build_request("update", context="", screenshots=[])["system_prompt"]
+    change = next(line for line in update.splitlines() if line.startswith("- change："))
+    assert "或非动作触发的异步通知浮层，填 external" in change
+
+
 def test_update_request_distinguishes_in_place_controls_from_child_regions():
     prompt = build_request("update", context="", screenshots=[])["system_prompt"]
     assert (
@@ -1720,6 +1728,98 @@ def test_open_edge_requires_different_frames_without_hiding_visible_regions(tmp_
     assert edges == ([] if same_pixels else [{
         "from_control": None, "to_region": dest["id"], "action": "key:tab", "note": "",
     }])
+
+
+def test_open_update_links_new_and_reopened_siblings_but_not_existing_foreground(tmp_path):
+    before, after = tmp_path / "before.png", tmp_path / "after.png"
+    Image.new("RGB", (48, 48), "black").save(before)
+    Image.new("RGB", (48, 48), "white").save(after)
+    call_model = Mock()
+    loop = TraversalLoop(tmp_path, app_name="Notes", call_model=call_model,
+                         screenshot_fn=None, execute_action_fn=None)
+    store = loop.store
+    source = store.add_or_get_region("Note list")["id"]
+    opener = store.add_or_merge_control(source, "Open note")["id"]
+    persistent = store.add_or_get_region("Status bar")["id"]
+    reopened = store.add_or_get_region("Note outline")["id"]
+    hidden_entry = store.add_or_get_region("App navigation")["id"]
+    store.data["visible_regions"] = [source, persistent]
+    store.data["entry_regions"] = [source, hidden_entry]
+    call_model.return_value = {
+        "change": "open", "effective": True, "actual_control_id": opener, "dest_region": "Note editor",
+        "visible_regions": ["Markdown toolbar", persistent, reopened, hidden_entry],
+    }
+
+    result = loop._settle_update(
+        tid="", act_focus=source, act={"action": "left_click", "coordinate": [15, 15]},
+        frame=str(before), after_frame=str(after), receipt={"exit_code": 0}, cache_hit=False,
+        nav_dist_before=0, attempts_before=None,
+    )
+
+    assert result["status"] == "step_done"
+    saved = json.loads(store.path.read_text(encoding="utf-8"))
+    visible = saved["visible_regions"]
+    assert [saved["regions"][rid]["name"] for rid in visible] == [
+        "Note editor", "Markdown toolbar", "Status bar", "Note outline", "App navigation",
+    ]
+    assert saved["regions"][source]["transitions"] == [
+        {"from_control": opener, "to_region": dest, "action": "left_click", "note": ""}
+        for dest in (visible[0], visible[1], reopened)
+    ]
+
+
+def test_inspect_links_new_open_siblings_and_same_update_clears_edge(tmp_path):
+    before, after = tmp_path / "before.png", tmp_path / "after.png"
+    Image.new("RGB", (48, 48), "black").save(before)
+    Image.new("RGB", (48, 48), "white").save(after)
+    call_model = Mock()
+    loop = TraversalLoop(tmp_path, app_name="Notes", call_model=call_model,
+                         screenshot_fn=None, execute_action_fn=None)
+    store = loop.store
+    source = store.add_or_get_region("Note list")["id"]
+    opener = store.add_or_merge_control(source, "Open history")["id"]
+    existing = store.add_or_get_region("Status bar")["id"]
+    store.data["visible_regions"] = [source, existing]
+    store.data["first_action_done"] = True
+    action = {"action": "left_click", "control_id": opener, "coordinate": [15, 15]}
+
+    def settle(reply, *, unchanged=False):
+        call_model.return_value = reply
+        result = loop._settle_update(
+            tid="", act_focus=source, act=action, frame=str(after if unchanged else before),
+            after_frame=str(after), receipt={"exit_code": 0}, cache_hit=False,
+            nav_dist_before=0, attempts_before=None,
+        )
+        assert result["status"] == "step_done"
+        return result["region"]
+
+    open_reply = {"change": "open", "effective": True, "dest_region": "History list",
+                  "visible_regions": [source, existing]}
+    opened = settle(open_reply)
+    edge = (source, opener, "left_click", opened)
+    assert loop._last_open_edge == edge
+    call_model.return_value = {"region_match": opened, "region_name": "History list",
+                               "other_visible_regions": [source, existing, "History sidebar"]}
+    assert loop._inspect(opened, str(after))["status"] == "inspected"
+    assert loop._last_open_edge is None
+    sidebar = loop._resolve_region_ref("History sidebar", create=False)
+    assert sidebar is not None
+    expected_edges = [
+        {"from_control": opener, "to_region": dest, "action": "left_click", "note": ""}
+        for dest in (opened, sidebar)
+    ]
+    assert store.data["regions"][source]["transitions"] == expected_edges
+
+    assert settle(open_reply) == opened
+    assert loop._last_open_edge == edge
+    settle({"change": "same", "effective": False}, unchanged=True)
+    assert loop._last_open_edge is None
+    call_model.return_value = {"region_match": opened, "region_name": "History list",
+                               "other_visible_regions": ["History details"]}
+    assert loop._inspect(opened, str(after))["status"] == "inspected"
+    assert loop._resolve_region_ref("History details", create=False) in store.data["visible_regions"]
+    saved = json.loads(store.path.read_text(encoding="utf-8"))
+    assert saved["regions"][source]["transitions"] == expected_edges
 
 
 def test_open_click_records_edge_only_with_evidenced_source_control(tmp_path):

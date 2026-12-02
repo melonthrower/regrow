@@ -12,3 +12,4 @@ trigger: always_on
 6. **不堆砌 Prompt 规则**：遇到遍历问题优先定位结构性机制或上下文缺口，不把针对具体控件或个案的局部规则不断叠加进 Prompt。
 7. **先实验再改代码**：涉及 Prompt 语义、上下文增删或调度判断的框架改动，必须先用真实保存帧跑**最小变量对照实验（ablation）**（含正例与反例），分清真正起作用的关键变量并优先做减法，验证有效后再整理白名单 spec 交由实现。
 8. **保持目录整洁**：一次性临时脚本、spec、日志、旧备份和过时运行产物用完即清，不在仓库或 `artifacts/tmp_tests/` 中堆积测试垃圾。
+9. **2-Wave 采集与运行手册**：所有 `regrow_v2` 正式 SFT 轨迹采集**一律走 2-Wave**（`generate --mode wave1` → `collect --verify-outcome` → `generate --mode wave2 --prev-trajectories ...` → `collect --verify-outcome` → `export-qwen3vl`，严禁 `--allow-unverified`）；底座图谱（`artifacts/runs/20261202_v2_sol12/`）、可视化服务、Sol 监督脚本与完整命令详见 `design/REGROW_V2_PLAYBOOK.md`。

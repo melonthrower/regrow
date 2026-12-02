@@ -528,7 +528,8 @@ def test_inspect_request_lists_only_directly_clickable_regions():
     prompt = build_request("inspect", context="", screenshots=[])["system_prompt"]
     assert (
         "- other_visible_regions：列出同屏其他当前可直接点击的独立区块（已有填 ID，未登记填名称）。"
-        "若当前聚焦的是模态对话框/弹窗且背景已变暗或无法直接交互，必须填 []，不含未点开的目标页。"
+        "有模态对话框/弹窗时，排除被遮挡、变暗或无法交互的底层背景，仍列出同一对话框/弹窗内可直接点击的其他区块（如标签栏、按钮栏）。"
+        "排除未点开的目标页；没有其他符合条件的区块时填 []。"
     ) in prompt
 
 
@@ -538,6 +539,15 @@ def test_inspect_and_update_treat_async_notifications_as_external():
     update = build_request("update", context="", screenshots=[])["system_prompt"]
     change = next(line for line in update.splitlines() if line.startswith("- change："))
     assert "或非动作触发的异步通知浮层，填 external" in change
+
+
+def test_update_request_treats_plain_dropdowns_as_in_place_changes():
+    prompt = build_request("update", context="", screenshots=[])["system_prompt"]
+    change = next(line for line in prompt.splitlines() if line.startswith("- change："))
+    assert "原地变化或无变化填 same（含普通下拉选项列表展开、收起，选项属于原控件，不另建区块）" in change
+    return_clauses = [clause for clause in change.split("；") if "填 return" in clause]
+    assert return_clauses
+    assert all("下拉" not in clause for clause in return_clauses)
 
 
 def test_update_request_distinguishes_in_place_controls_from_child_regions():

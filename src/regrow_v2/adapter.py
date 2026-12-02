@@ -305,12 +305,12 @@ class LunaAdapter:
             "text": {"format": {"type": "json_object"}},
             "store": False,
         }
-        attempts = 1 if self.single_attempt else 4
+        attempts = 1 if self.single_attempt else 8
         for attempt in range(attempts):
             try:
                 resp = requests.post(
                     f"{self.base_url}/responses",
-                    headers={"Authorization": f"Bearer {self.api_key}"},
+                    headers={"Authorization": f"Bearer {self.api_key}", "Connection": "close"},
                     json=payload,
                     timeout=self.timeout,
                     allow_redirects=not self.single_attempt,
@@ -322,7 +322,7 @@ class LunaAdapter:
             except requests.RequestException:
                 if attempt + 1 == attempts:
                     raise
-                time.sleep(2 * (attempt + 1))
+                time.sleep(min(15, 2 * (attempt + 1)))
         body = resp.json()
         return body.get("output_text") or "".join(
             block["text"]

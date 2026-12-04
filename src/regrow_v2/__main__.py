@@ -31,17 +31,18 @@ def main() -> None:
     consolidate.add_argument("--max-chunk-regions", type=int, default=5)
     consolidate.add_argument("--max-chunk-controls", type=int, default=30)
     generate = commands.add_parser("generate", help="Generate user tasks from frozen functions")
-    generate.add_argument("graph", type=Path, metavar="frozen_graph.json")
+    generate.add_argument("graphs", type=Path, nargs="+", metavar="frozen_graph.json")
     generate.add_argument("--out", type=Path, required=True)
     generate.add_argument("--count", type=int, default=6)
     generate.add_argument("--mode", choices=["mixed", "osworld", "wave1", "wave2"], default="mixed")
+    generate.add_argument("--lang", choices=("en", "zh", "mixed"), default="en")
+    generate.add_argument("--structures", nargs="+", default=None)
+    generate.add_argument("--min-ops", type=int, default=None)
+    generate.add_argument("--max-ops", type=int, default=None)
     generate.add_argument("--screenshots", type=Path, nargs="*", default=())
     generate.add_argument("--prev-trajectories", type=Path, nargs="*", default=())
-    locate = commands.add_parser("locate", help="Identify visible regions from a screenshot")
-    locate.add_argument("graph", type=Path, metavar="frozen_graph.json")
-    locate.add_argument("screenshot", type=Path, metavar="screenshot.png")
     collect = commands.add_parser("collect", help="Execute one generated task and save its trajectory")
-    collect.add_argument("graph", type=Path, metavar="frozen_graph.json")
+    collect.add_argument("graphs", type=Path, nargs="+", metavar="frozen_graph.json")
     collect.add_argument("--tasks", type=Path, required=True)
     collect.add_argument("--task-id", required=True)
     collect.add_argument("--out-dir", type=Path, required=True)
@@ -50,8 +51,8 @@ def main() -> None:
     collect.add_argument("--container")
     device.add_argument("--serial")
     collect.add_argument("--adb", default="adb")
-    collect.add_argument("--max-steps", type=int, default=None,
-                         help="Override the step budget estimated from the frozen graph")
+    collect.add_argument("--max-steps", type=int, default=35,
+                         help="Maximum collection steps before stopping (default: 35)")
     collect.add_argument("--verify-outcome", action="store_true",
                          help="Verify completion independently from the final screenshot")
     export = commands.add_parser("export-qwen3vl", help="Export done trajectories to Qwen3-VL SFT JSONL")
@@ -94,17 +95,11 @@ def main() -> None:
 
         env_summary = extract_env_summary(args.prev_trajectories) if args.prev_trajectories else None
         data = generate_tasks(
-            args.graph, args.out, LunaAdapter(max_output_tokens=8192), count=args.count, mode=args.mode,
-            env_screenshots=args.screenshots, env_summary=env_summary,
+            args.graphs, args.out, LunaAdapter(max_output_tokens=8192), count=args.count, mode=args.mode,
+            env_screenshots=args.screenshots, env_summary=env_summary, lang=args.lang,
+            structures=args.structures, min_ops=args.min_ops, max_ops=args.max_ops,
         )
         print(f"Saved {len(data['tasks'])} tasks to {args.out}")
-        return
-    if args.command == "locate":
-        from .collect import locate_visible_regions
-
-        graph = json.loads(args.graph.read_text(encoding="utf-8"))
-        data = locate_visible_regions(graph, args.screenshot, LunaAdapter())
-        print(json.dumps(data, ensure_ascii=False, indent=2))
         return
     if args.command == "collect":
         from .collect import run_collection
@@ -121,7 +116,7 @@ def main() -> None:
         task = next((item for item in tasks if item["id"] == args.task_id), None)
         if task is None:
             parser.error(f"Unknown task ID: {args.task_id}")
-        result = run_collection(args.graph, task, args.out_dir, platform=platform, call_model=LunaAdapter(),
+        result = run_collection(args.graphs, task, args.out_dir, platform=platform, call_model=LunaAdapter(),
                                 screenshot_fn=adapter.screenshot, execute_action_fn=adapter.execute,
                                 max_steps=args.max_steps, verify_outcome=args.verify_outcome)
         print(json.dumps({k: result[k] for k in ("status", "reason", "calls_used", "steps_executed")},
@@ -141,13 +136,14 @@ def main() -> None:
             args.work_dir,
             app_name=args.app,
             scope=args.scope,
-            call_model=LunaAdapter(single_attempt=True),
+            call_model=LunaAdapter(single_attempt=True, transient_retries=3),
             android=args.command == "run-android",
             target_package=getattr(args, "target_package", None),
             recovery_capture_fn=adapter.recovery_screenshot if args.command == "run-android" else None,
             pointer_limits_fn=adapter.pointer_limits,
             screenshot_fn=adapter.screenshot,
             execute_action_fn=adapter.execute,
+            focus_dialog_fn=adapter.focus_background_dialog if args.command == "run-desktop" else None,
             anchor_check_fn=local_patch_unchanged,
             max_calls=args.max_calls,
         )

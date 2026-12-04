@@ -50,12 +50,12 @@ def test_consolidation_keeps_preconditions_and_deduplicates_across_chunks(tmp_pa
     }), encoding="utf-8")
     app_entry_regions = [{"id": "r0001", "name": "Alarms", "role": "Main list"}]
     reduce_contexts = []
+    stages = []
 
     def call_model(request):
+        stages.append(request["stage"])
         if request["stage"] == "consolidate_map":
             return {"merges": [], "rewrites": []}
-        if request["stage"] == "consolidate_signatures":
-            return {"regions": []}
         assert request["stage"] == "consolidate_reduce"
         context = _request_context(request)
         assert context["app_entry_regions"] == app_entry_regions
@@ -88,6 +88,8 @@ def test_consolidation_keeps_preconditions_and_deduplicates_across_chunks(tmp_pa
 
     frozen = consolidate_graph(graph_path, output_path, call_model, max_chunk_regions=1)
 
+    assert stages == ["consolidate_map", "consolidate_reduce", "consolidate_reduce"]
+    assert all(not {"surface_type", "landmarks"} & region.keys() for region in frozen["regions"].values())
     assert len(reduce_contexts) == 2
     first, second = reduce_contexts
     assert first["existing_functions"] == []
@@ -289,6 +291,36 @@ def test_desktop_execute_failsafe_option(monkeypatch, options, prefix):
     compile(command[2], "<guest-command>", "exec")
 
 
+def test_desktop_focus_background_dialog_uses_guest_window_ids(monkeypatch, capsys):
+    import subprocess
+
+    active_window = "_NET_ACTIVE_WINDOW(WINDOW): window id # "
+    listing = "0x00000041  0 host Editor\n0x00000052  0 host Open Folder\n"
+    check_output = Mock(side_effect=[active_window + "0x41", listing, active_window + "0x52"])
+    activate = Mock()
+    monkeypatch.setattr(subprocess, "check_output", check_output)
+    monkeypatch.setattr(subprocess, "run", activate)
+    monkeypatch.setattr("regrow_v2.adapter.time.sleep", Mock())
+
+    def guest_post(url, *, json, timeout):
+        assert url == "http://controller/execute" and json["shell"] is False
+        exec(json["command"][2], {})
+        return Mock(json=lambda: {"returncode": 0, "output": capsys.readouterr().out})
+
+    monkeypatch.setattr("regrow_v2.adapter.requests.post", guest_post)
+    adapter = DesktopAdapter("http://controller")
+    assert adapter.focus_background_dialog() is True
+    activate.assert_called_once_with(["wmctrl", "-i", "-a", "0x00000052"], check=True, timeout=2)
+
+    check_output.side_effect = [active_window + "0x52", listing]
+    activate.reset_mock()
+    assert adapter.focus_background_dialog() is False
+    activate.assert_not_called()
+
+    monkeypatch.setattr("regrow_v2.adapter.requests.post", Mock(side_effect=requests.Timeout()))
+    assert adapter.focus_background_dialog() is False
+
+
 @pytest.mark.parametrize("stage", ["act", "propose_tasks"])
 def test_desktop_pointer_limits_repair_before_dispatch(tmp_path, monkeypatch, stage):
     frame = tmp_path / "current.png"
@@ -368,6 +400,9 @@ def test_traversal_reserves_each_send_and_resumes_after_transport_failure(
     monkeypatch.setattr(f"regrow_v2.adapter.{device_adapter}.screenshot",
                         lambda self, path: Image.new("RGB", (32, 24)).save(path))
     sends = []
+    backoff = Mock()
+    monkeypatch.setattr("regrow_v2.adapter.time.sleep", backoff)
+    failure_sends = 4 if error_kind == "timeout" else 1
 
     def post(url, **options):
         assert options["allow_redirects"] is False
@@ -378,11 +413,11 @@ def test_traversal_reserves_each_send_and_resumes_after_transport_failure(
         assert payload["input"][0]["content"][0]["text"] == pending["user_prompt"] + "\n图1原图 32x24 像素"
         assert len(pending["screenshots"]) == 1 and Path(pending["screenshots"][0]).exists()
         sends.append(pending)
-        if len(sends) == 1:
+        if len(sends) <= failure_sends:
             if error_kind == "timeout":
                 raise requests.Timeout("private-error-details")
             return Mock(status_code=307)
-        raw = "not a reply" if len(sends) == 2 else '{"region_name":"Toolbar"}'
+        raw = "not a reply" if len(sends) == failure_sends + 1 else '{"region_name":"Toolbar"}'
         response = Mock(status_code=200)
         response.json.return_value = {"output_text": raw}
         return response
@@ -390,7 +425,8 @@ def test_traversal_reserves_each_send_and_resumes_after_transport_failure(
     monkeypatch.setattr("regrow_v2.adapter.requests.post", post)
     with pytest.raises(RuntimeError, match="0001_inspect failed"):
         main()
-    assert len(sends) == 1
+    assert len(sends) == failure_sends and all(send == sends[0] for send in sends)
+    assert [call.args[0] for call in backoff.call_args_list] == ([2, 4, 6] if error_kind == "timeout" else [])
     call_dir = tmp_path / "calls"
     first_file = call_dir / "0001_inspect.json"
     original = first_file.read_bytes()
@@ -400,7 +436,7 @@ def test_traversal_reserves_each_send_and_resumes_after_transport_failure(
     assert json.loads((tmp_path / "trace.jsonl").read_text())["calls_delta"] == 1
 
     main()  # Same work directory, two calls including the format correction.
-    assert len(sends) == 3 and first_file.read_bytes() == original
+    assert len(sends) == failure_sends + 2 and first_file.read_bytes() == original
     second, corrected = [json.loads(path.read_text()) for path in sorted(call_dir.glob("*.json"))[1:]]
     assert second["status"] == corrected["status"] == "succeeded"
     assert second["raw"] == "not a reply" and json.loads(corrected["raw"])["region_name"] == "Toolbar"
@@ -422,6 +458,48 @@ def test_luna_default_transport_still_retries(monkeypatch, offline_luna):
     assert post.call_count == 2 and all(call.kwargs["allow_redirects"] for call in post.call_args_list)
 
 
+def test_luna_single_attempt_retries_only_configured_transport_errors(monkeypatch, offline_luna):
+    ok = Mock(status_code=200)
+    ok.json.return_value = {"output_text": "{}"}
+    post = Mock(side_effect=requests.exceptions.SSLError())
+    backoff = Mock()
+    monkeypatch.setattr("regrow_v2.adapter.requests.post", post)
+    monkeypatch.setattr("regrow_v2.adapter.time.sleep", backoff)
+    request = build_request("audit_gaps", context="", screenshots=[])
+
+    with pytest.raises(requests.exceptions.SSLError):
+        LunaAdapter(single_attempt=True)(request)
+    post.assert_called_once()
+    backoff.assert_not_called()
+
+    post.reset_mock()
+    post.side_effect = [requests.exceptions.SSLError(), requests.exceptions.ProxyError(), ok]
+    assert LunaAdapter(single_attempt=True, transient_retries=2)(request) == "{}"
+    assert post.call_count == 3
+    assert all(call.kwargs["allow_redirects"] is False for call in post.call_args_list)
+    assert [call.args[0] for call in backoff.call_args_list] == [2, 4]
+
+
+@pytest.mark.parametrize("status", [307, 403])
+def test_luna_transport_retry_does_not_retry_http_errors(monkeypatch, offline_luna, status):
+    response = requests.Response()
+    response.status_code = status
+    post = Mock(return_value=response)
+    backoff = Mock()
+    monkeypatch.setattr("regrow_v2.adapter.requests.post", post)
+    monkeypatch.setattr("regrow_v2.adapter.time.sleep", backoff)
+
+    with pytest.raises(requests.HTTPError) as error:
+        LunaAdapter(single_attempt=True, transient_retries=2)(build_request("audit_gaps", context="", screenshots=[]))
+
+    assert error.value.response is response
+    if status == 307:
+        assert str(error.value) == "Unexpected model endpoint redirect"
+    post.assert_called_once()
+    assert post.call_args.kwargs["allow_redirects"] is False
+    backoff.assert_not_called()
+
+
 @pytest.mark.parametrize("mode", ["wave1", "wave2"])
 @pytest.mark.parametrize("legacy", [False, True], ids=["current", "legacy"])
 def test_generation_waves_use_preconditions(tmp_path, mode, legacy):
@@ -429,11 +507,11 @@ def test_generation_waves_use_preconditions(tmp_path, mode, legacy):
     output_path = tmp_path / "tasks.json"
     functions = [
         {
-            "id": "f0001", "name": "Create alarm", "parameters": {"label": "文本"},
+            "id": "f0001", "name": "Create alarm", "entry_region": "r0001", "parameters": {"label": "文本"},
             "preconditions": [],
         },
         {
-            "id": "f0002", "name": "Edit alarm", "parameters": {"label": "文本"},
+            "id": "f0002", "name": "Edit alarm", "entry_region": "r0001", "parameters": {"label": "文本"},
             "preconditions": ["An alarm exists"],
         },
     ]
@@ -447,10 +525,18 @@ def test_generation_waves_use_preconditions(tmp_path, mode, legacy):
     }), encoding="utf-8")
     env_summary = [{"outcome": "Morning alarm exists"}] if mode == "wave2" else None
     function_id = "f0002" if mode == "wave2" else "f0001"
-    category = "lifecycle" if mode == "wave2" else "single"
     instruction = "Rename the Morning alarm to Standup." if mode == "wave2" else "Create a Standup alarm."
+    coupling_reason = "Update the saved alarm label." if mode == "wave2" else "Seed a named alarm."
 
     def call_model(request):
+        if request["stage"] == "generate_plan":
+            return {
+                "scenarios": [{
+                    "structure": "single", "theme": instruction,
+                    "handoff": "", "candidate_functions": [function_id],
+                }],
+                "selected_functions": ["f0001", "f0002"],
+            }
         assert request["stage"] == "generate"
         prompt = request["system_prompt"]
         assert "kind=" not in prompt
@@ -463,7 +549,8 @@ def test_generation_waves_use_preconditions(tmp_path, mode, legacy):
         assert all("kind" not in fn and "prerequisite_functions" not in fn for fn in context["functions"])
         assert [fn["preconditions"] for fn in context["functions"]] == [[], ["An alarm exists"]]
         return {"tasks": [{
-            "instruction": instruction, "category": category, "difficulty": "single",
+            "instruction": instruction, "structure": "single", "difficulty": "single",
+            "coupling_reason": coupling_reason, "expected_branch": "", "expected_answer": "",
             "functions": [function_id], "target_regions": ["r0001"],
             "expected_params": {"label": "Standup"},
         }]}
@@ -473,6 +560,9 @@ def test_generation_waves_use_preconditions(tmp_path, mode, legacy):
     assert result["mode"] == mode
     assert len(result["tasks"]) == 1
     assert result["tasks"][0]["functions"] == [function_id]
+    assert result["tasks"][0]["structure"] == result["tasks"][0]["difficulty"] == "single"
+    assert result["tasks"][0]["coupling_reason"] == coupling_reason
+    assert "expected_branch" not in result["tasks"][0]
     assert json.loads(output_path.read_text(encoding="utf-8")) == result
 
 
@@ -1583,6 +1673,43 @@ def test_second_consecutive_stall_pauses_pending_task_and_resumes(tmp_path):
     assert not saved_task["history"][-1].get("no_change")
 
 
+def test_desktop_two_unchanged_actions_focus_and_reinspect_dialog(tmp_path):
+    model = Mock(side_effect=[
+        {"action": "key", "keys": ["tab"]},
+        {"change": "same", "effective": False},
+    ] * 2 + [
+        {"region_name": "Open Folder"},
+    ])
+    execute = Mock(return_value={"exit_code": 0})
+    focus_dialog = Mock(return_value=True)
+
+    def screenshot(path):
+        color = "blue" if focus_dialog.called else "white"
+        Image.new("RGB", (48, 24), color).save(path)
+
+    loop = TraversalLoop(tmp_path, app_name="Editor", screenshot_fn=screenshot, execute_action_fn=execute,
+                         call_model=model, focus_dialog_fn=focus_dialog)
+    region = loop.store.add_or_get_region("Editor")
+    region.update(inspected=True, proposed=True)
+    loop.store.data["visible_regions"] = [region["id"]]
+    task = loop.store.add_task(region["id"], "Find the folder selection options")
+
+    assert loop.step()["status"] == "step_done"
+    focus_dialog.assert_not_called()
+    assert loop.step()["status"] == "step_done"
+    focus_dialog.assert_called_once_with()
+    assert not loop.store.data["visible_regions"] and task["status"] == "pending"
+    assert not region["transitions"]
+    result = loop.step()
+    assert result["status"] == "inspected"
+    request = model.call_args.args[0]
+    assert request["stage"] == "inspect"
+    with Image.open(request["screenshots"][0]) as image:
+        assert image.getpixel((0, 0)) == (0, 0, 255)
+    assert loop.store.data["regions"][result["region"]]["name"] == "Open Folder"
+    assert execute.call_count == 2
+
+
 @pytest.mark.parametrize(("phase", "other_phase", "resume"), [
     ("setup", "normal", "visible"),
     ("setup", "cleanup", "visible"),
@@ -2484,6 +2611,30 @@ def test_verified_foreign_recovery_rejects_false_none_and_false_update_return(tm
     assert all("Android 前台仍是" in prompts[i] for i in (1, 3))
     assert "Panel closed within the map app" in prompts[4] and '"relation": "target"' in prompts[4]
     execute.assert_called_once()
+
+
+@pytest.mark.parametrize("picker", ["com.android.documentsui", "com.google.android.documentsui"])
+def test_android_recovery_accepts_system_file_picker(tmp_path, picker):
+    def capture(path):
+        Image.new("RGB", (32, 24)).save(path)
+        return {"frame": str(path.resolve()), "frame_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "resumed_package": picker, "focused_package": picker}
+
+    model = Mock(return_value={"action": "none", "reason": "The notebook's file picker is visible"})
+    execute = Mock()
+    loop = TraversalLoop(tmp_path, app_name="Notebook", screenshot_fn=None, execute_action_fn=execute,
+                         call_model=model, android=True, target_package="example.notebook",
+                         recovery_capture_fn=capture)
+    loop.store.data["external_overlay"] = True
+
+    assert loop.step()["status"] == "task_done_no_action"
+    assert not loop.store.data["external_overlay"]
+    model.assert_called_once()
+    execute.assert_not_called()
+    request = model.call_args.args[0]
+    assert '"relation": "target"' in request["user_prompt"]
+    assert "继续识别选择器" in request["user_prompt"]
+    assert loop._recovery_foreground(request["screenshots"][-1])["relation"] == "target"
 
 
 def test_recovery_foreground_does_not_veto_local_document_selection(tmp_path):

@@ -23,9 +23,10 @@ _KNOWLEDGE = {
 _CONTROLS = _array(_object(name=_STRING, features=_STRING, **_KNOWLEDGE))
 _POINTER_ACTIONS = ["left_click", "right_click", "double_click", "mouse_move", "left_click_drag"]
 _POSITIONED_ACTIONS = [*_POINTER_ACTIONS, "scroll", "hscroll", "type"]
-_ACTIONS = [*_POINTER_ACTIONS, "scroll", "hscroll", "key", "type", "wait", "none", "skip"]
+DESKTOP_ACTIONS = [*_POINTER_ACTIONS, "scroll", "hscroll", "key", "type", "wait", "none", "skip"]
+_ACTIONS = [*DESKTOP_ACTIONS, "open"]
 ANDROID_ACTIONS = tuple(action for action in _ACTIONS if action not in ("mouse_move", "left_click_drag"))
-_ACTION = {"type": "string", "enum": _ACTIONS}
+_ACTION = {"type": "string", "enum": DESKTOP_ACTIONS}
 _PHASES = ["setup", "normal", "cleanup"]
 _PHASE = {"type": "string", "enum": _PHASES}
 _COORDINATE = {"type": "array", "items": {"type": "integer"}, "description": "[x, y] 或 []"}
@@ -79,6 +80,7 @@ _SHARED_GOAL = "你正在探索目标应用自身的主要功能，积累无根�
 _SYSTEM_PROMPTS = {
     "inspect": _SHARED_GOAL + "\n" + (
         "本步职责：局部识别当前聚焦区块（与已有旧区块同一界面时 region_match 填旧 ID，否则填待识别 ID 或 new）。若画面不属于目标应用自身的主要功能，无需展开探索，is_external 填 true，其余留空。\n"
+        "目标应用为打开、保存、导入或导出而调起的系统文件或目录选择器属于其业务流程，按辅助对话框识别，is_external 填 false。\n"
         "非动作触发的异步通知浮层（如闹钟响铃横幅、系统弹出通知）也填 is_external=true，不登记为应用区块。\n"
         "- 区块（Region）：目标应用窗口内承担独立职责的区域（导航栏、侧栏、标题栏、主内容区、对话框、弹出菜单），忽略系统顶栏/Dock/桌面；下拉选项列表属于原控件，不另建区块。\n"
         "- 控件（Control）：只登记本区块直属操作的定位特征、用法、参数与条件。独立命令（新建/打开/保存、剪切/复制/粘贴、撤销/重做）、切换不同内容页的标签、分体按钮的主按钮与下拉箭头，各自登记为独立控件。只有同质的取值选项或列表条目合并。\n"
@@ -125,14 +127,15 @@ _SYSTEM_PROMPTS = {
         '- control_id 仅在操作已登记控件时填写，动态条目留空 ""；type 仅用英文/ASCII，需聚焦时可附 coordinate；scroll 填非零 pixels（负数向下、正数向上），hscroll 填非零 pixels（负数向左、正数向右）；未用字段填 []、"" 或 0。'
     ),
     "update": _SHARED_GOAL + "\n" + (
-        "第1步：对比图1（动作前）与图2（动作后），核对落点和效果。\n"
-        "- effective：有实质界面变化填 true；点空、被遮挡或滚到底仅滚动条闪动填 false。\n"
+        "第1步：对比动作前后（图1、图2），核对落点和效果。\n"
+        "- effective：有实质变化填 true；点空、被挡或滚到底仅滚动条闪动填 false。\n"
         "- target_matched：先看图1红圈圆心是否在原控件所属区块（source_control_region）内，再看是否落在该控件的图标或位置上。"
         "命中原位置即使效果推翻旧名称或用途猜测也填 true，在 learned 更正；偏到别处或另一区块的同类图标填 false，不给原控件写知识、不结案原任务。未指定控件填 true。\n"
         '- actual_control_id：填实际触发生效的已登记控件 ID，不照抄操作意图。点击被前景菜单吞掉、仅使菜单关闭，或对象未登记、无法确认时填 ""。\n'
         "- change：原地变化或无变化填 same（含普通下拉选项列表展开、收起，选项属于原控件，不另建区块）；"
-        "进入子页、菜单或弹窗填 open；退出子页或收起弹窗填 return；进入其他应用、帮助文档或静态信息窗，或非动作触发的异步通知浮层，填 external。\n"
-        "第2步：登记到达的区块和图2可交互的区块。\n"
+        "打开子页、菜单、弹窗（含应用调起的系统文件/目录选择器）填 open，退出填 return；"
+        "其他应用、帮助文档、静态信息窗或非动作触发的异步通知浮层，填 external。\n"
+        "第2步：登记到达区块与图2可交互区块。\n"
         "- dest_region：open 填到达区块的 ID 或新名称，仅在同一宿主或跨页一致的全局面板复用旧 ID。不同宿主的菜单即使图标相同，功能项不同就填带宿主的新名，如“设置页更多选项菜单”，不复用主页菜单。"
         "切换标签页若替换表单主体，填 open，指向该标签页独立区块；切回对话框默认首页复用原对话框 ID。"
         'return 仅从独占子页或模态框退回明确底层或唯一父区时填目的区块；多区块同屏、仅浮层消失填 ""。same/external 也填 ""。\n'
@@ -326,7 +329,11 @@ def _normalize_action(item: dict, keys, allowed_actions=_ACTIONS) -> str | None:
     action = item["action"]
     item["coordinate"] = normalize_action_coordinate(item)
     if action not in allowed_actions:
-        return "action 无效" if allowed_actions == _ACTIONS else f"action {action!r} 不在本次 Schema 的可用动作中"
+        return "action 无效" if allowed_actions in (_ACTIONS, DESKTOP_ACTIONS) else f"action {action!r} 不在本次 Schema 的可用动作中"
+    if action == "open":
+        if not isinstance(item.get("text"), str) or not item["text"].strip():
+            return "open 动作必须在 text 中提供非空应用名"
+        item.update(text=item["text"].strip(), coordinate=[], keys=[], pixels=0)
     if action in _POINTER_ACTIONS and not item["coordinate"]:
         return "coordinate 必须包含两个非负坐标"
     if action == "key":
@@ -390,7 +397,7 @@ def parse_reply(stage: str, raw: str | dict, *, schema: dict | None = None) -> t
             if not _valid_bbox(item["bbox"]):
                 item["bbox"] = []
             error = _normalize_action(item, item["keys"], allowed)
-            if error and item["action"] and allowed != _ACTIONS and item["action"] not in allowed:
+            if error and item["action"] and allowed != DESKTOP_ACTIONS and item["action"] not in allowed:
                 return None, error
             if error:
                 item["action"] = "none"

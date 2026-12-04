@@ -1,13 +1,13 @@
 """Export completed regrow_v2 trajectories into graph-free Qwen3-VL SFT JSONL."""
 import json
-import re
 from pathlib import Path
 
-from PIL import Image, ImageChops
+from PIL import Image
 
 from regrow.runtime.qwen_actions import argument_schema
 
 from .adapter import AndroidAdapter
+from .collect import has_privileged_think_leak
 from .prompts import android_swipe_points
 
 
@@ -17,18 +17,9 @@ def _system_prompt(platform: str, coord_mode: str) -> str:
     coords = "screenshot pixels" if coord_mode == "pixel" else "OSWorld's 0–999 relative coordinates"
     return (f"Complete the user's instruction on the {device}. Use {coords}. "
             f"Write an Action: line, then one <tool_call> per executed {tool} operation. "
-            "When the goal is visibly complete, terminate with status success. "
+            "If the instruction asks a question, respond with action answer once verified on screen. "
+            "For other instructions, terminate with status success when the goal is visibly complete. "
             f"Tool arguments: {json.dumps(argument_schema(platform, outcomes=True))}")
-
-
-_ID_LEAK_RE = re.compile(r"\b(?:r|c|f|sg|g)\d{1,4}\b")
-_PRIVILEGED_PATTERNS = (
-    re.compile(r"对比图\s*1\s*与图\s*2[^，。；]*[，。；]?"),
-    re.compile(r"对比(?:两图|前后(?:画面|截图))[^，。；]*[，。；]?"),
-    re.compile(r"(?:当前|该|上一步)?(?:子目标|检查点)[^，。；]*[，。；]?"),
-    _ID_LEAK_RE,
-    re.compile(r"local_changed\s*=\s*\w+"),
-)
 
 
 def _norm_point(point: list, width: int, height: int, coord_mode: str) -> list[int]:
@@ -40,78 +31,16 @@ def _norm_point(point: list, width: int, height: int, coord_mode: str) -> list[i
     return [min(998, round(n * 999 / size)) for n, size in zip(point, (width, height))]
 
 
-def _is_noop_step(step: dict) -> bool:
-    if step.get("status") in ("done", "failed"):
-        return False
-    action = step.get("action") or {}
-    if action.get("action") in ("wait", "none", None):
-        return False
-    effect = step.get("effect")
-    if not isinstance(effect, dict):
-        return False
-    local_changed = effect.get("local_changed")
-    screen_pct = effect.get("screen_change_pct")
-    if not isinstance(screen_pct, (int, float)):
-        return False
-    if local_changed is False:
-        return screen_pct < 0.0005
-    return local_changed is None and screen_pct == 0.0
-
-
-def _frames_visually_equal(path_a: Path, path_b: Path, *, threshold: float = 0.003,
-                           top_crop: int = 32) -> bool:
-    try:
-        with Image.open(path_a) as a, Image.open(path_b) as b:
-            if a.size != b.size:
-                return False
-            diff = ImageChops.difference(a.convert("L"), b.convert("L"))
-            if diff.height > top_crop * 2:
-                diff = diff.crop((0, top_crop, diff.width, diff.height))
-            changed = sum(diff.histogram()[16:])
-    except (OSError, ValueError, Image.DecompressionBombError):
-        return False
-    return changed / (diff.width * diff.height) < threshold
-
-
-def _prune_loops(steps: list[dict], *, threshold: float = 0.003) -> tuple[list[dict], int]:
-    end = len(steps)
-    if steps and steps[-1].get("status") in ("done", "failed"):
-        end -= 1
-    kept = []
-    i = 0
-    while i < end:
-        before = steps[i].get("before") or steps[i].get("frame_before")
-        next_i = i + 1
-        if before:
-            for j in range(end - 1, i, -1):
-                after = steps[j].get("after") or steps[j].get("frame_after")
-                if after and _frames_visually_equal(Path(before), Path(after), threshold=threshold):
-                    next_i = j + 1
-                    break
-        if next_i == i + 1:
-            kept.append(steps[i])
-        i = next_i
-    kept.extend(steps[end:])
-    return kept, len(steps) - len(kept)
-
-
-def _clean_think(step: dict) -> str:
-    for field in ("think", "reason"):
-        text = (step.get(field) or "").strip()
-        for pattern in _PRIVILEGED_PATTERNS:
-            text = pattern.sub("", text)
-        text = re.sub(r"\s{2,}", " ", text)
-        text = re.sub(r"[，、；]{2,}", "，", text).lstrip(" ，。；、,.;").rstrip(" ，；、,;")
-        if text:
-            return text
-    target = (step.get("action") or {}).get("target", "").strip()
-    return f"执行下一步操作：{target}。" if target else "推进当前任务。"
+def _is_ineffective_step(step: dict) -> bool:
+    return step.get("status") not in ("done", "failed") and step.get("effective") is False
 
 
 def _action_calls(action: dict, platform: str, size: tuple[int, int], coord_mode: str) -> list[dict]:
     """Translate the primitives issued by the v2 adapters in their original order."""
     kind = action["action"]
     mobile = platform == "android"
+    if mobile and kind == "open":
+        return [{"action": "open", "text": action["text"]}]
     click = "click" if mobile else "left_click"
     point = action.get("coordinate", [])
     if point:
@@ -182,10 +111,11 @@ def _discover_trajectories(inputs: list[Path]) -> list[Path]:
 
 
 def _without_noops(steps: list[dict]) -> list[dict]:
-    return [step for step in steps if not _is_noop_step(step)]
+    return [step for step in steps if not _is_ineffective_step(step)]
 
 
-def _admit_trajectory(path: Path, allow_unverified: bool, coord_mode: str) -> dict | None:
+def _admit_trajectory(path: Path, allow_unverified: bool, coord_mode: str, *,
+                      with_think: bool = False, drop_noop_steps: bool = True) -> dict | None:
     """Check the complete manifest and decode its evidence before any pruning."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -213,7 +143,11 @@ def _admit_trajectory(path: Path, allow_unverified: bool, coord_mode: str) -> di
             if index == len(steps) - 1:
                 if "action" in step or "receipt" in step:
                     return None
-                calls = [{"action": "terminate", "status": "success"}]
+                answer = step.get("answer")
+                if isinstance(answer, str) and answer.strip():
+                    calls = [{"action": "answer", "text": answer.strip()}]
+                else:
+                    calls = [{"action": "terminate", "status": "success"}]
             else:
                 if step.get("status") not in (None, "continue"):
                     return None
@@ -223,6 +157,12 @@ def _admit_trajectory(path: Path, allow_unverified: bool, coord_mode: str) -> di
                 mode = "pixel" if platform == "android" else coord_mode
                 calls = _action_calls(step["action"], platform, sizes[Path(before)], mode)
             step["calls"] = calls
+        if with_think:
+            kept = _without_noops(steps) if drop_noop_steps else steps
+            for step in kept:
+                think = step.get("think")
+                if not isinstance(think, str) or not think.strip() or has_privileged_think_leak(think):
+                    return None
         return data
     except (OSError, ValueError, TypeError, KeyError, AttributeError, Image.DecompressionBombError):
         return None
@@ -232,7 +172,8 @@ def convert_trajectory(traj_path: Path, *, coord_mode: str = "norm1000",
                        sample_format: str = "multiturn", with_think: bool = False,
                        drop_noop_steps: bool = True, max_history_images: int = 3,
                        allow_unverified: bool = False) -> tuple[list[dict], int]:
-    data = _admit_trajectory(Path(traj_path), allow_unverified, coord_mode)
+    data = _admit_trajectory(Path(traj_path), allow_unverified, coord_mode,
+                             with_think=with_think, drop_noop_steps=drop_noop_steps)
     if data is None:
         return [], 0
     steps = data["steps"]
@@ -254,7 +195,7 @@ def _convert_steps(traj_path: Path, data: dict, steps: list[dict], *, coord_mode
     system = _system_prompt(platform, coord_mode)
     tool = "mobile_use" if platform == "android" else "computer_use"
     turns = [(step.get("before") or step["frame_before"],
-              _assistant_text(step["calls"], _clean_think(step) if with_think else None, tool))
+              _assistant_text(step["calls"], step["think"].strip() if with_think else None, tool))
              for step in steps]
 
     if sample_format == "step":
@@ -304,16 +245,17 @@ def _convert_steps(traj_path: Path, data: dict, steps: list[dict], *, coord_mode
 def export_qwen3vl(inputs: list[Path], output_path: Path, *, coord_mode: str = "norm1000",
                    sample_format: str = "multiturn", with_think: bool = False,
                    drop_noop_steps: bool = True, max_history_images: int = 3,
-                   allow_unverified: bool = False, prune_loops: bool = True) -> dict:
+                   allow_unverified: bool = False) -> dict:
     paths = _discover_trajectories(inputs)
     output_path = Path(output_path)
     if any(output_path.resolve() == path.resolve() or
            (output_path.exists() and output_path.samefile(path)) for path in paths):
         raise ValueError("Output would overwrite an input trajectory.json")
     records: list[dict] = []
-    exported_trajs = skipped_trajs = pruned_steps = loop_steps_pruned = 0
+    exported_trajs = skipped_trajs = pruned_steps = 0
     for path in paths:
-        data = _admit_trajectory(path, allow_unverified, coord_mode)
+        data = _admit_trajectory(path, allow_unverified, coord_mode,
+                                 with_think=with_think, drop_noop_steps=drop_noop_steps)
         if data is None:
             skipped_trajs += 1
             continue
@@ -322,9 +264,6 @@ def export_qwen3vl(inputs: list[Path], output_path: Path, *, coord_mode: str = "
             kept = _without_noops(steps)
             pruned_steps += len(steps) - len(kept)
             steps = kept
-        if prune_loops:
-            steps, pruned = _prune_loops(steps)
-            loop_steps_pruned += pruned
         samples = _convert_steps(
             path, data, steps, coord_mode=coord_mode, sample_format=sample_format,
             with_think=with_think, max_history_images=max_history_images,
@@ -339,5 +278,4 @@ def export_qwen3vl(inputs: list[Path], output_path: Path, *, coord_mode: str = "
                 fh.write(json.dumps(rec, ensure_ascii=False) + "\n")
     return {"trajectories_found": len(paths), "trajectories_exported": exported_trajs,
             "trajectories_skipped": skipped_trajs, "noop_steps_pruned": pruned_steps,
-            "loop_steps_pruned": loop_steps_pruned,
             "samples_written": len(records), "output": str(output_path)}

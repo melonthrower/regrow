@@ -90,6 +90,44 @@ class DesktopAdapter:
         resp.raise_for_status()
         Path(path).write_bytes(resp.content)
 
+    def focus_background_dialog(self) -> bool:
+        """Bring a likely native file dialog to the foreground."""
+        probe = r"""
+import re
+import subprocess
+import time
+
+def active_window():
+    output = subprocess.check_output(
+        ["xprop", "-root", "_NET_ACTIVE_WINDOW"], text=True, timeout=2)
+    return int(re.search(r"0x[0-9a-f]+", output, re.I).group(), 16)
+
+active = active_window()
+listing = subprocess.check_output(["wmctrl", "-l"], text=True, timeout=2)
+dialog_title = re.compile(r"\b(?:Open File|Open Folder|Save As|Select|Install from VSIX|Choose)\b", re.I)
+dialogs = []
+for line in listing.splitlines():
+    fields = line.split(maxsplit=3)
+    if len(fields) == 4 and dialog_title.search(fields[3]):
+        dialogs.append(fields[0])
+if dialogs and all(int(wid, 16) != active for wid in dialogs):
+    wid = dialogs[-1]
+    subprocess.run(["wmctrl", "-i", "-a", wid], check=True, timeout=2)
+    time.sleep(0.2)
+    print(active_window() == int(wid, 16))
+"""
+        try:
+            resp = requests.post(
+                f"{self.controller_url}/execute",
+                json={"command": ["python", "-c", probe], "shell": False},
+                timeout=10,
+            )
+            resp.raise_for_status()
+            body = resp.json()
+            return body.get("returncode") == 0 and body.get("output", "").strip() == "True"
+        except Exception:
+            return False
+
     def execute(self, action: dict) -> dict:
         kind = action["action"]
         if kind == "none":
@@ -147,6 +185,28 @@ class DesktopAdapter:
 
 
 class AndroidAdapter:
+    _APP_PACKAGES = {
+        alias: package for package, aliases in (
+            ("net.gsantner.markor", ("markor", "androidmarkor")),
+            ("com.google.android.documentsui", ("files", "androidfiles")),
+            ("com.android.settings", ("settings", "androidsettings")),
+            ("com.google.android.deskclock", ("clock", "androidclock")),
+            ("com.simplemobiletools.smsmessenger", ("simplesmsmessenger", "simplesms", "smsmessenger", "androidsimplesms")),
+            ("com.google.android.apps.messaging", ("messages", "androidmessages")),
+            ("com.simplemobiletools.gallery.pro", ("simplegallerypro", "gallery", "androidgallery")),
+            ("com.simplemobiletools.calendar.pro", ("simplecalendarpro", "calendar", "androidcalendar")),
+            ("com.simplemobiletools.draw.pro", ("simpledrawpro", "draw", "androiddraw")),
+            ("com.arduia.expense", ("proexpense", "expense", "androidexpense")),
+            ("com.flauschcode.broccoli", ("broccoli", "androidbroccoli")),
+            ("org.tasks", ("tasks", "tasks.org", "androidtasks")),
+            ("net.cozic.joplin", ("joplin", "androidjoplin")),
+            ("org.videolan.vlc", ("vlc", "androidvlc")),
+            ("net.osmand", ("osmand", "androidosmand")),
+            ("de.dennisguse.opentracks", ("opentracks", "androidopentracks")),
+            ("code.name.monkey.retromusic", ("retromusic", "androidretromusic")),
+            ("com.dimowner.audiorecorder", ("audiorecorder", "androidaudiorecorder")),
+        ) for alias in aliases
+    }
     _KEY_ALIASES = {
         "ESC": "BACK", "ESCAPE": "BACK", "RETURN": "ENTER", "BACKSPACE": "DEL", "DELETE": "DEL",
         "UP": "DPAD_UP", "DOWN": "DPAD_DOWN", "LEFT": "DPAD_LEFT", "RIGHT": "DPAD_RIGHT",
@@ -221,6 +281,17 @@ class AndroidAdapter:
         commands = []
         if kind not in ANDROID_ACTIONS:
             return {"exit_code": 1, "error": f"unsupported_android_action: {kind}"}
+        if kind == "open":
+            text = action["text"].strip()
+            pkg = self._APP_PACKAGES.get(re.sub(r"[\s_-]+", "", text.casefold()))
+            if not pkg and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+", text):
+                pkg = text
+            if not pkg:
+                return {"exit_code": 1, "error": f"unknown_android_app: {text}"}
+            proc = subprocess.run([*self._adb, "shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"],
+                                  capture_output=True, text=True)
+            time.sleep(self.action_wait)
+            return {"exit_code": proc.returncode, "error": proc.stderr.strip(), "package": pkg}
         if kind in ("left_click", "double_click", "right_click"):
             x, y = map(str, map(int, point))
             if kind == "right_click":
@@ -265,7 +336,7 @@ class AndroidAdapter:
 
 class LunaAdapter:
     def __init__(self, *, reasoning_effort: str = "medium", max_output_tokens: int = 16384,
-                 single_attempt: bool = False):
+                 single_attempt: bool = False, transient_retries: int = 0):
         repo_root = str(Path(__file__).resolve().parents[2])
         if repo_root not in sys.path:
             sys.path.insert(0, repo_root)
@@ -282,6 +353,7 @@ class LunaAdapter:
         self.reasoning_effort = reasoning_effort
         self.max_output_tokens = max_output_tokens
         self.single_attempt = single_attempt
+        self.transient_retries = transient_retries
 
     def __call__(self, request: dict) -> str:
         prompt_lines = [request["user_prompt"]]
@@ -305,7 +377,15 @@ class LunaAdapter:
             "text": {"format": {"type": "json_object"}},
             "store": False,
         }
-        attempts = 1 if self.single_attempt else 8
+        if self.single_attempt:
+            attempts = 1 + max(0, self.transient_retries)
+            retryable_errors = (requests.exceptions.SSLError, requests.exceptions.ProxyError,
+                                requests.exceptions.ConnectionError, requests.exceptions.Timeout)
+            max_backoff = 8
+        else:
+            attempts = 8
+            retryable_errors = requests.RequestException
+            max_backoff = 15
         for attempt in range(attempts):
             try:
                 resp = requests.post(
@@ -319,10 +399,10 @@ class LunaAdapter:
                     raise requests.HTTPError("Unexpected model endpoint redirect", response=resp)
                 resp.raise_for_status()
                 break
-            except requests.RequestException:
+            except retryable_errors:
                 if attempt + 1 == attempts:
                     raise
-                time.sleep(min(15, 2 * (attempt + 1)))
+                time.sleep(min(max_backoff, 2 * (attempt + 1)))
         body = resp.json()
         return body.get("output_text") or "".join(
             block["text"]

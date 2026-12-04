@@ -1,57 +1,102 @@
 """Generate desktop tasks from the frozen function catalog (cold-start & stateful waves)."""
 import json
+import re
+from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 
 from .consolidate import _IDS, _JsonModel, _is_type_placeholder_list, _valid_ids, _write_json
 from .prompts import _STRING, _array, _object
 
-_CATEGORIES = ["single", "additive", "observe_act", "lifecycle"]
+_STRUCTURES = ["single", "sequential", "conjunctive", "conditional", "hierarchical", "query"]
 _MODES = ("mixed", "osworld", "wave1", "wave2")
+_LANGS = ("en", "zh", "mixed")
+_LANG_RULES = {
+    "en": "指令统一使用自然英文编写（界面专有名词与参数枚举保持原值）。",
+    "zh": "指令统一使用自然中文编写（自由输入的实体名、搜索词及英文参数枚举保持原值）。",
+    "mixed": "批次内自然混合英文指令与中文指令，单条指令内部语言保持统一（自由输入的实体名与参数枚举保持原值）。",
+}
+_PLAN_SCENARIO = _object(
+    structure={"type": "string", "enum": _STRUCTURES},
+    theme=_STRING, handoff=_STRING, candidate_functions=_IDS,
+)
+_PLAN_SCHEMA = _object(scenarios=_array(_PLAN_SCENARIO), selected_functions=_IDS)
+_CROSS_RULES = (
+    "每条任务必须使用至少两个不同应用的功能，用真实的数据、产物或状态交接实现一个业务目标，禁止拼接无关操作。"
+    "expected_params 按带应用前缀的 function_id 分组。"
+)
 _TASK = _object(
     instruction=_STRING,
-    category={"type": "string", "enum": _CATEGORIES},
+    structure={"type": "string", "enum": _STRUCTURES},
+    coupling_reason={**_STRING, "minLength": 1},
+    expected_branch={"type": "string", "enum": ["", "then", "else"]},
+    expected_answer=_STRING,
     difficulty={"type": "string", "enum": ["single", "multi"]},
     functions=_IDS,
     target_regions=_IDS,
     expected_params={"type": "object"},
 )
+_STRUCTURE_RULES = (
+    "优先围绕应用的核心业务对象（如任务、日程、闹钟、文件、文档、条目等）生成带多个具体参数的深度任务（如同时指定标题、日期/时间、优先级、提醒、标签或子任务），避免过多堆砌外围偏好设置开关。"
+    "structure 按业务关系选择。single 引用 1 个功能（鼓励单核心功能组合多个具体参数）。组合结构包括："
+    "sequential（因果递进链，前一步的产物或观察结果是后一步的输入或条件），"
+    "conjunctive（同目标或同对象的多个操作均须完成，共同满足业务目标），"
+    "conditional（根据界面可观察条件执行有实质差异的 if/else 分支），"
+    "hierarchical（多层嵌套条件决策或分层回退，例如外层判断是否存在、内层再依状态分流或二级回退，绝非文档标题/表格层级或单纯创建父子条目）。"
+    "query 是信息查询、筛选或统计问答，使用已知的查看、搜索或筛选功能；只询问持久可复核的对象、关系或状态，不要询问随时间实时跳动的数值（如倒计时剩余秒数、当前时间或秒表读数）。"
+    "禁止拼接业务无关的操作。禁止自我抵消或自建自改，例如刚新建 X 就立刻改名 X。"
+    "避免生成在离线沙盒环境中无法闭环的任务（如通过系统分享面板分享给外部应用、向外部邮箱实际发送邮件、连接无真实信号的 Wi-Fi、或需要系统管理员密码/策略解锁的设置）。"
+    "禁止伪条件和幂等分支（包括开着不动/关着打开、未完成就完成/已完成就不动等任一分支“保持不变/什么也不做”的伪条件），也禁止对称取反和真值表绕口令（如是 A 就改 B、是 B 就改 A，或把两个开关列四种组合）。"
+    "条件分支必须模拟真实用户的不确定性，判断依据必须是仅凭指令原文无法确定、必须查看当前界面才能得知的客观事实（不得用未说明的用户偏好，也不得在指令里先写死属性再自行判断），"
+    "只采用自然场景：查对象是否存在（存在则操作、不存在则新建），或观察客观状态 A 后决定关联项 B 的配置或后续处理（不无故将 A 自身来回取反）。"
+    "then 与 else 两支都必须执行不同的实质业务操作或得到不同目标结果，表达简洁自然，分支条件和目标终态都必须可在界面上核验。"
+)
 _COMMON_RULES = (
-    "只使用给定的已知功能、选项与前置条件，不得编造未知能力。"
-    "指令与 expected_params 中的枚举值必须逐字使用对应 parameters 列表中的原值；"
+    "只使用给定的已知功能、选项与 preconditions，根据已提供的 env_summary 和截图判断当前环境。"
+    "风格贴近 OSWorld / AndroidWorld：用目标导向的自然用户语言描述想达成的业务结果，不要写成“先点…再检查…然后…”的操作说明书或流程图伪代码。"
+    + _STRUCTURE_RULES +
+    "coupling_reason 用一句话说明原子操作为何需要组合或如何分支，single 可写简短的业务目标说明。"
+    'conditional 和 hierarchical 在 expected_branch 按当前环境填 "then" 或 "else"（嵌套时标注外层分支），'
+    '其余结构填 ""。expected_branch 仅供生成校验和任务元数据使用，指令只用自然口语说明条件与分支目标（如 "Update Review roadmap to high priority if it already exists; otherwise create it."）。'
+    'query 在 expected_answer 中填写基于 env_summary 的预期答案，其余结构填 ""。预期答案仅供验收和任务元数据使用，不写入指令。'
+    "difficulty 在 single 或只引用 1 个功能的 query 时填 single，其余填 multi。"
+    "每条指令都会交给只看指令和屏幕的 GUI 执行器完成并验收：所有需要输入或选择的值必须简短具体且能从指令原文或界面/前序状态中唯一确定，不得在 expected_params 中填写指令未给出的额外内容。"
+    "expected_params 必须以“具体字段名: 指令指定的目标值”记录指令明确要求的关键输入值与选项（如具体标题、名称、日期、优先级）；不要填入指令未要求的交互方式或控件模式（如输入方式、表盘/键盘），也不要照抄功能 parameters 中的“可填写字段”“已观察示例”等元描述列表。"
+    "指令与 expected_params 中的有限枚举值必须逐字使用对应 parameters 列表中的原值，且注意参数之间的业务相容性（如不重复时勿同时指定重复星期或结束方式）。"
     "名称、城市、计时器标题、搜索词等自由输入值一律使用 ASCII 英文（如 Morning Run、Tokyo、Standup、Tea Timer）。"
-    "expected_params 沿用功能的参数名，functions 按业务顺序列出功能 ID，target_regions 填实际目标区块 ID。"
-    "严禁为凑步数在同一指令内做无业务目的的自我抵消操作（例如刚创建临时条目就立即删除、刚启动计时就立即重置清空）。"
+    "functions 按业务顺序列出功能 ID，target_regions 填实际目标区块 ID。"
+    '多个原子操作存在同名参数时，expected_params 可按 function_id 分组，例如 {"f0008": {"状态": "开启"}, "f0009": {"状态": "关闭"}}。'
 )
 _PROMPTS = {
     "mixed": (
-        "从给定 functions 生成真实且可在界面核验的用户指令。有足够功能时混合单功能任务（category=single）"
-        "与服务共同业务目标的多功能组合（category=additive 正向协同构建，或 category=observe_act 跨区先读后做）。"
+        "从给定 functions 生成真实且可在界面核验的用户指令。有足够功能时混合单功能任务和服务共同业务目标的组合任务。"
         + _COMMON_RULES
     ),
     "osworld": (
         "根据冻结图中的 functions、parameters 和 preconditions 生成 OSWorld 风格的端到端真实用户指令。"
-        "每项组合 2 至 4 个服务同一业务场景的操作（导航点击不计入操作数，difficulty 填 multi），"
-        "覆盖正向协同构建（additive）或跨区读取信息后再执行/条件分支（observe_act；若提供了环境存量也可含 lifecycle）。"
+        "组合服务于同一业务场景的操作，导航点击不计入操作数。"
         + _COMMON_RULES
     ),
     "wave1": (
-        "当前为第 1 波（冷启动波次）任务生成：桌面初始无预存业务条目（如有首屏截图请结合当前画面状态）。"
-        "根据 preconditions 只选择能从干净的冷启动状态执行的功能。任务开始前必须已有业务对象或运行状态的功能留到第 2 波。"
-        "在同一指令内即可完成的输入文字、选中文本或切换模式等局部准备，允许在执行时完成。"
-        "生成三类真实可核验指令，创建能满足后续功能前置条件的持久业务数据："
-        "1) additive（正向协同构建）：围绕同一业务场景组合多个留下持久可见结果的正向操作；"
-        "2) observe_act（跨区先读后做）：先读取界面固有信息（如本地时间或快捷键说明），"
-        "再将读取结果作为另一区块正向操作的参数；基于存量对象是否存在的条件分支留给第 2 波。"
-        "3) 少量核心 single 正向创建任务，用于在各功能区建立有明确名称/参数的代表性数据。"
+        "当前为第 1 波（冷启动环境播种波次）：初始环境无预存业务条目（如有首屏截图请结合当前画面状态）。"
+        "优先选择能创建持久业务实体（如新建日程、任务、闹钟、文档、分类等）或关键基础配置且满足 preconditions == [] 的功能，不要对空列表单独执行只读搜索、排序或筛选。"
+        "为同类对象取不同名称、保留不同状态或属性，使后续第 2 波编辑、查询、条件分支任务拥有丰富可区分的真实存量。"
+        "首步必须满足 preconditions == [] 或仅依赖初始界面固有状态。后续操作所需条件须能在初始界面取得或由本指令前序操作建立。"
+        "输入文字、选中文本或切换模式等局部准备可在执行任务时完成。"
+        "可混合深度核心业务 single（单功能多参数精配）与自然目标导向的 sequential、conjunctive。"
+        "避免生成在冷启动空环境中查找不存在条目、必走 else 的分支。"
         + _COMMON_RULES
     ),
     "wave2": (
         "当前为第 2 波（状态演进波次）任务生成：请结合 env_summary（前序波次已在环境中真实落地的对象与状态）"
         "及当前环境截图（如有），对照各功能的自然语言 preconditions，选择现有对象或状态已满足具体前置条件的功能。"
-        "生成基于真实存量对象的 lifecycle 任务（如对已存在的指定闹钟、城市或配置进行编辑、启用/停用、删除、替换）"
-        "以及跨区 observe_act / additive 复合任务。必须针对环境已真实存在或本指令内合理新增的对象，绝不凭空假设未出现的旧条目。"
-        "若同一指令需要跨区完成业务准备，在 functions 中按执行顺序列出建立条件的功能和目标功能的 ID，"
-        "在 target_regions 中按同一顺序列出对应区块 ID。选中文本等局部准备由轨迹采集阶段完成。"
+        "不要重复设置已经处于目标值的选项，不要把任务退化成单开关反转，不同任务之间尽量覆盖不同的功能区与对象。"
+        "根据可用功能与真实存量，合理混合深度编辑、整理或多步工作流（single / sequential / conjunctive）、"
+        "自然条件分支（conditional / hierarchical）以及可通过查看、搜索或筛选回答的 query。"
+        "只在 env_summary 足以推导答案时生成 query，并将预期答案填入 expected_answer。"
+        "then 使用真实存在且命中条件的对象或属性，else 在对象不存在或属性不匹配时执行备选操作或新建，"
+        '根据实际环境在 expected_branch 如实填 "then" 或 "else"。'
+        "跨区建立业务前置条件时，在 functions 和 target_regions 中按执行顺序列出相应的功能和区块。"
         + _COMMON_RULES
     ),
 }
@@ -68,19 +113,26 @@ def extract_env_summary(paths: list[Path]) -> list[dict]:
     ledger = []
     for traj_path in dict.fromkeys(found):
         data = json.loads(traj_path.read_text(encoding="utf-8"))
-        if data.get("status") == "done":
+        if data.get("status") == "done" and (data.get("verification") or {}).get("verified") is not False:
             task = data.get("task", {})
+            reason = (data.get("reason") or "").strip()
             last_think = next((s.get("think") for s in reversed(data.get("steps", [])) if s.get("think")), "")
-            ledger.append({
+            entry = {
                 "task_id": task.get("id", ""),
                 "instruction": task.get("instruction", ""),
-                "outcome": last_think or data.get("reason", ""),
-            })
+                "outcome": reason or last_think,
+                "functions": task.get("functions", []),
+                "expected_params": task.get("expected_params", {}),
+            }
+            answer = data.get("answer")
+            if isinstance(answer, str) and answer.strip():
+                entry["answer"] = answer.strip()
+            ledger.append(entry)
     return ledger
 
 
 def _function_index(graph):
-    functions = graph["functions"]
+    functions = graph.get("functions", {})
     items = functions.items() if isinstance(functions, dict) else ((fn["id"], fn) for fn in functions)
     catalog = {}
     for fid, fn in items:
@@ -92,13 +144,39 @@ def _function_index(graph):
     return catalog
 
 
+def _matches_dict_domain(item, domain):
+    if isinstance(item, (list, dict)) or not isinstance(domain, dict):
+        return False
+    if item in domain or item in domain.values():
+        return True
+    return any(
+        item in value and not _is_type_placeholder_list(value)
+        if isinstance(value, list) else _matches_dict_domain(item, value)
+        for value in domain.values()
+    )
+
+
 def _check_params(params, functions, *, strict_names=False):
-    definitions = [fn.get("parameters", {}) for fn in functions]
+    by_id = {fn["id"]: fn for fn in functions if "id" in fn}
+    if params and all(fid in by_id and isinstance(value, dict) for fid, value in params.items()):
+        for fid, values in params.items():
+            _check_param_values(values, [by_id[fid].get("parameters", {})], strict_names=strict_names)
+    else:
+        _check_param_values(params, [fn.get("parameters", {}) for fn in functions], strict_names=strict_names)
+
+
+def _check_param_values(params, definitions, *, strict_names):
     for key, value in params.items():
         domains = [fields[key] for fields in definitions if key in fields]
-        if strict_names and not domains:
-            raise ValueError(f"{key}: unknown parameter for referenced functions")
-        candidates = domains or [domain for fields in definitions for domain in fields.values()]
+        candidates = domains
+        if not domains:
+            if not strict_names:
+                candidates = [domain for fields in definitions for domain in fields.values()]
+            elif not (any(not fields for fields in definitions) or any(
+                isinstance(domain, list) and key in domain
+                for fields in definitions for domain in fields.values()
+            )):
+                raise ValueError(f"{key}: unknown parameter for referenced functions")
         enum_domains = [domain for domain in candidates
                         if isinstance(domain, list) and not _is_type_placeholder_list(domain)]
         values = value if isinstance(value, list) else [value]
@@ -107,9 +185,7 @@ def _check_params(params, functions, *, strict_names=False):
                 continue
             if any(item in domain for domain in enum_domains):
                 continue
-            if not isinstance(item, (list, dict)) and any(
-                isinstance(domain, dict) and (item in domain or item in domain.values()) for domain in candidates
-            ):
+            if any(_matches_dict_domain(item, domain) for domain in candidates):
                 continue
             if domains and len(enum_domains) == len(domains):
                 raise ValueError(f"{key}: unsupported enum value {item!r}")
@@ -119,25 +195,175 @@ def _check_params(params, functions, *, strict_names=False):
                 raise ValueError(f"{key}: free text must be ASCII")
 
 
-def generate_tasks(frozen_graph_path: Path, output_path: Path, call_model, *,
-                   count: int = 6, mode: str = "mixed",
+def parse_structures_spec(raw: Sequence[str] | dict[str, int] | None, *, count: int | None = None):
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        quota = dict(raw)
+        if any(type(n) is not int or n < 1 for n in quota.values()):
+            raise ValueError("Structure quotas must be positive integers")
+        names = list(quota)
+    else:
+        names = []
+        quota = {}
+        for part in ([raw] if isinstance(raw, str) else raw):
+            for token in part.split(","):
+                name, separator, value = token.strip().partition(":")
+                name = name.strip()
+                names.append(name)
+                if separator:
+                    if not re.fullmatch(r"[0-9]+", value.strip()) or int(value) < 1:
+                        raise ValueError("Structure quotas must be positive integers")
+                    if name in quota:
+                        raise ValueError(f"Duplicate quota for {name}")
+                    quota[name] = int(value)
+        if quota and len(names) != len(quota):
+            raise ValueError("Cannot mix quotas and bare structure names")
+    if (not names and not isinstance(raw, dict)) or any(name not in _STRUCTURES for name in names):
+        raise ValueError(f"Expected structure names from {_STRUCTURES}")
+    if (isinstance(raw, dict) or quota) and count is not None and sum(quota.values()) != count:
+        raise ValueError("Structure quota total must equal count")
+    return quota if isinstance(raw, dict) or quota else list(dict.fromkeys(names))
+
+
+def _generation_catalog(paths, *_):
+    # collect._load_collection_graph still passes the former mode and count.
+    catalog, regions, owners = {}, {}, {}
+    apps = []
+    cross_app = len(paths) > 1
+    for path in paths:
+        graph = json.loads(Path(path).read_text(encoding="utf-8"))
+        app = graph.get("app", "")
+        if cross_app:
+            base = Path(path).parent.name
+            if not base or base in apps:
+                base = app or base or "app"
+            app = base
+            suffix = 2
+            while app in apps:
+                app = f"{base}-{suffix}"
+                suffix += 1
+        apps.append(app)
+        prefix = f"{app}/" if cross_app else ""
+        regions.update({prefix + rid: region["name"] for rid, region in graph["regions"].items()})
+        for fid, fn in _function_index(graph).items():
+            key = prefix + fid
+            entry = fn.get("entry_region")
+            catalog[key] = {
+                "id": key, "name": fn.get("name", ""), "summary": fn.get("summary", ""),
+                "preconditions": fn["preconditions"], "parameters": fn.get("parameters", {}),
+                "entry_region": prefix + entry if entry else "",
+                "involved_regions": [prefix + rid for rid in fn.get("involved_regions", [])],
+            }
+            owners[key] = app
+    return apps, catalog, regions, owners
+
+
+def _plan(model, context, catalog, owners, shots, rules, *, limit):
+    groups = {}
+    for fid, fn in catalog.items():
+        group = groups.setdefault((owners[fid], fn["entry_region"]), [])
+        group.append({k: fn[k] for k in ("id", "name", "summary", "preconditions")})
+    function_groups = [{"app": app, "entry_region": rid, "functions": functions}
+                       for (app, rid), functions in groups.items()]
+
+    def validate(reply):
+        if not isinstance(reply.get("selected_functions"), list):
+            raise ValueError("selected_functions must be an array")
+        selected = _valid_ids(reply["selected_functions"], catalog)
+        if not selected:
+            raise ValueError("selected_functions must include known functions")
+        for scenario in reply["scenarios"]:
+            if (scenario.get("structure") not in _STRUCTURES
+                    or not all(isinstance(scenario.get(k), str) for k in ("theme", "handoff"))
+                    or not isinstance(scenario.get("candidate_functions"), list)):
+                raise ValueError("Invalid planned scenario")
+        candidates = [fid for scenario in reply["scenarios"] for fid in scenario["candidate_functions"]]
+        shortlist = _valid_ids([*selected, *candidates], catalog)[:limit]
+        if "apps" in context and any(len({owners[fid] for fid in ids}) < 2 for ids in (selected, shortlist)):
+            raise ValueError("Select functions from at least two apps within the candidate limit")
+        scenarios = [{**s, "candidate_functions": _valid_ids(s["candidate_functions"], shortlist)}
+                     for s in reply["scenarios"]]
+        return shortlist, scenarios
+
+    prompt = (
+        "为 count 条任务规划可在当前环境执行的业务场景，对照 env_summary、截图和功能 preconditions 选择功能。"
+        "wave1 选择无前置条件的核心创建或配置功能建立后续可用存量，wave2 利用已有存量并兼顾条件分支，"
+        "osworld 组合端到端业务操作，mixed 可混合单功能和组合任务。"
+        "根据结构、配额和操作数要求提出骨架，说明主题及操作之间的交接，列出候选功能 ID。"
+        f"将必需功能优先列入 selected_functions，最多 {limit} 个；下一阶段会展开其参数并生成指令。"
+    )
+    return model.ask("generate_plan", prompt + _STRUCTURE_RULES + rules, {**context, "function_groups": function_groups},
+                     _PLAN_SCHEMA, screenshots=shots, validate=validate)
+
+
+def generate_tasks(frozen_graph_path: Path | Sequence[Path], output_path: Path, call_model, *,
+                   count: int = 6, mode: str = "mixed", lang: str = "en",
                    env_screenshots: list[str | Path] = (),
-                   env_summary: list[dict] | dict | str | None = None) -> dict:
+                   env_summary: list[dict] | dict | str | None = None,
+                   structures: Sequence[str] | dict[str, int] | None = None,
+                   min_ops: int | None = None, max_ops: int | None = None) -> dict:
     if mode not in _MODES:
         raise ValueError(f"Unknown generation mode: {mode}")
+    if lang not in _LANGS:
+        raise ValueError(f"Unknown language mode: {lang}")
     if count < 0:
         raise ValueError("count must be non-negative")
-    graph = json.loads(Path(frozen_graph_path).read_text(encoding="utf-8"))
-    catalog = _function_index(graph)
-    regions = {rid: r["name"] for rid, r in graph["regions"].items()}
-    context = {"count": count, "mode": mode, "app": graph.get("app", ""),
-               "regions": regions, "functions": list(catalog.values())}
-    if env_summary:
+    structures = parse_structures_spec(structures, count=count)
+    for bound in (min_ops, max_ops):
+        if bound is not None and (type(bound) is not int or bound < 1):
+            raise ValueError("min_ops and max_ops must be positive integers")
+    if min_ops and max_ops and min_ops > max_ops:
+        raise ValueError("min_ops must not exceed max_ops")
+    if min_ops and min_ops > 1 and isinstance(structures, dict) and "single" in structures:
+        raise ValueError("single quota conflicts with min_ops > 1")
+    paths = [frozen_graph_path] if isinstance(frozen_graph_path, (Path, str)) else list(frozen_graph_path)
+    if not paths:
+        raise ValueError("Expected at least one frozen graph")
+    apps, catalog, regions, owners = _generation_catalog(paths)
+    cross_app = len(apps) > 1
+    identity = {"app": "+".join(apps)}
+    if cross_app:
+        identity["apps"] = apps
+    context = {"count": count, "mode": mode, "lang": lang, **identity}
+    if env_summary is not None:
         context["env_summary"] = env_summary
+    if structures is not None:
+        context["structure_quota" if isinstance(structures, dict) else "allowed_structures"] = structures
+    explicit_range = min_ops is not None or max_ops is not None
+    rules = _LANG_RULES[lang]
+    if cross_app:
+        rules += _CROSS_RULES
+    if explicit_range:
+        context["ops_range"] = {"min": min_ops, "max": max_ops}
+        rules += "按 ops_range 选择子操作数量，空边界表示不限。single 固定为一个操作。"
+        if (min_ops or 1) > 1 and "single" not in (structures or ()):
+            rules += "本批不生成 single。"
+    elif mode == "osworld":
+        rules += "每项组合 2 至 4 个操作，按业务关系选择 sequential、conjunctive、conditional 或 hierarchical。"
+    else:
+        rules += "single 使用 1 个功能，query 使用 1 至 3 个，hierarchical 使用 2 至 5 个，其余使用 2 至 4 个。"
     tasks = []
     if count:
         if not catalog:
             raise ValueError("Cannot ground a task in an empty function catalog")
+        # Keep the transport's stage field and expose the generation step to API callers.
+        model = _JsonModel(lambda request: call_model({**request, "step": request["stage"]}))
+        shots = [str(p) for p in env_screenshots]
+        limit = max(15, count * 5)
+        if cross_app or len(catalog) > limit:
+            selected, scenarios = _plan(model, context, catalog, owners, shots, rules, limit=limit)
+            catalog = {fid: catalog[fid] for fid in selected}
+            context["planned_scenarios"] = scenarios
+            scope_rule = (
+                "按 planned_scenarios 与给定结构约束成题，只使用展开的 functions 和 regions；"
+                "若某个规划骨架违反结构定义或条件分支要求，可在已展开的 functions 内修正场景。"
+            )
+        else:
+            scope_rule = "只使用给定的 functions 和 regions。"
+        referenced = {rid for fn in catalog.values() for rid in [fn["entry_region"], *fn["involved_regions"]]}
+        regions = {rid: name for rid, name in regions.items() if rid in referenced}
+        context.update(functions=list(catalog.values()), regions=regions)
         schema = _object(tasks={**_array(_TASK), "minItems": count, "maxItems": count})
 
         def validate(reply):
@@ -146,36 +372,80 @@ def generate_tasks(frozen_graph_path: Path, output_path: Path, call_model, *,
             for item in reply["tasks"]:
                 if not isinstance(item.get("instruction"), str) or not item["instruction"].strip():
                     raise ValueError("Expected a non-empty instruction")
-                if item.get("category", "single") not in _CATEGORIES:
-                    raise ValueError(f"Invalid task category: {item.get('category')!r}")
+                structure = item.get("structure")
+                if not isinstance(structure, str) or structure not in (structures or _STRUCTURES):
+                    raise ValueError(f"Invalid task structure: {structure!r}")
+                reason = item.get("coupling_reason")
+                if not isinstance(reason, str) or not reason.strip():
+                    raise ValueError("Expected a non-empty coupling_reason")
+                branch = item.get("expected_branch")
+                if structure in ("conditional", "hierarchical"):
+                    if branch not in ("then", "else"):
+                        raise ValueError(f"{structure} requires expected_branch to be 'then' or 'else'")
+                elif branch != "":
+                    raise ValueError(f"{structure} requires an empty expected_branch")
+                answer = item.get("expected_answer", "")
+                if structure == "query":
+                    if not isinstance(answer, str) or not answer.strip():
+                        raise ValueError("query requires a non-empty expected_answer")
+                elif answer != "":
+                    raise ValueError(f"{structure} requires an empty expected_answer")
                 if not isinstance(item.get("expected_params"), dict):
                     raise ValueError("expected_params must be an object")
                 if not all(isinstance(item.get(k), list) for k in ("functions", "target_regions")):
                     raise ValueError("functions and target_regions must be arrays")
                 operations = item["functions"]
                 refs = _valid_ids(operations, catalog)
-                if not refs:
-                    raise ValueError(f"No known functions for task: {item['instruction']}")
-                if mode == "osworld" and (not 2 <= len(operations) <= 4 or any(fid not in refs for fid in operations)):
+                if any(fid not in refs for fid in operations):
+                    raise ValueError("All operations must reference selected functions")
+                if any(not isinstance(rid, str) or rid not in regions for rid in item["target_regions"]):
+                    raise ValueError("target_regions must reference active regions")
+                operation_count = len(refs) if structure == "query" else len(operations)
+                if not explicit_range and mode == "osworld" and not 2 <= len(operations) <= 4:
                     raise ValueError("Expected 2 to 4 operations referencing known functions")
-                _check_params(item["expected_params"], [catalog[fid] for fid in refs], strict_names=mode == "osworld")
+                if structure == "single":
+                    if (min_ops or 1) > 1 and "single" not in (structures or ()):
+                        raise ValueError("single conflicts with min_ops")
+                    low, high = 1, 1
+                elif explicit_range:
+                    low, high = min_ops or 1, max_ops
+                elif structure == "query":
+                    low, high = 1, 3
+                else:
+                    low, high = 2, 5 if structure == "hierarchical" else 4
+                if operation_count < low or (high is not None and operation_count > high):
+                    raise ValueError(f"{structure} requires {low} to {high or 'unlimited'} known functions")
+                params = item["expected_params"]
+                if cross_app:
+                    if len({owners[fid] for fid in refs}) < 2:
+                        raise ValueError("Each task must use functions from at least two apps")
+                    if any(fid not in refs or not isinstance(values, dict) for fid, values in params.items()):
+                        raise ValueError("Group expected_params by referenced namespaced function ID")
+                _check_params(params, [catalog[fid] for fid in refs], strict_names=cross_app or mode == "osworld")
+            if isinstance(structures, dict) and Counter(item["structure"] for item in reply["tasks"]) != structures:
+                raise ValueError("Generated structures must match structure_quota")
             return reply["tasks"]
 
-        shots = [str(p) for p in env_screenshots]
-        items = _JsonModel(call_model).ask("generate", _PROMPTS[mode], context, schema,
-                                           screenshots=shots, validate=validate)
+        prompt = _PROMPTS[mode] + scope_rule + rules
+        items = model.ask("generate", prompt, context, schema, screenshots=shots, validate=validate)
         for item in items:
-            refs = item["functions"] if mode == "osworld" else _valid_ids(item["functions"], catalog)
-            category = item.get("category") or ("single" if len(refs) == 1 else "additive")
-            tasks.append({
+            structure = item["structure"]
+            task_fns = _valid_ids(item["functions"], catalog) if structure == "query" else list(item["functions"])
+            task = {
                 "id": f"g{len(tasks) + 1:04d}",
                 "instruction": item["instruction"],
-                "category": category,
-                "difficulty": "single" if len(refs) == 1 and category == "single" else "multi",
-                "functions": refs,
+                "structure": structure,
+                "coupling_reason": item["coupling_reason"],
+                "difficulty": "single" if structure in ("single", "query") and len(task_fns) == 1 else "multi",
+                "functions": task_fns,
                 "target_regions": _valid_ids(item["target_regions"], regions),
                 "expected_params": item["expected_params"],
-            })
-    result = {"app": context["app"], "mode": mode, "tasks": tasks}
+            }
+            if item["expected_branch"]:
+                task["expected_branch"] = item["expected_branch"]
+            if item.get("expected_answer"):
+                task["expected_answer"] = item["expected_answer"]
+            tasks.append(task)
+    result = {**identity, "mode": mode, "tasks": tasks}
     _write_json(output_path, result)
     return result

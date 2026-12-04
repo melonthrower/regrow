@@ -12,9 +12,6 @@ from .prompts import (_KNOWLEDGE, _STRING, _array, _compact, _normalize_object, 
 from .tree import render_skeleton_tree
 
 _IDS = _array(_STRING)
-_SURFACE_TYPES = ["main_view", "nav_bar", "sidebar", "modal_dialog", "popup_menu", "panel", "toolbar", "other"]
-_SIGNATURE_ITEM = _object(id=_STRING, surface_type={"type": "string", "enum": _SURFACE_TYPES}, landmarks=_IDS)
-_SIGNATURES = _object(regions=_array(_SIGNATURE_ITEM))
 _TYPE_PLACEHOLDERS = {
     "文本", "自由文本", "字符串", "text", "string", "str",
     "数字", "整数", "数值", "number", "integer", "int",
@@ -31,11 +28,6 @@ _MAP_PROMPT = (
     "rewrites 以保留的 ID 压缩逐步观察日志，写出单个可复用操作的用法。结合合并前各条记录，"
     "恢复被后续步骤覆盖的参数及选项。若控件含有 task_answers，将其中发现的具体选项、参数或条件纳入该控件的 rewrites 条目。"
     "每条改写保留完整参数和必要条件，未变化的值照录；无需修改时返回空数组。")
-_SIGNATURE_PROMPT = (
-    "结合全局骨架树和本批区块的控件及其视觉特征，为本批每个区块生成可用于单张截图识别的语义签名。"
-    "沿用区块 ID，按界面角色从 Schema 中选择 surface_type，并在 landmarks 中提供 2 至 4 个简短、稳定的线索。"
-    "用固定标题、独特控件或布局特征区分视觉或功能相近的区块，例如区分含 Add 的常规视图与同时显示 Done 和删除入口的编辑状态。"
-    "选取有证据支持、可从截图观察的线索，省略具体条目名称、实时数值和其他会随实例变化的内容。")
 _REDUCE_PROMPT = (
     "结合全局骨架树与当前分块的区块、控件及实际访问边，提炼 entry_region 位于 entry_regions 内的可复用单元功能。"
     "原子操作以发起业务流程的主内容区为 entry_region；辅助填写的弹窗和下拉菜单归入同一功能，"
@@ -238,21 +230,6 @@ def consolidate_graph(graph_path: Path, output_path: Path, call_model, *,
 
     visible = {rid: r for rid, r in regions.items() if not r["external"]}
     skeleton = render_skeleton_tree({"regions": visible, "controls": controls})
-    visible_ids = list(visible)
-    for start in range(0, len(visible_ids), 25):
-        batch = visible_ids[start:start + 25]
-        context = {"skeleton": skeleton, "regions": [
-            _region_detail(rid, regions[rid], controls, features=True) for rid in batch
-        ]}
-        reply = model.ask("consolidate_signatures", _SIGNATURE_PROMPT, context, _SIGNATURES)
-        signatures = {item["id"]: item for item in _normalize_object(reply, _SIGNATURES)["regions"]}
-        for rid in batch:
-            signature = signatures.get(rid, {})
-            surface_type = signature.get("surface_type")
-            landmarks = dict.fromkeys(mark.strip() for mark in signature.get("landmarks", []) if mark.strip())
-            regions[rid]["surface_type"] = surface_type if surface_type in _SURFACE_TYPES else "other"
-            regions[rid]["landmarks"] = list(landmarks)[:4]
-
     entry_regions = _valid_ids(graph.get("entry_regions", []), visible)
     app_entry_regions = [
         {"id": rid, "name": visible[rid].get("name", ""), "role": visible[rid].get("role", "")}

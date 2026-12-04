@@ -22,6 +22,7 @@ from .tree import (
 _RID_PREFIX = re.compile(r"^(r\d{4})(?:\b|\s)")
 _MAX_EXTERNAL_RETURN_ATTEMPTS = 5
 _MAX_AUDIT_TASKS = 10
+_ANDROID_PICKER_PACKAGES = frozenset({"com.android.documentsui", "com.google.android.documentsui"})
 _UNCONFIRMED_ANDROID_RETURN = "Android 前台仍是 "
 _REPEATED_EXTERNAL_CLICK = (
     "此点击会在当前条件下重复已经两次离开应用且未回答原问题的同一操作。"
@@ -248,7 +249,7 @@ class TraversalLoop:
                  screenshot_fn, execute_action_fn, max_calls: int = 50, max_task_attempts: int = 10,
                  anchor_check_fn=None, max_gap_audits: int | None = None, enable_local_audit: bool = False,
                  scope: str = "", android: bool = False, pointer_limits_fn=None,
-                 target_package: str | None = None, recovery_capture_fn=None):
+                 target_package: str | None = None, recovery_capture_fn=None, focus_dialog_fn=None):
         self.work_dir = Path(work_dir)
         self.store = GraphStore(self.work_dir / "graph.json")
         self.store.data.setdefault("external_overlay", False)
@@ -272,6 +273,9 @@ class TraversalLoop:
         self.pointer_limits_fn = pointer_limits_fn
         self.target_package = target_package if android else None
         self.recovery_capture_fn = recovery_capture_fn
+        self.focus_dialog_fn = None if android else focus_dialog_fn
+        self._unchanged_desktop_actions = 0
+        self._has_saved_regions = bool(self.store.data["regions"])
         self.call_model = call_model
         self.screenshot_fn = screenshot_fn
         self.execute_action_fn = execute_action_fn
@@ -324,7 +328,7 @@ class TraversalLoop:
             pass
         relation = "unknown"
         if isinstance(resumed, str) and resumed and resumed == focused:
-            relation = "target" if resumed == self.target_package else "other"
+            relation = "target" if resumed == self.target_package or resumed in _ANDROID_PICKER_PACKAGES else "other"
         return {"target_package": self.target_package, "resumed_package": resumed,
                 "focused_package": focused, "relation": relation}
 
@@ -344,7 +348,7 @@ class TraversalLoop:
         self._call_seq += 1
         stage = request["stage"]
         path = self.work_dir / "calls" / f"{self._call_seq:04d}_{stage}.json"
-        # Reserve the call on disk before dispatch. An interrupted attempt still consumes budget.
+        # Reserve the model call on disk before dispatch, including any transport retries.
         entry = {**request, "started_at": datetime.now(timezone.utc).isoformat(), "status": "pending", "raw": None}
         self._write_atomic(path, entry)
         self.calls_used += 1
@@ -378,6 +382,9 @@ class TraversalLoop:
             context += "\nAndroid 外部恢复，本次末张原图的系统前台记录：" + json.dumps(foreground, ensure_ascii=False)
             context += ("。relation=other 表示仍在其它应用，回到该应用的另一个页面也仍须继续返回目标；"
                         "target 时还需看是否有临时窗口遮挡，unknown 时只依据当前可见证据。")
+            if (stage == "act" and foreground["relation"] == "target"
+                    and foreground["resumed_package"] in _ANDROID_PICKER_PACKAGES):
+                context += "若截图显示目标应用调起的系统文件或目录选择器，填 action=none 结束外部恢复，继续识别选择器。"
         if self.pointer_limits_fn and stage in ("act", "propose_tasks"):
             limits = self.pointer_limits_fn(screenshots[0])
         req = build_request(stage, context=context, screenshots=screenshots, app_name=self.app_name,
@@ -915,6 +922,23 @@ class TraversalLoop:
 
         if trace is not None and (dest_region := dest_rid or upd["dest_region"].strip()):
             trace["dest_region"] = dest_region
+        dialog_focused = False
+        if self.focus_dialog_fn is not None and not already_executed:
+            if change != "external" and not recovering and act["action"] != "wait" and _visually_unchanged(effect):
+                self._unchanged_desktop_actions += 1
+                if self._unchanged_desktop_actions == 2:
+                    self._unchanged_desktop_actions = 0
+                    with suppress(Exception):
+                        dialog_focused = bool(self.focus_dialog_fn())
+                    if trace is not None:
+                        trace["background_dialog_focused"] = dialog_focused
+            else:
+                self._unchanged_desktop_actions = 0
+        if dialog_focused:
+            # Window activation is separate from the action just settled. Inspect it on the next step.
+            self._last_open_edge = None
+            data["visible_regions"] = []
+            data["consecutive_stalled_tasks"] = 0
         primary = dest_rid or (data["visible_regions"][0] if data["visible_regions"] else src_rid)
         if (task is not None and task_done
                 and (nav_dist_before == 0 or src_rid == task["region_id"] or task.get("attempts", 0) > 0)):
@@ -922,7 +946,7 @@ class TraversalLoop:
             data["active_task_id"] = None
             data["consecutive_stalled_tasks"] = 0
         result = {"status": "step_done", "region": primary, "visible_regions": data["visible_regions"]}
-        if task is not None and task["status"] == "pending" and nav_dist_before == 0:
+        if not dialog_focused and task is not None and task["status"] == "pending" and nav_dist_before == 0:
             history = task["history"]
             if len(history) >= 3 and all(
                 h.get("no_change") is True and h.get("nav_dist_before", 0) == 0 for h in history[-3:]
@@ -1019,10 +1043,20 @@ class TraversalLoop:
             return {"status": "task_skipped", "task": "", "error": err, "calls_used": self.calls_used}
         return self._execute_and_settle(tid="", act_focus="", act=act, frame=frame, trace=trace)
 
-    def step(self) -> dict:
+    def step(self, *, refresh_saved_visibility: bool = False) -> dict:
         calls_before = self.calls_used
-        trace = {"status": "exception", "vis_before": list(self.store.data["visible_regions"])}
+        data = self.store.data
+        saved_visibility = list(data["visible_regions"])
+        trace = {"status": "exception", "vis_before": saved_visibility}
+        refresh = refresh_saved_visibility and self._has_saved_regions
+        self._has_saved_regions = False
         try:
+            if (refresh and saved_visibility and not self.lock_path.exists()
+                    and set(saved_visibility).isdisjoint(data["entry_regions"])):
+                # The saved view may belong to a previous emulator session.
+                trace["visibility_refreshed"] = True
+                data["visible_regions"] = []
+                self.store.save()
             result = self._step(trace)
         except Exception as exc:
             trace["error"] = exc
@@ -1437,7 +1471,7 @@ class TraversalLoop:
             "external_return_failed", "budget_exhausted", "paused_window_unresponsive",
         }
         for _ in range(max_steps):
-            result = self.step()
+            result = self.step(refresh_saved_visibility=True)
             results.append(result)
             if result["status"] in stop or self.calls_used >= self.max_calls:
                 break

@@ -1,17 +1,18 @@
-"""Collect screenshot-grounded desktop actions with multi-source guidance from a frozen graph."""
+"""Collect screenshot-grounded platform actions with guidance from a frozen graph."""
 import json
 import re
 from collections.abc import Sequence
 from pathlib import Path
 
+from jsonschema import Draft7Validator
+
+from regrow.runtime.qwen_actions import argument_schema, mobile_commands
+
 from .consolidate import _IDS, _JsonModel, _region_detail, _valid_ids, _write_json
 from .generate import _function_index, _generation_catalog
-from .prompts import (ANDROID_ACTIONS, DESKTOP_ACTIONS, SCHEMAS, _STRING, _array, _normalize_action,
-                      _normalize_object, _object, _read_json)
+from .prompts import _STRING, _array, _object, _read_json
 from .tree import find_region_path, render_skeleton_tree
 
-_ACTION_FIELDS = {key: field for key, field in SCHEMAS["act"]["properties"].items()
-                  if key not in ("control_id", "reason")}
 _GOAL = _object(id=_STRING, target_region=_STRING, goal=_STRING, done_signal=_STRING)
 _PLAN_SCHEMA = _object(visible_regions=_IDS, goals=_array(_GOAL))
 _VERIFY_SCHEMA = _object(verified={"type": "boolean"}, reason=_STRING)
@@ -25,21 +26,32 @@ _VERIFY_PROMPT = (
     "并用最后一张截图确认业务目标已达成。expected_params 仅作辅助参考，不得因指令未要求的交互方式（如键盘输入/表盘选择）或未命中分支的参数而判失败。"
     "只有整组截图支持指令要求的所有目标参数且终帧确认结果时才返回 verified=true。证据不足或目标未达成时返回 verified=false，并简述原因。"
 )
-_SCHEMA = _object(
-    status={"type": "string", "enum": ["continue", "done", "failed"]},
-    prev_step_effective={"type": "boolean"},
-    visible_regions=_IDS,
-    active_goal=_STRING,
-    reason=_STRING,
-    think=_STRING,
-    answer=_STRING,
-    **_ACTION_FIELDS,
-)
-_SWITCH_APP_PROMPT = (
-    '当 navigation.status == "switch_app" 且当前画面尚未进入目标应用时，Android 使用 action="open"、text 填目标应用名，一步打开或切换应用；'
-    '桌面端通过 Dock、应用启动器或 Alt+Tab 切换。'
-    '若画面没有已知应用区块（如系统桌面或应用抽屉），visible_regions 直接填 []，不要强行匹配。'
-)
+_ACTION_VALIDATORS = {platform: Draft7Validator(argument_schema(platform))
+                      for platform in ("android", "desktop")}
+
+
+def _step_schema(platform: str) -> dict:
+    actions = _ACTION_VALIDATORS[platform].schema["anyOf"]
+    return _object(
+        status={"type": "string", "enum": ["continue", "done", "failed"]},
+        prev_step_effective={"type": "boolean"}, visible_regions=_IDS,
+        active_goal=_STRING, reason=_STRING, think=_STRING, answer=_STRING, target=_STRING,
+        action={"type": "object", "anyOf": [*actions, {"maxProperties": 0}]},
+    )
+
+
+_PLATFORM_PROMPTS = {
+    "android": (
+        '使用 mobile_use。点击用 click，长按用 long_press，滑动用 swipe。key 的 text 填单个 Android 键名。'
+        '当 navigation.status == "switch_app" 时，用 open，text 填目标应用名。'
+    ),
+    "desktop": (
+        '使用 computer_use。key 的 keys 按顺序列出需要一起按的键。'
+        'scroll 和 hscroll 的 pixels 填带方向的滚轮格数。'
+        '当 navigation.status == "switch_app" 时，通过 Dock、应用启动器或 Alt+Tab 切换窗口。'
+    ),
+}
+_NO_KNOWN_REGION = '若画面没有已知应用区块，visible_regions 填 []。'
 _PLAN_PROMPT = (
     "观察首屏真实截图并结合业务指令、目标参数、功能前置条件、全局区块骨架树及控件用法，"
     "先识别首屏画面中所有可见且未被模态弹窗遮挡的可交互区块 ID 填入 visible_regions；"
@@ -48,7 +60,7 @@ _PLAN_PROMPT = (
     "在信息页读取关键数值、或在功能页完成状态变更），done_signal 描述截图中可直接核验的完成标志。"
     "若首屏画面已满足某项前置状态或可直接判定条件分支，直接剪除无需执行的冗余分支；"
     "不要把点击导航栏/标签页/菜单的跨区块切页动作单独拆成检查点，跨区路径由图导航自动提供。"
-) + _SWITCH_APP_PROMPT
+) + _NO_KNOWN_REGION
 _PROMPT = (
     "在当前真实界面完成给定业务指令。单图是当前画面；双图时图1是上一步动作前，图2是当前最新画面。"
     "双图时先对比图1与图2核实上一步动作是否产生了预期的界面或状态推进（如数值或选项变化、输入框出现光标聚焦、页面或目录跳转、剪贴板/保存快捷键已送达），"
@@ -67,9 +79,10 @@ _PROMPT = (
     "- think（纯屏幕视角推理）：站在仅可见用户指令与当前屏幕的视角，用一两句话说明当前可见界面状态、"
     "已确认的关键业务事实及本步操作意图；严禁在 think 中提及图1/图2、前后对比、prev_step_effective、"
     "navigation、检查点编号或 r000x/c000x/f000x/g1 编号。\n"
-    "status=continue 时返回一个当前平台的 Qwen3-VL 动作，target 写可辨认的操作目标；coordinate 使用原图像素 [x,y]，"
-    "key 提供 keys，type 使用 ASCII 文本，scroll 填非零 pixels（负数向下、正数向上），hscroll 填非零 pixels（负数向左、正数向右）。未用字段填 []、空字符串或 0。"
-) + _SWITCH_APP_PROMPT
+    "status=continue 时，action 填本次 Schema 中一个当前平台的动作及其参数，target 写可辨认的操作目标。"
+    "坐标使用原图像素，向文字框输入前先聚焦，type 使用 ASCII 文本。导航记录用于指认控件和路径，执行以当前动作 Schema 为准。"
+    "status=done 或 failed 时，action 填 {}。"
+) + _NO_KNOWN_REGION
 
 
 def _control_detail(rid: str, region: dict, controls: dict) -> dict:
@@ -197,6 +210,15 @@ def has_privileged_think_leak(text: str) -> bool:
     return bool(_THINK_LEAK_RE.search(text))
 
 
+def validate_collection_action(action: dict, platform: str) -> None:
+    if not _ACTION_VALIDATORS[platform].is_valid(action):
+        raise ValueError("action 必须匹配本次平台 Schema 中的动作和参数")
+    if platform == "android" and action["action"] == "key":
+        mobile_commands(action)  # Validate the key name with the same converter used for execution.
+    if action["action"] == "open" and not action["text"].strip():
+        raise ValueError("open 需要非空应用名")
+
+
 def _parse_step(data: dict, platform: str) -> dict:
     if data.get("status") not in ("continue", "done", "failed"):
         raise ValueError("status 必须是 continue、done 或 failed")
@@ -212,16 +234,9 @@ def _parse_step(data: dict, platform: str) -> dict:
     answer = data.get("answer", "")
     if not isinstance(answer, str):
         raise ValueError("answer 必须是字符串")
-    data = {**data, "answer": answer}
     if data["status"] == "continue":
-        action = _normalize_object(data, _object(**_ACTION_FIELDS))
-        if platform == "desktop" and action["action"] == "open":
-            raise ValueError("桌面端不支持 open，请改用桌面 UI 动作，通过 Dock、应用启动器或 Alt+Tab 切换")
-        error = _normalize_action(action, data.get("keys"), ANDROID_ACTIONS if platform == "android" else DESKTOP_ACTIONS)
-        if error or action["action"] == "none":
-            raise ValueError(error or "continue 需要可执行动作")
-        return {**data, "action": action}
-    return data
+        validate_collection_action(data.get("action"), platform)
+    return {**data, "answer": answer}
 
 
 def _select_verification_frames(steps: list[dict], final_frame: Path, max_frames: int = 6) -> list[Path]:
@@ -332,9 +347,8 @@ def run_collection(frozen_graph_path: Path | Sequence[Path], task_item: dict, ou
         "functions": [catalog[fid] for fid in _valid_ids(task_item.get("functions", []), catalog)],
     }
     model = _JsonModel(call_model)
-    step_schema = _SCHEMA
-    if platform == "android":
-        step_schema = _object(**{**_SCHEMA["properties"], "action": {"type": "string", "enum": list(ANDROID_ACTIONS)}})
+    step_schema = _step_schema(platform)
+    step_prompt = _PROMPT + _PLATFORM_PROMPTS[platform]
     history: list[dict] = []
     plan: list[dict] = []
     steps: list[dict] = []
@@ -395,7 +409,7 @@ def run_collection(frozen_graph_path: Path | Sequence[Path], task_item: dict, ou
                 "last_steps": history,
             }
             screenshots = [str(prev_before), str(before)] if prev_before is not None else [str(before)]
-            reply = model.ask("collect", _PROMPT, observation, step_schema,
+            reply = model.ask("collect", step_prompt, observation, step_schema,
                               screenshots=screenshots, validate=lambda data: _parse_step(data, platform))
 
             visible = _valid_ids(reply["visible_regions"], regions)
@@ -437,11 +451,12 @@ def run_collection(frozen_graph_path: Path | Sequence[Path], task_item: dict, ou
             else:
                 consecutive_waits = 0
             record["action"] = action
+            record["target"] = reply.get("target", "")
             receipt = record["receipt"] = execute_action_fn(action)
             exit_code = receipt.get("exit_code", 0)
             previous = {
-                "step": step, "action": action["action"], "coordinate": action["coordinate"],
-                "target": action["target"], "active_goal": active_goal_id, "reason": reply["reason"],
+                "step": step, **action, "target": record["target"],
+                "active_goal": active_goal_id, "reason": reply["reason"],
             }
             history.append(previous)
             prev_before = before
@@ -475,6 +490,7 @@ def run_collection(frozen_graph_path: Path | Sequence[Path], task_item: dict, ou
                 step[field] = str(Path(step[field]).relative_to(output.parent))
     result = {
         "platform": platform,
+        "action_format": "qwen3vl",
         "task": task_item,
         "status": status,
         "reason": reason,

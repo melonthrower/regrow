@@ -12,6 +12,8 @@ import time
 import requests
 from PIL import Image, ImageChops
 
+from regrow.runtime.qwen_actions import desktop_commands, mobile_commands
+
 from .prompts import ANDROID_ACTIONS, android_swipe_points
 
 _POINTER_COMMANDS = {
@@ -162,10 +164,19 @@ if dialogs and all(int(wid, 16) != active for wid in dialogs):
         else:
             raise ValueError(f"Unsupported action: {kind!r}")
 
+        point = action.get("coordinate") if kind in (*_POINTER_COMMANDS, "scroll", "hscroll", "type") else None
+        return self._run_pyautogui(code, point)
+
+    def execute_qwen(self, action: dict) -> dict:
+        if action["action"] == "wait":
+            time.sleep(action["time"])
+            return {"exit_code": 0}
+        return self._run_pyautogui("; ".join(desktop_commands(action)), action.get("coordinate"))
+
+    def _run_pyautogui(self, code: str, point: list[int] | None) -> dict:
         if not self.failsafe:
             code = "pyautogui.FAILSAFE = False; " + code
-        point = action.get("coordinate") or []
-        if kind in (*_POINTER_COMMANDS, "scroll", "hscroll", "type") and len(point) == 2:
+        if point and len(point) == 2:
             x, y = map(int, point)
             # Recheck in the executing process in case the display changed since capture.
             guard = (f"if not pyautogui.onScreen({x}, {y}): raise ValueError('target outside desktop')\n")
@@ -282,16 +293,7 @@ class AndroidAdapter:
         if kind not in ANDROID_ACTIONS:
             return {"exit_code": 1, "error": f"unsupported_android_action: {kind}"}
         if kind == "open":
-            text = action["text"].strip()
-            pkg = self._APP_PACKAGES.get(re.sub(r"[\s_-]+", "", text.casefold()))
-            if not pkg and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+", text):
-                pkg = text
-            if not pkg:
-                return {"exit_code": 1, "error": f"unknown_android_app: {text}"}
-            proc = subprocess.run([*self._adb, "shell", "monkey", "-p", pkg, "-c", "android.intent.category.LAUNCHER", "1"],
-                                  capture_output=True, text=True)
-            time.sleep(self.action_wait)
-            return {"exit_code": proc.returncode, "error": proc.stderr.strip(), "package": pkg}
+            return self._open_app(action["text"])
         if kind in ("left_click", "double_click", "right_click"):
             x, y = map(str, map(int, point))
             if kind == "right_click":
@@ -324,10 +326,32 @@ class AndroidAdapter:
         else:
             raise ValueError(f"Unsupported action: {kind!r}")
 
+        return self._run_adb([["shell", "input", *command] for command in commands],
+                             double_click=kind == "double_click")
+
+    def execute_qwen(self, action: dict) -> dict:
+        if action["action"] == "wait":
+            time.sleep(action["time"])
+            return {"exit_code": 0}
+        if action["action"] == "open":
+            return self._open_app(action["text"])
+        return self._run_adb(mobile_commands(action))
+
+    def _open_app(self, name: str) -> dict:
+        text = name.strip()
+        package = self._APP_PACKAGES.get(re.sub(r"[\s_-]+", "", text.casefold()))
+        if not package and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+", text):
+            package = text
+        if not package:
+            return {"exit_code": 1, "error": f"unknown_android_app: {text}"}
+        receipt = self._run_adb([["shell", "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER", "1"]])
+        return {**receipt, "package": package}
+
+    def _run_adb(self, commands: list[list[str]], *, double_click: bool = False) -> dict:
         for index, command in enumerate(commands):
-            if index and kind == "double_click":
+            if index and double_click:
                 time.sleep(0.1)
-            proc = subprocess.run([*self._adb, "shell", "input", *command], capture_output=True, text=True)
+            proc = subprocess.run([*self._adb, *command], capture_output=True, text=True)
             if proc.returncode:
                 break
         time.sleep(self.action_wait)

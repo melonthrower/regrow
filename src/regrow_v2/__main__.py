@@ -117,7 +117,7 @@ def main() -> None:
         if task is None:
             parser.error(f"Unknown task ID: {args.task_id}")
         result = run_collection(args.graphs, task, args.out_dir, platform=platform, call_model=LunaAdapter(),
-                                screenshot_fn=adapter.screenshot, execute_action_fn=adapter.execute,
+                                screenshot_fn=adapter.screenshot, execute_action_fn=adapter.execute_qwen,
                                 max_steps=args.max_steps, verify_outcome=args.verify_outcome)
         print(json.dumps({k: result[k] for k in ("status", "reason", "calls_used", "steps_executed")},
                          ensure_ascii=False))

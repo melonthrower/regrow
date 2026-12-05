@@ -11,8 +11,8 @@ from PIL import Image
 
 from regrow.runtime.qwen_actions import argument_schema
 from regrow_v2.__main__ import main
-from regrow_v2.adapter import AndroidAdapter
-from regrow_v2.collect import _PROMPT, _SCHEMA, _load_collection_graph, _parse_step, _select_verification_frames, run_collection
+from regrow_v2.adapter import AndroidAdapter, DesktopAdapter
+from regrow_v2.collect import _PROMPT, _load_collection_graph, _parse_step, _select_verification_frames, _step_schema, run_collection
 from regrow_v2.consolidate import _JsonModel
 from regrow_v2.export_qwen3vl import convert_trajectory, export_qwen3vl
 from regrow_v2.generate import _check_params, extract_env_summary, generate_tasks, parse_structures_spec
@@ -364,8 +364,8 @@ def test_collector_uses_reported_visibility_and_passes_failure_to_next_step(tmp_
         status, visible = next(replies)
         return {"status": status, "visible_regions": visible, "active_goal": "g1",
                 "prev_step_effective": True, "reason": "Save the change",
-                "think": "The change can be saved here.", "action": "left_click",
-                "coordinate": [5, 5], "target": "Open"}
+                "think": "The change can be saved here.", "target": "Open",
+                "action": {"action": "click", "coordinate": [5, 5]} if status == "continue" else {}}
 
     def screenshot(path):
         Image.new("L", (20, 20), 255 if "after" in path.name else 0).save(path)
@@ -405,9 +405,11 @@ def test_collector_records_model_ineffectiveness_before_dispatch(task_graph, tmp
         observations.append(json.JSONDecoder().raw_decode(request["user_prompt"])[0])
         step = len(observations)
         assert len(request["screenshots"]) == (1 if step == 1 else 2)
-        return {"status": last_reply if step == 5 else "continue", "prev_step_effective": step == 1,
+        status = last_reply if step == 5 else "continue"
+        return {"status": status, "prev_step_effective": step == 1,
                 "visible_regions": ["alarms"], "active_goal": "g1", "reason": "The alarm list is visible.",
-                "think": "The alarm list is visible.", "action": "left_click", "coordinate": [5, 5]}
+                "think": "The alarm list is visible.",
+                "action": {"action": "left_click", "coordinate": [5, 5]} if status == "continue" else {}}
 
     def screenshot(path):
         Image.new("L", (20, 20)).save(path)
@@ -440,7 +442,8 @@ def test_collector_retries_invalid_think(think):
         _parse_step(invalid, "desktop")
     call_model = Mock(side_effect=[invalid, reply])
     model = _JsonModel(call_model)
-    assert model.ask("collect", _PROMPT, {}, _SCHEMA, validate=lambda data: _parse_step(data, "desktop")) == {
+    assert model.ask("collect", _PROMPT, {}, _step_schema("desktop"),
+                     validate=lambda data: _parse_step(data, "desktop")) == {
         **reply, "answer": "",
     }
     assert model.calls_used == 2
@@ -596,12 +599,64 @@ def test_android_open_uses_launcher(monkeypatch, name, package):
 
 def test_collect_open_rejects_empty_app_and_desktop():
     step = dict(status="continue", prev_step_effective=True, visible_regions=[], active_goal="g1",
-                reason="", think="Open the app.", action="open")
-    for text in (" \t", None, 123):
-        with pytest.raises(ValueError, match="非空应用名"):
-            _parse_step({**step, "text": text}, "android")
-    with pytest.raises(ValueError, match="桌面 UI 动作"):
-        _parse_step({**step, "text": "Markor"}, "desktop")
+                reason="", think="Open the app.")
+    with pytest.raises(ValueError, match="非空应用名"):
+        _parse_step({**step, "action": {"action": "open", "text": " \t"}}, "android")
+    for platform, text in (("android", None), ("android", 123), ("desktop", "Markor")):
+        with pytest.raises(ValueError, match="平台 Schema"):
+            _parse_step({**step, "action": {"action": "open", "text": text}}, platform)
+
+
+@pytest.mark.parametrize("platform", ["android", "desktop"])
+def test_collection_round_trips_only_its_platform_actions(task_graph, tmp_path, monkeypatch, platform):
+    graph, _ = task_graph
+    common = {"active_goal": "g1", "visible_regions": ["alarms"], "prev_step_effective": True,
+              "reason": "Select the existing name", "think": "Replace the existing name."}
+    if platform == "android":
+        invalid = {"action": "key", "keys": ["CTRL", "A"]}
+        action = {"action": "long_press", "coordinate": [8, 10], "time": 0.7}
+        dispatch = Mock(return_value=Mock(returncode=0, stderr=""))
+        monkeypatch.setattr("regrow_v2.adapter.subprocess.run", dispatch)
+        adapter = AndroidAdapter("offline", action_wait=0)
+        with pytest.raises(ValueError, match="Invalid Android key name"):
+            _parse_step({**common, "status": "continue", "action": {"action": "key", "text": "Ctrl+A"}}, platform)
+    else:
+        invalid = {"action": "long_press", "coordinate": [8, 10], "time": 0.7}
+        action = {"action": "key", "keys": ["ctrl", "a"]}
+        dispatch = Mock(return_value=Mock(json=Mock(return_value={"returncode": 0})))
+        monkeypatch.setattr("regrow_v2.adapter.requests.post", dispatch)
+        adapter = DesktopAdapter("http://offline", action_wait=0)
+
+    model = Mock(side_effect=[
+        {"visible_regions": ["alarms"], "goals": [
+            {"id": "g1", "target_region": "alarms", "goal": "Select the name", "done_signal": "Selected"}]},
+        {**common, "status": "continue", "action": invalid},
+        {**common, "status": "continue", "action": action},
+        {**common, "status": "done", "action": {}},
+        {"verified": True, "reason": "The name is selected."},
+    ])
+    result = run_collection(graph, {"instruction": "Select the alarm name"}, tmp_path / "run",
+                            platform=platform, call_model=model,
+                            screenshot_fn=lambda path: Image.new("RGB", (20, 20)).save(path),
+                            execute_action_fn=adapter.execute_qwen, verify_outcome=True)
+    assert result["status"] == "done", result["reason"]
+    assert result["action_format"] == "qwen3vl"
+    assert result["steps"][0]["action"] == action
+    request = model.call_args_list[1].args[0]
+    schema = request["schema"]["properties"]["action"]
+    assert schema["anyOf"][:-1] == argument_schema(platform)["anyOf"]
+    assert not jsonschema.Draft7Validator(schema).is_valid(invalid)
+    assert "平台 Schema" in model.call_args_list[2].args[0]["user_prompt"]
+    assert dispatch.call_count == 1
+    if platform == "android":
+        assert dispatch.call_args.args[0] == ["adb", "-s", "offline", "shell", "input", "swipe",
+                                             "8", "10", "8", "10", "700"]
+    else:
+        assert "pyautogui.hotkey('ctrl', 'a')" in dispatch.call_args.kwargs["json"]["command"][-1]
+    sample, = convert_trajectory(tmp_path / "run" / "trajectory.json")[0]
+    payload, = re.findall(r"<tool_call>\n(.*?)\n</tool_call>", sample["messages"][2]["content"])
+    assert json.loads(payload) == {"name": "mobile_use" if platform == "android" else "computer_use",
+                                   "arguments": action}
 
 
 def test_android_exports_exact_mobile_operations_from_another_cwd(tmp_path, monkeypatch):
@@ -961,14 +1016,17 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
             return {"visible_regions": [writer], "goals": goals}
         observations.append(observation)
         visible, goal, target = next(responses)
-        assert ("open" in request["schema"]["properties"]["action"]["enum"]) == (platform == "android")
-        if platform == "android" and target == "Mail Client":
-            return {"status": "continue", "active_goal": goal, "visible_regions": visible,
-                    "prev_step_effective": True, "reason": "", "think": "Open Mail Client.",
-                    "action": "open", "text": target, "coordinate": [5, 5], "keys": ["HOME"], "pixels": 100}
+        assert request["schema"]["properties"]["action"]["anyOf"][:-1] == argument_schema(platform)["anyOf"]
+        action = {}
+        if target:
+            if platform == "android":
+                action = ({"action": "open", "text": target} if target == "Mail Client" else
+                          {"action": "click", "coordinate": [5, 5]})
+            else:
+                action = {"action": "left_click", "coordinate": [5, 5]}
         return {"status": "continue" if target else "done", "active_goal": goal, "visible_regions": visible,
-                "prev_step_effective": True, "action": "left_click", "target": target or "",
-                "coordinate": [5, 5], "reason": "", "think": f"Select {target}." if target else "Mail sent."}
+                "prev_step_effective": True, "action": action, "target": target or "",
+                "reason": "", "think": f"Select {target}." if target else "Mail sent."}
 
     def screenshot(path):
         Image.new("L", (20, 20), 255 if "after" in path.name else 0).save(path)
@@ -980,7 +1038,7 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
     assert result["verification"]["verified"]
     assert result["steps_executed"] == 3 + len(switch_steps) and result["steps"][0]["current_region"] == writer
     if platform == "android":
-        execute.assert_any_call({"action": "open", "text": "Mail Client", "coordinate": [], "keys": [], "pixels": 0, "target": ""})
+        execute.assert_any_call({"action": "open", "text": "Mail Client"})
     assert observations[0]["navigation"] == "already_visible"
     assert all("Text Editor [writer]" in obs["skeleton"] and "Mail Client [mail]" in obs["skeleton"]
                for obs in observations)
@@ -1034,7 +1092,8 @@ def test_collect_cli_forwards_graphs_in_order(tmp_path, monkeypatch):
     tasks.write_text(json.dumps({"tasks": [task]}))
     collect = Mock(return_value={"status": "done", "reason": "", "calls_used": 0, "steps_executed": 0})
     monkeypatch.setattr("regrow_v2.collect.run_collection", collect)
-    monkeypatch.setattr("regrow_v2.adapter.AndroidAdapter", Mock())
+    adapter = Mock()
+    monkeypatch.setattr("regrow_v2.adapter.AndroidAdapter", Mock(return_value=adapter))
     monkeypatch.setattr("regrow_v2.adapter.LunaAdapter", Mock())
     monkeypatch.setattr(sys, "argv", ["regrow_v2", "collect", "writer/frozen_graph.json", "mail/frozen_graph.json",
                                       "--serial", "offline", "--tasks", str(tasks), "--task-id", "generated",
@@ -1042,6 +1101,7 @@ def test_collect_cli_forwards_graphs_in_order(tmp_path, monkeypatch):
     main()
     assert collect.call_args.args == ([Path("writer/frozen_graph.json"), Path("mail/frozen_graph.json")], task, tmp_path)
     assert collect.call_args.kwargs["max_steps"] == 35
+    assert collect.call_args.kwargs["execute_action_fn"] is adapter.execute_qwen
 
 
 @pytest.mark.parametrize(("structure", "count", "bounds"), [
@@ -1124,8 +1184,7 @@ def test_collect_stalls_after_three_consecutive_waits(task_graph, tmp_path):
             ]}
         prompts.append(request["system_prompt"])
         return {"status": "continue", "active_goal": "g1", "visible_regions": ["r0001"],
-                "prev_step_effective": True, "action": "wait", "target": "Wait for send",
-                "coordinate": [], "keys": [], "text": "", "pixels": 0,
+                "prev_step_effective": True, "action": {"action": "wait", "time": 1.2}, "target": "Wait for send",
                 "reason": "Still sending", "think": "Waiting."}
 
     def screenshot(dest):

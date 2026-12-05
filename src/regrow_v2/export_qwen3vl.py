@@ -7,7 +7,7 @@ from PIL import Image
 from regrow.runtime.qwen_actions import argument_schema
 
 from .adapter import AndroidAdapter
-from .collect import has_privileged_think_leak
+from .collect import has_privileged_think_leak, validate_collection_action
 from .prompts import android_swipe_points
 
 
@@ -114,6 +114,12 @@ def _without_noops(steps: list[dict]) -> list[dict]:
     return [step for step in steps if not _is_ineffective_step(step)]
 
 
+def _qwen_action_calls(action: dict, platform: str, size: tuple[int, int], coord_mode: str) -> list[dict]:
+    validate_collection_action(action, platform)
+    return [{key: _norm_point(value, *size, coord_mode) if key in ("coordinate", "coordinate2") else value
+             for key, value in action.items()}]
+
+
 def _admit_trajectory(path: Path, allow_unverified: bool, coord_mode: str, *,
                       with_think: bool = False, drop_noop_steps: bool = True) -> dict | None:
     """Check the complete manifest and decode its evidence before any pruning."""
@@ -126,6 +132,10 @@ def _admit_trajectory(path: Path, allow_unverified: bool, coord_mode: str, *,
         platform = data["platform"]
         if platform not in ("android", "desktop") or not isinstance(data["task"]["instruction"], str):
             return None
+        action_format = data.get("action_format")
+        if action_format not in (None, "qwen3vl"):
+            return None
+        convert_action = _qwen_action_calls if action_format == "qwen3vl" else _action_calls
         steps = data["steps"]
         if not isinstance(steps, list) or not steps or steps[-1].get("status") != "done":
             return None
@@ -155,7 +165,7 @@ def _admit_trajectory(path: Path, allow_unverified: bool, coord_mode: str, *,
                 if type(code) is not int or code != 0:
                     return None
                 mode = "pixel" if platform == "android" else coord_mode
-                calls = _action_calls(step["action"], platform, sizes[Path(before)], mode)
+                calls = convert_action(step["action"], platform, sizes[Path(before)], mode)
             step["calls"] = calls
         if with_think:
             kept = _without_noops(steps) if drop_noop_steps else steps

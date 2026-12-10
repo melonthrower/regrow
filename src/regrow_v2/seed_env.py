@@ -75,8 +75,9 @@ def _file_rules(platform, apps):
             continue
         directory = ""
         if platform == "android":
-            directory = {"markor": r"^(?:/sdcard/)?Documents/markor/",
-                         "files": r"^(?:/sdcard/)?(?:Download|Documents)/"}.get(name, "")
+            folder = {"markor": "Documents/markor", "gallery": "Pictures", "draw": "Pictures",
+                      "retromusic": "Music", "vlc": "Music"}.get(name, "(?:Download|Documents)")
+            directory = rf"^(?:/sdcard/)?{folder}/"
         extensions = "|".join("".join(f"[{c}{c.upper()}]" for c in ext) for ext in formats.split())
         yield owner, directory + r".*\.(?:" + extensions + ")$"
 
@@ -121,7 +122,7 @@ def _scenario_schema(platform: str, apps: Sequence[str] = ()) -> dict:
         fields = {key: field for key, field in fields.items() if any(prefix + name in apps for name in _FIELD_OWNERS[key])}
         rules = list(_file_rules(platform, apps))
         if rules:
-            file["anyOf"] = [{"properties": {"path": {"pattern": pattern}, "app": {"const": owner}}}
+            file["anyOf"] = [{"required": ["path", "app"], "properties": {"path": {"pattern": pattern}, "app": {"const": owner}}}
                              for owner, pattern in rules]
             file["properties"]["app"] = {"enum": [owner for owner, _ in rules]}
         else:
@@ -240,12 +241,29 @@ def _site_url(site: dict) -> str:
     return f"http://127.0.0.1:{site['port']}/"
 
 
-def build_base_env(scenario: dict, apps: Sequence[str] = ()) -> dict:
+def build_base_env(scenario: dict, apps: Sequence[str] = (), *, manifest_path=None) -> dict:
     selected = apps
     _validate_scenario(scenario, scenario["platform"], selected)
     apps = defaultdict(list)
     platform = scenario["platform"]
     desktop = platform == "desktop"
+    private_apps = {"android_audiorecorder", "android_broccoli", "android_expense", "android_joplin", "android_tasks"}
+    if not desktop and private_apps.intersection(selected):
+        path = (Path(manifest_path) if manifest_path is not None else Path(__file__).resolve().parents[2]
+                / "artifacts/runs/20261202_v2_sol12/seeds/seeded_android_manifest.json")
+        try:
+            manifest = json.loads(path.read_text(encoding="utf-8"))["apps"]
+        except FileNotFoundError:
+            manifest = {}
+        fields = ("name", "title", "kind", "description", "notes", "markdown", "category", "amount",
+                  "amount_cents", "currency", "notebook", "priority",
+                  "is_completed", "tag", "parent_name", "seconds", "bookmark", "servings", "minutes", "favorite")
+        for app in dict.fromkeys(selected):
+            if app in private_apps:
+                for entity in manifest.get(app, {}).get("entities", []):
+                    summary = {k: value[:500] if isinstance(value, str) else value
+                               for k, value in entity.items() if k in fields}
+                    apps[app].append({"type": "preseeded_entity", **summary})
     default_app = "osworld_files" if desktop else "android_files"
     for item in scenario["files"]:
         path = _DESKTOP_HOME / item["path"] if desktop else _android_file_path(item["path"])
@@ -254,8 +272,6 @@ def build_base_env(scenario: dict, apps: Sequence[str] = ()) -> dict:
         if not selected and not desktop:
             if requested and suffix[1:] not in _FILE_FORMATS["android"].get(requested.removeprefix("android_"), "").split():
                 requested = None
-            if suffix == ".md":
-                requested = requested or "android_markor"
         app = requested or next((owner for owner, pattern in _file_rules(platform, selected)
                                  if re.search(pattern, item["path"])), default_app)
         entry = {"type": "file", "name": path.name, "path": str(path)}
@@ -309,6 +325,24 @@ def _sms_owner(apps):
     return "android_messages" if "android_messages" in apps and "android_simple_sms" not in apps else "android_simple_sms"
 
 
+_TYPOGRAPHY = str.maketrans({"‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-",
+                             "…": "...", "\u00a0": " "})
+
+
+def normalize_typography(value: str) -> str:
+    return value.translate(_TYPOGRAPHY)
+
+
+def _normalize_scenario(value):
+    if isinstance(value, str):
+        return normalize_typography(value)
+    if isinstance(value, dict):
+        return {normalize_typography(k): _normalize_scenario(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalize_scenario(v) for v in value]
+    return value
+
+
 def generate_scenario_pack(theme: str, platform: str, apps: list[str], call_model) -> dict:
     prompt = (
         "Create a small realistic ASCII English scenario. Seed only the requested apps using the fields, file "
@@ -317,13 +351,16 @@ def generate_scenario_pack(theme: str, platform: str, apps: list[str], call_mode
         "Use synthetic people, example-domain emails and phone numbers for SMS addresses. Use actual text "
         "for text files, CSV for spreadsheets, --- between slides, descriptions for PNG/WAV, a JSON filename "
         "to text map for ZIPs and seeded media paths in playlists. Use /home/user/Documents on desktop, "
-        "/sdcard/Documents/markor for Markor and /sdcard/Download for other Android files. Use absolute trash "
+        "/sdcard/Documents/markor/ for Markor, /sdcard/Pictures/ for Gallery and Draw, /sdcard/Music/ for "
+        "Retro Music and VLC, and /sdcard/Download/ or /sdcard/Documents/ for OpenTracks, Calendar and Files. "
+        "Include the owning app on every file. Use absolute trash "
         "original_path values. Calendar events use local app records. GPX and ICS are staged for import. "
         f"Today is {datetime.now().strftime('%Y-%m-%d')}. Schedule upcoming alarms, calendar events, and tasks "
         "for today or within the next 1-60 days so date pickers accept them."
     )
 
     def validate(pack):
+        pack = _normalize_scenario(pack)
         _validate_scenario(pack, platform, apps)
         if not json.dumps(pack, ensure_ascii=False).isascii():
             raise ValueError("Use ASCII English throughout the scenario pack")
@@ -516,7 +553,7 @@ def _seed_desktop_projects(repos, sites):
     """Runs inside the guest as part of the controller's Python program."""
     import subprocess
     import time
-    from urllib.request import urlopen
+    import socket
 
     def write_files(root, files):
         root.mkdir(parents=True, exist_ok=True)
@@ -556,7 +593,7 @@ def _seed_desktop_projects(repos, sites):
             if server.poll() is not None:
                 raise RuntimeError(f"Local server exited at port {site['port']}")
             try:
-                with urlopen(f"http://127.0.0.1:{site['port']}/", timeout=1):
+                with socket.create_connection(("127.0.0.1", site["port"]), timeout=1):
                     break
             except OSError:
                 time.sleep(0.1)
@@ -595,7 +632,9 @@ def apply_desktop_scenario(scenario: dict, *, controller_url: str, apps: Sequenc
     settings = scenario.get("settings", [])
     script = """from pathlib import Path
 import subprocess, time
-for name in ('thunderbird', 'google-chrome', 'chrome', 'soffice', 'soffice.bin'):
+for app in ('thunderbird', 'google-chrome', 'chrome', 'soffice', 'soffice.bin', 'code', 'gedit',
+            'gimp', 'gimp-2.10', 'vlc', 'nautilus', 'gnome-control-center'):
+    name = app[:15]
     if subprocess.run(['pkill', '-TERM', '-x', name]).returncode == 0:
         for _ in range(40):
             if subprocess.run(['pgrep', '-x', name], stdout=subprocess.DEVNULL).returncode == 1:
@@ -625,8 +664,10 @@ for filename, content in files:
     else:
         path.write_text(content, encoding='utf-8')
 for folder, content in mailboxes.items():
-    with (local_folders / folder).open('w', encoding='utf-8') as stream:
-        stream.write(content)
+    path = local_folders / folder
+    sep = '' if not path.exists() or not path.stat().st_size or path.read_bytes().endswith(b'\\n\\n') else ('\\n' if path.read_bytes().endswith(b'\\n') else '\\n\\n')
+    with path.open('a', encoding='utf-8') as stream:
+        stream.write(sep + content)
     (local_folders / (folder + '.msf')).unlink(missing_ok=True)
 """
     if settings:
@@ -780,6 +821,8 @@ def apply_android_scenario(scenario: dict, *, serial: str, adb_bin: str = "adb",
             shell("touch", "-t", stamp, str(path))
         emit("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
              "-d", f"file://{quote(str(path), safe='/')}")
+        scan = shlex.join(["content", "call", "--uri", "content://media", "--method", "scan_file", "--arg", str(path)])
+        emit("shell", scan if path.suffix.lower() in (".png", ".wav", ".m3u") else scan + " || true")
 
     for item in scenario.get("settings", []):
         if item["kind"] == "uimode":
@@ -789,9 +832,17 @@ def apply_android_scenario(scenario: dict, *, serial: str, adb_bin: str = "adb",
     for alarm in scenario.get("alarms", []):
         extra = "android.intent.extra.alarm."
         label = ["--es", extra + "MESSAGE", alarm["message"]] if "message" in alarm else []
-        shell("am", "start", "-a", "android.intent.action.SET_ALARM", "-p", "com.google.android.deskclock",
+        shell("am", "start", "-W", "-a", "android.intent.action.SET_ALARM", "-p", "com.google.android.deskclock",
               "--ei", extra + "HOUR", str(alarm["hour"]), "--ei", extra + "MINUTES", str(alarm["minutes"]),
               *label, "--ez", extra + "SKIP_UI", "true")
+        where = f"hour={alarm['hour']} AND minutes={alarm['minutes']}"
+        if "message" in alarm:
+            where += " AND label=" + _sql_text(alarm["message"])
+        query = shlex.join(["su", "0", "sqlite3", "-readonly",
+                            "/data/user_de/0/com.google.android.deskclock/databases/alarms.db",
+                            f"SELECT 1 FROM alarm_templates WHERE {where} LIMIT 1;"])
+        emit("shell", f'for i in $(seq 1 30); do [ "$({query})" = 1 ] && exit 0; sleep 1; done; '
+                      "echo 'Alarm missing from DeskClock database' >&2; exit 1")
     sms = scenario.get("sms", [])
     if sms:
         shell("cmd", "role", "add-role-holder", "android.app.role.SMS",

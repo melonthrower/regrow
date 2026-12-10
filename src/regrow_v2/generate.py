@@ -7,8 +7,8 @@ from pathlib import Path
 
 from jsonschema import Draft7Validator
 
-from .seed_env import validate_guest_rel_path, validate_local_site_urls
-from .consolidate import _IDS, _JsonModel, _is_type_placeholder_list, _valid_ids, _write_json
+from .seed_env import normalize_typography, validate_guest_rel_path, validate_local_site_urls
+from .consolidate import _IDS, _JsonModel, _is_type_placeholder_list, _valid_ids, _write_json, validate_frozen_graph
 from .prompts import _STRING, _array, _object
 
 _STRUCTURES = ["single", "sequential", "conjunctive", "conditional", "hierarchical", "query"]
@@ -296,16 +296,58 @@ def _matches_dict_domain(item, domain):
     )
 
 
+def _clean_value(value, domains=()):
+    if isinstance(value, dict):
+        return {key: _clean_value(child, domains) for key, child in value.items()}
+    if isinstance(value, list):
+        return [_clean_value(child, domains) for child in value]
+    if not isinstance(value, str):
+        return value
+    if any((isinstance(domain, list) and value in domain and not _is_type_placeholder_list(domain))
+           or _matches_dict_domain(value, domain) for domain in domains):
+        return value
+    return normalize_typography(value)
+
+
+def _normalize_task_text(item, params, functions):
+    normalized = {**item, "expected_params": params}
+    for key in ("instruction", "coupling_reason", "expected_answer"):
+        if key in item:
+            normalized[key] = _clean_value(item[key])
+    raw = item.get("verification_contract")
+    if not isinstance(raw, dict):
+        return normalized
+    by_id = {fn["id"]: fn.get("parameters", {}) for fn in functions}
+    all_domains = [d for fields in by_id.values() for d in fields.values()]
+    contract = dict(raw)
+    if "file_checks" in raw:
+        contract["file_checks"] = _clean_value(raw["file_checks"])
+    if isinstance(raw.get("expected_observations"), list):
+        contract["expected_observations"] = [
+            {**obs, "expected_value": _clean_value(
+                obs["expected_value"],
+                [by_id[obs["function_id"]][obs["name"]]]
+                if obs.get("function_id") in by_id and obs.get("name") in by_id[obs["function_id"]]
+                else (all_domains if not obs.get("function_id") else ()),
+            )} if isinstance(obs, dict) and isinstance(obs.get("expected_value"), str) else obs
+            for obs in raw["expected_observations"]
+        ]
+    normalized["verification_contract"] = contract
+    return normalized
+
+
 def _check_params(params, functions, *, strict_names=False):
     by_id = {fn["id"]: fn for fn in functions if "id" in fn}
     if params and all(fid in by_id and isinstance(value, dict) for fid, value in params.items()):
-        for fid, values in params.items():
-            _check_param_values(values, [by_id[fid].get("parameters", {})], strict_names=strict_names)
-    else:
-        _check_param_values(params, [fn.get("parameters", {}) for fn in functions], strict_names=strict_names)
+        return {fid: _check_param_values(values, [by_id[fid].get("parameters", {})],
+                                         strict_names=strict_names)
+                for fid, values in params.items()}
+    return _check_param_values(params, [fn.get("parameters", {}) for fn in functions],
+                               strict_names=strict_names)
 
 
 def _check_param_values(params, definitions, *, strict_names):
+    checked = {}
     for key, value in params.items():
         domains = [fields[key] for fields in definitions if key in fields]
         candidates = domains
@@ -319,6 +361,8 @@ def _check_param_values(params, definitions, *, strict_names):
                 raise ValueError(f"{key}: unknown parameter for referenced functions")
         enum_domains = [domain for domain in candidates
                         if isinstance(domain, list) and not _is_type_placeholder_list(domain)]
+        value = _clean_value(value, candidates)
+        checked[key] = value
         values = value if isinstance(value, list) else [value]
         for item in values:
             if isinstance(item, dict) and any(isinstance(domain, dict) for domain in candidates):
@@ -333,6 +377,7 @@ def _check_param_values(params, definitions, *, strict_names):
                 raise ValueError(f"{key}: expected a flat parameter value")
             if isinstance(item, str) and not item.isascii():
                 raise ValueError(f"{key}: free text must be ASCII")
+    return checked
 
 
 def parse_structures_spec(raw: Sequence[str] | dict[str, int] | None, *, count: int | None = None):
@@ -373,6 +418,7 @@ def _generation_catalog(paths, *_):
     cross_app = len(paths) > 1
     for path in paths:
         graph = json.loads(Path(path).read_text(encoding="utf-8"))
+        validate_frozen_graph(graph, str(path))
         app = graph.get("app", "")
         if cross_app:
             base = Path(path).parent.name
@@ -574,7 +620,9 @@ def generate_tasks(frozen_graph_path: Path | Sequence[Path], output_path: Path |
                         raise ValueError("Each task must use functions from at least two apps")
                     if any(fid not in refs or not isinstance(values, dict) for fid, values in params.items()):
                         raise ValueError("Group expected_params by referenced namespaced function ID")
-                _check_params(params, [catalog[fid] for fid in refs], strict_names=cross_app or mode == "osworld")
+                functions = [catalog[fid] for fid in refs]
+                params = _check_params(params, functions, strict_names=cross_app or mode == "osworld")
+                item = _normalize_task_text(item, params, functions)
                 contract = normalize_verification_contract(item, {"functions": catalog, "regions": regions})
                 if site_groups:
                     validate_local_site_urls([item["instruction"], params, item.get("expected_answer"), contract], sites)

@@ -86,6 +86,56 @@ def _valid_ids(values, known):
     return list(dict.fromkeys(v for v in values if isinstance(v, str) and v in known))
 
 
+def validate_frozen_graph(graph: dict, label: str = "") -> dict:
+    """Check references used by generation and collection before either consumes a graph."""
+    regions = graph["regions"]
+    controls = graph.get("controls", {})
+
+    def require(condition, source, field, ref):
+        if not condition:
+            raise ValueError(f"{label} {source}: invalid {field} reference {ref!r}")
+
+    def internal(rid):
+        return isinstance(rid, str) and rid in regions and not regions[rid].get("external")
+
+    for rid in graph.get("entry_regions", []):
+        require(internal(rid), graph.get("app", "graph"), "entry_regions", rid)
+    for rid, region in regions.items():
+        for cid in region.get("controls", []):
+            require(isinstance(cid, str) and cid in controls, rid, "controls", cid)
+        for edge in region.get("transitions", []):
+            dest = edge.get("to_region")
+            require(isinstance(dest, str) and dest in regions, rid, "to_region", dest)
+            cid = edge.get("from_control")
+            if cid:
+                require(isinstance(cid, str) and cid in controls, rid, "from_control", cid)
+                owner = controls[cid].get("region_id")
+                require(not owner or owner == rid, rid, f"from_control {cid} region_id", owner)
+
+    functions = graph.get("functions", {})
+    entries = functions.items() if isinstance(functions, dict) else (
+        (fn.get("id", ""), fn) for fn in functions
+    )
+    for fid, fn in entries:
+        entry = fn.get("entry_region")
+        involved = fn.get("involved_regions", [])
+        require(internal(entry), fid, "entry_region", entry)
+        require(entry in involved, fid, "involved_regions missing entry_region", entry)
+        for rid in involved:
+            require(internal(rid), fid, "involved_regions", rid)
+        function_controls = fn.get("controls", [])
+        for cid in function_controls:
+            require(isinstance(cid, str) and cid in controls, fid, "controls", cid)
+            owner = controls[cid].get("region_id")
+            require(not owner or owner in involved, fid, f"control {cid} region_id", owner)
+        for name, cid in fn.get("param_controls", {}).items():
+            require(name in fn.get("parameters", {}), fid, "param_controls parameter", name)
+            require(isinstance(cid, str) and cid in controls, fid, f"param_controls[{name}]", cid)
+            require(not function_controls or cid in function_controls, fid,
+                    f"param_controls[{name}] outside controls", cid)
+    return graph
+
+
 def _is_type_placeholder_list(domain):
     return (
         isinstance(domain, list) and len(domain) == 1
@@ -198,7 +248,7 @@ def consolidate_graph(graph_path: Path, output_path: Path, call_model, *,
     for control in controls.values():
         control["conditions"] = _conditions(control.get("conditions", []))
     for region in regions.values():
-        region["external"] = not region.get("inspected") and not region.get("controls")
+        region["external"] = bool(region.get("external")) or (not region.get("inspected") and not region.get("controls"))
         region.setdefault("controls", [])
     _clean_edges(regions, controls, {})
 
@@ -229,6 +279,7 @@ def consolidate_graph(graph_path: Path, output_path: Path, call_model, *,
         _clean_edges(regions, controls, aliases)
 
     visible = {rid: r for rid, r in regions.items() if not r["external"]}
+    visible_controls = {cid: c for cid, c in controls.items() if c.get("region_id") in visible}
     skeleton = render_skeleton_tree({"regions": visible, "controls": controls})
     entry_regions = _valid_ids(graph.get("entry_regions", []), visible)
     app_entry_regions = [
@@ -255,18 +306,19 @@ def consolidate_graph(graph_path: Path, output_path: Path, call_model, *,
         for raw in reply["functions"]:
             fn = _normalize_object(raw, _FUNCTION)
             entry = fn["entry_region"]
-            if entry not in regions:
+            if entry not in visible:
                 continue
-            fn["controls"] = _valid_ids(fn["controls"], controls)
-            fn["involved_regions"] = _valid_ids([entry, *fn["involved_regions"]], regions)
             fn["parameters"] = {
                 name: domain[0] if _is_type_placeholder_list(domain) else domain
                 for name, domain in fn["parameters"].items()
             }
             fn["param_controls"] = {
                 k: v for k, v in fn["param_controls"].items()
-                if k in fn["parameters"] and isinstance(v, str) and v in controls
+                if k in fn["parameters"] and isinstance(v, str) and v in visible_controls
             }
+            fn["controls"] = _valid_ids([*fn["controls"], *fn["param_controls"].values()], visible_controls)
+            owners = [visible_controls[cid]["region_id"] for cid in fn["controls"]]
+            fn["involved_regions"] = _valid_ids([entry, *fn["involved_regions"], *owners], visible)
             key = fn["name"].strip().casefold()
             fn_controls = set(fn["controls"])
             fn_regions = set(fn["involved_regions"])
@@ -287,5 +339,6 @@ def consolidate_graph(graph_path: Path, output_path: Path, call_model, *,
               "functions": functions, "stats": stats}
     if entry_regions:
         frozen["entry_regions"] = entry_regions
+    validate_frozen_graph(frozen, str(output_path))
     _write_json(output_path, frozen)
     return frozen

@@ -24,7 +24,7 @@ from regrow.runtime.qwen_actions import argument_schema, mobile_commands
 from regrow_v2.__main__ import main
 from regrow_v2.adapter import AndroidAdapter, DesktopAdapter
 from regrow_v2.collect import _PROMPT, _load_collection_graph, _parse_step, _step_schema, run_collection, collect_pinned_evidence_frames, verify_trajectory_outcome
-from regrow_v2.consolidate import _JsonModel
+from regrow_v2.consolidate import _JsonModel, consolidate_graph, validate_frozen_graph
 from regrow_v2.export_qwen3vl import _system_prompt, convert_trajectory, export_qwen3vl
 from regrow_v2.generate import (
     _PROMPTS, _check_params, describe_function_outcome, extract_env_summary, generate_tasks,
@@ -55,10 +55,72 @@ def task_graph(tmp_path):
         },
     }
     for fn in graph["functions"].values():
-        fn["entry_region"] = "alarms"
+        fn.update(entry_region="alarms", involved_regions=["alarms"])
     path = tmp_path / "frozen.json"
     path.write_text(json.dumps(graph, ensure_ascii=False), encoding="utf-8")
     return path, graph
+
+
+def test_validate_all_28_frozen_graphs():
+    root = Path(__file__).resolve().parents[1] / "artifacts/runs/20261202_v2_sol12"
+    paths = sorted(root.glob("*/frozen_graph.json"))
+    assert len(paths) == 28
+    for path in paths:
+        validate_frozen_graph(json.loads(path.read_text(encoding="utf-8")), str(path))
+
+
+@pytest.mark.parametrize(("field", "value", "source", "ref"), [
+    ("entry_regions", ["external"], "Demo", "external"),
+    ("to_region", "unknown", "home", "unknown"),
+    ("entry_region", "unknown", "edit", "unknown"),
+    ("involved_regions", ["home"], "edit", "editor"),
+    ("param_controls", {"title": "open"}, "edit", "open"),
+])
+def test_frozen_graph_rejects_broken_references(field, value, source, ref):
+    edge = {"from_control": "open", "to_region": "editor"}
+    fn = {"entry_region": "home", "involved_regions": ["home", "editor"], "controls": ["type"],
+          "parameters": {"title": "text"}, "param_controls": {"title": "type"}}
+    graph = {"app": "Demo", "entry_regions": ["home"], "functions": {"edit": fn},
+             "regions": {"home": {"transitions": [edge]}, "editor": {}, "external": {"external": True}},
+             "controls": {"open": {"region_id": "home"}, "type": {"region_id": "editor"}}}
+    target = graph if field == "entry_regions" else edge if field in edge else fn
+    target[field] = value
+    with pytest.raises(ValueError) as exc:
+        validate_frozen_graph(graph, "fixture.json")
+    assert all(fragment in str(exc.value) for fragment in ("fixture.json", source, repr(ref)))
+
+
+def test_consolidate_scopes_functions_and_includes_parameter_control_owners(tmp_path):
+    regions = {rid: {"name": rid, "inspected": True, "controls": [cid]}
+               for rid, cid in (("home", "open"), ("editor", "title"), ("outside", "help"))}
+    regions["outside"]["external"] = True
+    controls = {region["controls"][0]: {"name": region["controls"][0], "region_id": rid}
+                for rid, region in regions.items()}
+    regions["unvisited"] = {"name": "Unvisited", "external": False}
+    path = tmp_path / "raw.json"
+    path.write_text(json.dumps({"regions": regions, "controls": controls}))
+    reply = {"functions": [{"name": "Help", "entry_region": "outside"},
+                           {"name": "Edit", "entry_region": "home", "involved_regions": ["outside"],
+                            "controls": ["open", "help"], "parameters": {"title": "text", "help": "text"},
+                            "param_controls": {"title": "title", "help": "help"}}]}
+    frozen = consolidate_graph(path, tmp_path / "frozen.json", Mock(return_value=reply))
+    assert frozen["regions"]["outside"]["external"]
+    assert frozen["regions"]["unvisited"]["external"]
+    fn, = frozen["functions"]
+    assert fn["controls"] == ["open", "title"]
+    assert fn["involved_regions"] == ["home", "editor"]
+    assert fn["param_controls"] == {"title": "title"}
+
+
+@pytest.mark.parametrize("consumer", ["generate", "collect"])
+def test_frozen_graph_readers_report_invalid_reference_before_model(tmp_path, consumer):
+    path = tmp_path / "invalid.json"
+    path.write_text(json.dumps({"regions": {"home": {"controls": ["missing"]}}}))
+    with pytest.raises(ValueError, match=r"invalid.json.*home.*missing"):
+        if consumer == "generate":
+            generate_tasks(path, None, Mock(), count=1)
+        else:
+            _load_collection_graph(path)
 
 
 def test_check_params_accepts_nested_enums_and_validates_groups_in_their_own_function(task_graph):
@@ -117,7 +179,7 @@ def test_generation_exposes_graph_commit_evidence_and_keeps_frozen_graph_intact(
         {"from_control": "save", "to_region": "saved"},
     ]
     graph["functions"]["f0001"].update(summary="Update the alarm.", controls=["days", "save"],
-                                        param_controls={"days": "days"})
+                                        involved_regions=["alarms", "form"], param_controls={"days": "days"})
     original = json.dumps(graph)
     path.write_text(original)
     fn = describe_function_outcome(graph, "f0001")
@@ -281,7 +343,7 @@ def test_review_cli(task_graph, tmp_path, monkeypatch, capsys, generate):
 def test_small_graph_generates_directly_with_requested_language(task_graph, tmp_path, lang, language_rule):
     graph_path, graph = task_graph
     graph["regions"].update(editor={"name": "Editor"}, unused={"name": "Unused"})
-    graph["functions"]["f0002"]["involved_regions"] = ["editor"]
+    graph["functions"]["f0002"]["involved_regions"] = ["alarms", "editor"]
     graph_path.write_text(json.dumps(graph), encoding="utf-8")
     output = tmp_path / "tasks.json"
     item = generation_item("single", ["f0002"], expected_branch="", difficulty="single")
@@ -1057,9 +1119,10 @@ def test_traversal_resume_refreshes_non_entry_visibility_only_without_lock(tmp_p
 
 
 def test_plan_limits_expansion_and_retries_out_of_scope_region(tmp_path):
-    functions = {f"f{i}": {"name": str(i), "entry_region": f"r{i}", "parameters": {"title": "text"},
+    functions = {f"f{i}": {"name": str(i), "entry_region": f"r{i}", "involved_regions": [f"r{i}"],
+                           "parameters": {"title": "text"},
                            "controls": ["c"], "param_controls": {"title": "c"}} for i in range(20)}
-    graph = {"app": "Editor", "functions": functions,
+    graph = {"app": "Editor", "functions": functions, "controls": {"c": {"name": "Title"}},
              "regions": {f"r{i}": {"name": str(i)} for i in range(20)}}
     path = tmp_path / "frozen.json"
     path.write_text(json.dumps(graph))
@@ -1436,8 +1499,8 @@ def desktop_scenario():
 def android_scenario():
     return {
         "scenario": "Kyoto Conference Travel", "platform": "android",
-        "files": [{"path": "/sdcard/Documents/markor/Kyoto plan.md", "content": "Maya's plan\n" + "a" * 500},
-                  {"path": "Download/Travel.csv", "content": "City,Date\nKyoto,June 12\n"}],
+        "files": [{"path": "/sdcard/Documents/markor/Kyoto plan.md", "app": "android_markor", "content": "Maya's plan\n" + "a" * 500},
+                  {"path": "Download/Travel.csv", "app": "android_files", "content": "City,Date\nKyoto,June 12\n"}],
         "sms": [{"sender": "Maya", "address": "+15550100123", "body": "Kyoto: Maya's arrival is June 12."}],
     }
 
@@ -1471,6 +1534,8 @@ def test_desktop_seed_dry_run_plans_files_trash_and_mime_mail(tmp_path, desktop_
     folders = tmp_path / ".thunderbird/profile/Mail/Local Folders"
     folders.mkdir(parents=True)
     exec(script, guest)
+    folder = folders / "Inbox_Seed"
+    folder.write_bytes(folder.read_bytes().rstrip(b"\n"))
     index = folders / "Inbox_Seed.msf"
     index.touch()
     exec(script, guest)
@@ -1483,7 +1548,8 @@ def test_desktop_seed_dry_run_plans_files_trash_and_mime_mail(tmp_path, desktop_
                         (trash / "info/old plan.txt.trashinfo").read_text())
     with_mime = mailbox.mbox(folders / "Inbox_Seed", create=False)
     try:
-        first, second = with_mime.values()
+        first, second, *appended = with_mime.values()
+        assert [message["Subject"] for message in appended] == ["Kyoto budget", "Arrival"]
         assert (first["Subject"], second["Subject"]) == ("Kyoto budget", "Arrival")
         assert first["To"] == "user@local.example"
         body, attachment, sheet = first.get_payload()
@@ -1494,6 +1560,26 @@ def test_desktop_seed_dry_run_plans_files_trash_and_mime_mail(tmp_path, desktop_
             assert b'office:value-type="string"><text:p>0012</text:p>' in archive.read("content.xml")
     finally:
         with_mime.close()
+
+
+def test_retired_clock_functions_and_verified_recipe_and_rename_paths():
+    root = Path(__file__).resolve().parents[1] / "artifacts/runs/20261202_v2_sol12"
+    clock = json.loads((root / "android_clock/frozen_graph.json").read_bytes())
+    assert [fn["id"] for fn in clock["functions"]] == [f"f{i:04d}" for i in range(1, 57)]
+    assert clock["stats"]["functions_count"] == clock["stats"]["functions"] == 56
+    for app, source, control, action, target in (
+        ("android_broccoli", "r0015", "c0084", "left_click", "r0006"),
+        ("osworld_files", "r0001", "c0001", "key:F2", "r0052"),
+    ):
+        raw, frozen = (json.loads((root / app / name).read_bytes())
+                       for name in ("graph.json", "frozen_graph.json"))
+        edge, = [e for e in raw["regions"][source]["transitions"]
+                 if (e["from_control"], e["action"], e["to_region"]) == (control, action, target)]
+        assert frozen["regions"][source]["transitions"].count(edge) == 1
+        if app == "android_broccoli":
+            edit, = (fn for fn in frozen["functions"] if fn["id"] == "f0013")
+            assert edit["controls"] == ["c0008", "c0010", "c0048", "c0050", "c0051", "c0052", "c0053",
+                                        "c0054", "c0055", "c0056", "c0022", "c0023", "c0057"]
 
 
 def test_android_seed_dry_run_plans_push_scan_and_quoted_sms(android_scenario):
@@ -1507,8 +1593,10 @@ def test_android_seed_dry_run_plans_push_scan_and_quoted_sms(android_scenario):
     assert operations[1]["content"] == android_scenario["files"][0]["content"]
     assert commands[2][3:] == ["shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
                                "-d", "file:///sdcard/Documents/markor/Kyoto%20plan.md"]
+    assert shlex.split(commands[3][-1]) == ["content", "call", "--uri", "content://media", "--method",
+                                            "scan_file", "--arg", "/sdcard/Documents/markor/Kyoto plan.md", "||", "true"]
     sms = android_scenario["sms"][0]
-    role, raw, data, delivery, inbox = commands[6:11]
+    role, raw, data, delivery, inbox = commands[8:13]
     assert "content://sms/inbox" in inbox[-1] and "exit 1" in inbox[-1]
     collapse, home = commands[-2:]
     assert shlex.split(role[-1]) == ["cmd", "role", "add-role-holder", "android.app.role.SMS",
@@ -1646,8 +1734,8 @@ def test_desktop_seed_binary_files_and_offline_bookmarks(tmp_path, isolate_guest
 
 def test_android_seed_binary_media_staging():
     scenario = {"scenario": "Travel", "platform": "android", "files": [
-        {"path": "Download/Map.png", "content": "Kyoto map"},
-        {"path": "Download/Tone.wav", "content": "Boarding reminder"},
+        {"path": "Pictures/Map.png", "content": "Kyoto map"},
+        {"path": "Music/Tone.wav", "content": "Boarding reminder"},
     ]}
     apps = build_base_env(scenario)["apps"]
     assert apps["android_gallery"][0]["name"] == "Map.png"
@@ -1674,10 +1762,10 @@ def test_android_seed_binary_media_staging():
         assert operation["encoding"] == "base64"
         assert staged[operation["command"][-1]] == base64.b64decode(operation["content"])
     other_png = _file_payload(Path("Map.png"), "Different map")
-    with Image.open(BytesIO(staged["/sdcard/Download/Map.png"])) as image, Image.open(BytesIO(other_png)) as other:
+    with Image.open(BytesIO(staged["/sdcard/Pictures/Map.png"])) as image, Image.open(BytesIO(other_png)) as other:
         assert (image.mode, image.size) == ("RGB", (160, 120))
         assert image.getpixel((0, 0)) != other.getpixel((0, 0))
-    with wave.open(BytesIO(staged["/sdcard/Download/Tone.wav"])) as audio:
+    with wave.open(BytesIO(staged["/sdcard/Music/Tone.wav"])) as audio:
         assert (audio.getnchannels(), audio.getsampwidth(), audio.getframerate(), audio.getnframes()) == (1, 1, 8000, 160000)
         samples = audio.readframes(160000)
         assert (len(samples), samples[0], min(samples), max(samples)) == (160000, 128, 68, 188)
@@ -1793,9 +1881,12 @@ def test_requested_apps_scope_schema_and_validation(platform, app, allowed, forb
 
 
 @pytest.mark.parametrize("apps,path,owner,expected", [
-    (["android_draw"], "Download/Map.PNG", None, "android_draw"),
-    (["android_gallery", "android_draw"], "Download/Map.png", "android_draw", "android_draw"),
-    (["android_markor"], "/sdcard/Documents/markor/notes.md", None, "android_markor"),
+    (["android_draw"], "Pictures/Map.PNG", None, None),
+    (["android_gallery", "android_draw"], "Pictures/Map.png", "android_draw", "android_draw"),
+    (["android_draw"], "Download/Map.png", "android_draw", None),
+    (["android_vlc"], "Music/Tone.wav", "android_vlc", "android_vlc"),
+    (["android_retromusic"], "Pictures/Tone.wav", "android_retromusic", None),
+    (["android_markor"], "/sdcard/Documents/markor/notes.md", "android_markor", "android_markor"),
     (["android_markor"], "/sdcard/Download/notes.md", None, None),
     (["android_markor"], "/sdcard/Documents/markor/notes.png", None, None),
     (["android_gallery"], "Download/Map.png", "android_draw", None),
@@ -1868,7 +1959,7 @@ def test_wave0_desktop_archive_git_and_local_site(tmp_path, monkeypatch):
     real_popen = subprocess.Popen
     server = Mock()
     server.return_value.poll.return_value = None
-    os_command = Mock()
+    os_command = Mock(return_value=subprocess.CompletedProcess([], 1))
     real_run = subprocess.run
 
     def run(args, **kwargs):
@@ -1880,9 +1971,11 @@ def test_wave0_desktop_archive_git_and_local_site(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(subprocess, "run", run)
         patch.setattr(subprocess, "Popen", popen)
-        patch.setattr("urllib.request.urlopen", MagicMock())
+        probe = MagicMock()
+        patch.setattr("socket.create_connection", probe)
         script = op["command"][2].removeprefix("from pathlib import Path\n")
         exec(script, {"Path": lambda path: tmp_path / Path(path).relative_to("/home/user")})
+    probe.assert_called_once_with(("127.0.0.1", site["port"]), timeout=1)
     path = tmp_path / "Files/ops.zip"
     assert path.stat().st_mtime == 1796864400 and path.stat().st_mode & 0o777 == 0o444
     with ZipFile(path) as archive:
@@ -1940,9 +2033,11 @@ def test_desktop_settings_only_and_controller_errors(monkeypatch):
     post.return_value.json.return_value = {"returncode": 1, "error": "unknown key"}
     with pytest.raises(RuntimeError, match="unknown key"):
         apply_desktop_scenario(pack, controller_url="http://guest", post_fn=post)
-    run = Mock()
+    run = Mock(return_value=subprocess.CompletedProcess([], 1))
     monkeypatch.setattr("subprocess.run", run)
     exec(post.call_args.kwargs["json"]["command"][2], {})
+    for name in ("code", "gedit", "gimp", "gimp-2.10", "vlc", "nautilus", "gnome-control-c"):
+        run.assert_any_call(["pkill", "-TERM", "-x", name])
     run.assert_any_call(["gsettings", "set", setting["schema"], "clock-format", "24h"], check=True)
     post.return_value.raise_for_status.side_effect = requests.HTTPError("HTTP 500")
     post.return_value.text = "argument list too long".ljust(300) + "excess"
@@ -1956,8 +2051,8 @@ def test_android_settings_alarms_and_staged_imports():
                 {"kind": "settings", "namespace": "system", "key": "time_12_24", "value": "24"}]
     alarms = [{"hour": 6, "minutes": 5, "message": "Maya's train"}, {"hour": 23, "minutes": 59}]
     pack = {"platform": "android", "scenario": "Trip", "settings": settings, "alarms": alarms,
-            "files": [{"path": "Download/Trip.GPX", "content": "<gpx/>"},
-                      {"path": "Download/Trip.ics", "content": "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"}]}
+            "files": [{"path": "Download/Trip.GPX", "app": "android_opentracks", "content": "<gpx/>"},
+                      {"path": "Download/Trip.ics", "app": "android_calendar", "content": "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"}]}
     apps = build_base_env(pack)["apps"]
     assert generate_scenario_pack("Trip", "android", list(apps), Mock(return_value=pack)) == pack
     assert apps["android_settings"] == [{"type": "setting", **s} for s in settings]
@@ -1967,16 +2062,16 @@ def test_android_settings_alarms_and_staged_imports():
     assert apps["android_calendar"][0]["path"] == "/sdcard/Download/Trip.ics"
     for index, app in enumerate(["android_opentracks", "android_calendar"]):
         entry, = apps[app]
-        push = ops[3 * index + 1]
+        push = ops[4 * index + 1]
         assert entry["ready_for_import"] is True and entry["path"] == push["command"][-1]
         assert push["content"] == pack["files"][index]["content"]
-    night, clock, *alarm_commands = [shlex.split(op["command"][-1]) for op in ops[6:10]]
+    night, clock, *alarm_commands = [shlex.split(op["command"][-1]) for op in [*ops[8:11], ops[12]]]
     assert night == ["cmd", "uimode", "night", "yes"]
     assert clock == ["settings", "put", "system", "time_12_24", "24"]
     extra = "android.intent.extra.alarm."
     for command, alarm in zip(alarm_commands, alarms, strict=True):
         label = ["--es", extra + "MESSAGE", alarm["message"]] if "message" in alarm else []
-        assert command == ["am", "start", "-a", "android.intent.action.SET_ALARM", "-p", "com.google.android.deskclock",
+        assert command == ["am", "start", "-W", "-a", "android.intent.action.SET_ALARM", "-p", "com.google.android.deskclock",
                            "--ei", extra + "HOUR", str(alarm["hour"]), "--ei", extra + "MINUTES", str(alarm["minutes"]),
                            *label, "--ez", extra + "SKIP_UI", "true"]
 
@@ -2280,6 +2375,28 @@ def test_build_base_env_does_not_attribute_disk_files_to_private_db_android_apps
     }
     apps = build_base_env(scenario)["apps"]
     assert not (set(apps) & {"android_broccoli", "android_joplin", "android_expense"})
-    assert {f["name"] for f in apps["android_files"]} == {"recipe.txt", "receipts.csv"}
-    assert [f["name"] for f in apps["android_markor"]] == ["plan.md"]
+    assert {f["name"] for f in apps["android_files"]} == {"recipe.txt", "receipts.csv", "plan.md"}
     assert apps["android_calendar"][0]["ready_for_import"] is True
+
+
+def test_english_generation_normalizes_typography_and_preserves_exact_graph_values(task_graph):
+    path, graph = task_graph
+    enum = "Week–end"
+    graph["functions"]["f0001"]["parameters"].update(days=[enum], title="text")
+    path.write_text(json.dumps(graph))
+    raw = "“Sam’s”\u00a0plan—due…"
+    clean = "\"Sam's\" plan-due..."
+    item = generation_item("query", ["f0001"], expected_branch="", instruction=raw,
+                           coupling_reason=raw, expected_answer=raw,
+                           expected_params={"f0001": {"days": enum, "title": enum}})
+    item["verification_contract"]["file_checks"] = [
+        {"path": "Documents/test.txt", "expect": "modified", "must_contain": [raw], "must_not_contain": []}]
+    model = Mock(return_value={"tasks": [item]})
+    task, = generate_tasks(path, None, model, count=1)["tasks"]
+    model.assert_called_once()
+    assert [task[k] for k in ("instruction", "coupling_reason", "expected_answer")] == [clean] * 3
+    assert task["expected_params"] == {"f0001": {"days": enum, "title": "Week-end"}}
+    contract = task["verification_contract"]
+    values = {obs["name"]: obs["expected_value"] for obs in contract["expected_observations"]}
+    assert values["answer"] == clean and values["days"] == enum and values["title"] == "Week-end"
+    assert contract["file_checks"][0]["must_contain"] == [clean]

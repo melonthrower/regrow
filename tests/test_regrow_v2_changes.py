@@ -599,11 +599,13 @@ def test_generation_waves_use_preconditions(tmp_path, mode, legacy):
     output_path = tmp_path / "tasks.json"
     functions = [
         {
-            "id": "f0001", "name": "Create alarm", "entry_region": "r0001", "parameters": {"label": "文本"},
+            "id": "f0001", "name": "Create alarm", "entry_region": "r0001", "involved_regions": ["r0001"],
+            "parameters": {"label": "文本"},
             "preconditions": [],
         },
         {
-            "id": "f0002", "name": "Edit alarm", "entry_region": "r0001", "parameters": {"label": "文本"},
+            "id": "f0002", "name": "Edit alarm", "entry_region": "r0001", "involved_regions": ["r0001"],
+            "parameters": {"label": "文本"},
             "preconditions": ["An alarm exists"],
         },
     ]
@@ -2761,3 +2763,52 @@ def test_recovery_foreground_does_not_veto_local_document_selection(tmp_path):
     assert loop.store.data["regions"][dest]["name"] == "Choose local file"
     assert loop.store.data["regions"][source]["transitions"][0]["to_region"] == dest
     assert "Android 外部恢复" not in loop.call_model.call_args.args[0]["user_prompt"]
+
+
+def test_private_seed_manifest_and_scenario_typography(tmp_path):
+    from regrow_v2.seed_env import build_base_env, generate_scenario_pack
+
+    app = "android_tasks"
+    pack = {"scenario": "Maya’s “plan” — today…", "platform": "android", "files": []}
+    generated = generate_scenario_pack("Plan", "android", [app], Mock(return_value=pack))
+    assert generated["scenario"] == '''Maya's "plan" - today...'''
+    manifest = tmp_path / "manifest.json"
+    assert build_base_env(generated, [app], manifest_path=manifest)["apps"] == {}
+    manifest.write_text(json.dumps({"apps": {
+        app: {"entities": [{"name": "Review notes", "priority": "High", "verification": {"evidence": []}}]},
+        "android_broccoli": {"entities": [{"name": "Pasta"}]},
+    }}))
+    assert build_base_env(generated, [app], manifest_path=manifest)["apps"] == {
+        app: [{"type": "preseeded_entity", "name": "Review notes", "priority": "High"}]}
+    path = Path(__file__).resolve().parents[1] / "artifacts/runs/20261202_v2_sol12/seeds/seeded_android_manifest.json"
+    entities = json.loads(path.read_text())["apps"]
+    for app in ("android_tasks", "android_audiorecorder", "android_broccoli", "android_expense", "android_joplin"):
+        seeded = build_base_env(generated, [app])["apps"]
+        assert set(seeded) == {app}
+        for summary, entity in zip(seeded[app], entities[app]["entities"], strict=True):
+            assert summary["type"] == "preseeded_entity" and summary["name"] == entity["name"]
+            assert "verification" not in summary
+
+
+def test_alarm_poll_matches_sql_label_and_reports_timeout():
+    import shlex
+    import sqlite3
+    from regrow_v2.seed_env import apply_android_scenario
+
+    alarm = {"hour": 8, "minutes": 20, "message": "Maya's plan"}
+    pack = {"scenario": "Plan", "platform": "android", "files": [], "alarms": [alarm]}
+    operations = apply_android_scenario(pack, serial="offline", dry_run=True)
+    poll = operations[1]["command"][-1]
+    query = shlex.split(poll.split('do [ "$(', 1)[1].split(')" =', 1)[0])
+    assert query[:4] == ["su", "0", "sqlite3", "-readonly"]
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE alarm_templates (hour, minutes, label)")
+    db.execute("INSERT INTO alarm_templates VALUES (8, 20, 'Other')")
+    assert db.execute(query[-1]).fetchall() == []
+    db.execute("INSERT INTO alarm_templates VALUES (8, 20, ?)", (alarm["message"],))
+    assert db.execute(query[-1]).fetchall() == [(1,)]
+    db.close()
+    for value, expected in [("1", 0), ("", 1)]:
+        result = subprocess.run(["sh", "-c", f"su() {{ echo '{value}'; }}; sleep() {{ :; }}; " + poll],
+                                capture_output=True)
+        assert result.returncode == expected

@@ -6,7 +6,7 @@ from pathlib import Path
 
 from jsonschema import Draft7Validator
 
-from .consolidate import _IDS, _JsonModel, _region_detail, _valid_ids, _write_json
+from .consolidate import _IDS, _JsonModel, _region_detail, _valid_ids, _write_json, validate_frozen_graph
 from .generate import (_function_index, _generation_catalog, describe_function_outcome,
                        normalize_verification_contract)
 from .seed_env import snapshot_file_checks, verify_file_checks
@@ -173,12 +173,12 @@ def _load_collection_graph(paths: Path | Sequence[Path]) -> dict:
     if not paths:
         raise ValueError("Expected at least one frozen graph")
     if len(paths) == 1:
-        return json.loads(paths[0].read_text(encoding="utf-8"))
+        return validate_frozen_graph(json.loads(paths[0].read_text(encoding="utf-8")), str(paths[0]))
 
     slugs, *_ = _generation_catalog(paths, "mixed", 0)
     merged = {"regions": {}, "controls": {}, "functions": {}, "entry_regions": [], "app_names": {}}
     for slug, path in zip(slugs, paths):
-        graph = json.loads(path.read_text(encoding="utf-8"))
+        graph = validate_frozen_graph(json.loads(path.read_text(encoding="utf-8")), str(path))
         merged["app_names"][slug] = graph.get("app") or slug
 
         def qualify(local_id):

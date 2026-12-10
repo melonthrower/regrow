@@ -89,7 +89,7 @@ _COMMON_RULES = (
     "在 source_regions 列出必须观察输入事实的区域（无需读取源信息时留空）；executed_functions 仅列当前环境实际分支必需的业务功能。"
     "expected_observations 为每项必需的具体目标值、计算结果或查询答案列出所属 function_id、明确的 name 与准确的 expected_value。"
     "用 answer 表示查询答案。根据功能的参数区域、执行结果区域和提交证据设计可见终态。涉及磁盘文件终态时在 file_checks 写明"
-    "相对于访客存储根的安全路径、预期 created/modified/unchanged 及所需或禁止的字面内容；没有磁盘目标时留空。"
+    "相对于访客存储根的安全路径及预期 created/modified/unchanged；除非指令明确规定了固定原句，must_contain 仅填写由指令和环境唯一确定的关键数值或标识符等原子子串，不捆绑未指定的自由措辞；没有磁盘目标时留空。"
     "functions 按业务顺序列出功能 ID，target_regions 填实际目标区块 ID。"
     '多个原子操作存在同名参数时，expected_params 可按 function_id 分组，例如 {"f0008": {"状态": "开启"}, "f0009": {"状态": "关闭"}}。'
 )

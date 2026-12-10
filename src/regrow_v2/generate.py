@@ -5,6 +5,9 @@ from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
+from jsonschema import Draft7Validator
+
+from .seed_env import validate_guest_rel_path, validate_local_site_urls
 from .consolidate import _IDS, _JsonModel, _is_type_placeholder_list, _valid_ids, _write_json
 from .prompts import _STRING, _array, _object
 
@@ -22,8 +25,23 @@ _PLAN_SCENARIO = _object(
 )
 _PLAN_SCHEMA = _object(scenarios=_array(_PLAN_SCENARIO), selected_functions=_IDS)
 _CROSS_RULES = (
-    "每条任务必须使用至少两个不同应用的功能，用真实的数据、产物或状态交接实现一个业务目标，禁止拼接无关操作。"
-    "expected_params 按带应用前缀的 function_id 分组。"
+    "每条任务必须使用至少两个不同应用的功能，通过以下任一方式实现一个业务目标："
+    "信息传递（从 A 读取具体事实并用于 B，指令说明取值来源和用途，不泄露事实的具体值）；"
+    "文件交接（在 A 创建、编辑、保存或导出产物，再在 B 打开、整理、验证或引用该产物）；"
+    "跨应用条件判断（查看 A 的状态或内容，据此在 B 执行有实质差异的 then 或 else 操作）；"
+    "跨应用汇总查询（结合或比较 A 和 B 的信息以回答问题）。"
+    "涉及移动应用或应用内条目（如笔记、任务、日程、邮件、闹钟、消息）时，明确写出每个相关应用在 app_names 中的真实英文显示名称，并用名称或其他可见属性指明条目。"
+    "涉及桌面文件时，必须给出文件名、扩展名以及所在目录路径（如 Documents/HarborClinic/Q3_audit_notes.md，勿省略子目录）。"
+    "整批覆盖不同任务结构、耦合方式和业务对象，避免反复套用同一功能组合。禁止没有数据依赖的伪顺序任务和拼接无关操作。"
+    "成题时将 expected_params 按带应用前缀的 function_id 分组，参数键使用对应功能的 parameters 中的键。"
+    "跨应用读后写任务可在 expected_params 中记录从 env_summary 推导的目标值供验收，指令中不得泄露该值。"
+)
+_CONTRACT = _object(
+    source_regions={**_IDS, "uniqueItems": True},
+    executed_functions={**_IDS, "uniqueItems": True},
+    expected_observations=_array(_object(function_id=_STRING, name=_STRING, expected_value=_STRING)),
+    file_checks=_array(_object(path=_STRING, expect={"type": "string", "enum": ["created", "modified", "unchanged"]},
+                               must_contain=_IDS, must_not_contain=_IDS)),
 )
 _TASK = _object(
     instruction=_STRING,
@@ -35,6 +53,7 @@ _TASK = _object(
     functions=_IDS,
     target_regions=_IDS,
     expected_params={"type": "object"},
+    verification_contract=_CONTRACT,
 )
 _STRUCTURE_RULES = (
     "优先围绕应用的核心业务对象（如任务、日程、闹钟、文件、文档、条目等）生成带多个具体参数的深度任务（如同时指定标题、日期/时间、优先级、提醒、标签或子任务），避免过多堆砌外围偏好设置开关。"
@@ -53,17 +72,24 @@ _STRUCTURE_RULES = (
 )
 _COMMON_RULES = (
     "只使用给定的已知功能、选项与 preconditions，根据已提供的 env_summary 和截图判断当前环境。"
-    "风格贴近 OSWorld / AndroidWorld：用目标导向的自然用户语言描述想达成的业务结果，不要写成“先点…再检查…然后…”的操作说明书或流程图伪代码。"
+    "env_summary（含 base_fixtures）可能给出 system_time（模拟日期、时间和星期）、device_state（电量、GPS、DND、Wi-Fi、蓝牙）、clipboard 和 notifications。\n"
+    "还可能有 contacts、call_logs、calendar_events、文件 mtime 和 .zip 成员、git_repos 或离线 local_sites（http://127.0.0.1:<port>）；按业务需要利用这些事实设计时间或状态分支和跨应用任务。\n"
+    "指令风格要求：站在真实用户视角，用一两句简洁自然的口语说明想达成的业务结果与关键约束，不要写成“先点…再切到…然后…”的操作手册，也不要提及按钮/菜单/下拉框等界面控件词；每条指令都必须对应屏幕可客观核验的终态，避免主观开放式要求。"
     + _STRUCTURE_RULES +
     "coupling_reason 用一句话说明原子操作为何需要组合或如何分支，single 可写简短的业务目标说明。"
     'conditional 和 hierarchical 在 expected_branch 按当前环境填 "then" 或 "else"（嵌套时标注外层分支），'
     '其余结构填 ""。expected_branch 仅供生成校验和任务元数据使用，指令只用自然口语说明条件与分支目标（如 "Update Review roadmap to high priority if it already exists; otherwise create it."）。'
     'query 在 expected_answer 中填写基于 env_summary 的预期答案，其余结构填 ""。预期答案仅供验收和任务元数据使用，不写入指令。'
     "difficulty 在 single 或只引用 1 个功能的 query 时填 single，其余填 multi。"
-    "每条指令都会交给只看指令和屏幕的 GUI 执行器完成并验收：所有需要输入或选择的值必须简短具体且能从指令原文或界面/前序状态中唯一确定，不得在 expected_params 中填写指令未给出的额外内容。"
-    "expected_params 必须以“具体字段名: 指令指定的目标值”记录指令明确要求的关键输入值与选项（如具体标题、名称、日期、优先级）；不要填入指令未要求的交互方式或控件模式（如输入方式、表盘/键盘），也不要照抄功能 parameters 中的“可填写字段”“已观察示例”等元描述列表。"
+    "每条指令都会交给只看指令和屏幕的 GUI 执行器完成并验收：所有需要输入或选择的值必须简短具体且能从指令原文或界面/前序状态中唯一确定，不得在 expected_params 中填写任务未要求的额外内容。"
+    "expected_params 必须以“具体字段名: 目标值”记录指令要求的关键输入值与选项（如具体标题、名称、日期、优先级）；不要填入指令未要求的交互方式或控件模式（如输入方式、表盘/键盘），也不要照抄功能 parameters 中的“可填写字段”“已观察示例”等元描述列表。"
     "指令与 expected_params 中的有限枚举值必须逐字使用对应 parameters 列表中的原值，且注意参数之间的业务相容性（如不重复时勿同时指定重复星期或结束方式）。"
     "名称、城市、计时器标题、搜索词等自由输入值一律使用 ASCII 英文（如 Morning Run、Tokyo、Standup、Tea Timer）。"
+    "verification_contract 是私有验收依据。公开指令与 functions、target_regions 覆盖所有候选分支，勿泄露实际分支、计算结果或答案。"
+    "在 source_regions 列出必须观察输入事实的区域（无需读取源信息时留空）；executed_functions 仅列当前环境实际分支必需的业务功能。"
+    "expected_observations 为每项必需的具体目标值、计算结果或查询答案列出所属 function_id、明确的 name 与准确的 expected_value。"
+    "用 answer 表示查询答案。根据功能的参数区域、执行结果区域和提交证据设计可见终态。涉及磁盘文件终态时在 file_checks 写明"
+    "相对于访客存储根的安全路径、预期 created/modified/unchanged 及所需或禁止的字面内容；没有磁盘目标时留空。"
     "functions 按业务顺序列出功能 ID，target_regions 填实际目标区块 ID。"
     '多个原子操作存在同名参数时，expected_params 可按 function_id 分组，例如 {"f0008": {"状态": "开启"}, "f0009": {"状态": "关闭"}}。'
 )
@@ -73,23 +99,25 @@ _PROMPTS = {
         + _COMMON_RULES
     ),
     "osworld": (
-        "根据冻结图中的 functions、parameters 和 preconditions 生成 OSWorld 风格的端到端真实用户指令。"
+        "根据冻结图中的 functions、parameters 和 preconditions 生成端到端复合任务。"
         "组合服务于同一业务场景的操作，导航点击不计入操作数。"
         + _COMMON_RULES
     ),
     "wave1": (
-        "当前为第 1 波（冷启动环境播种波次）：初始环境无预存业务条目（如有首屏截图请结合当前画面状态）。"
+        "当前为第 1 波（环境播种波次）：若提供 env_summary，利用容器中已准备的状态和文件直接完成跨应用交接，或结合 preconditions == [] 的功能创建新主题的实体。"
+        "若未提供 env_summary，按干净的初始环境生成任务。如有首屏截图，结合当前画面判断可用状态。"
         "优先选择能创建持久业务实体（如新建日程、任务、闹钟、文档、分类等）或关键基础配置且满足 preconditions == [] 的功能，不要对空列表单独执行只读搜索、排序或筛选。"
         "为同类对象取不同名称、保留不同状态或属性，使后续第 2 波编辑、查询、条件分支任务拥有丰富可区分的真实存量。"
-        "首步必须满足 preconditions == [] 或仅依赖初始界面固有状态。后续操作所需条件须能在初始界面取得或由本指令前序操作建立。"
+        "首步的 preconditions 必须为空或由初始环境满足。后续操作所需条件可由初始环境满足，也可由本指令前序操作建立。"
         "输入文字、选中文本或切换模式等局部准备可在执行任务时完成。"
         "可混合深度核心业务 single（单功能多参数精配）与自然目标导向的 sequential、conjunctive。"
         "避免生成在冷启动空环境中查找不存在条目、必走 else 的分支。"
         + _COMMON_RULES
     ),
     "wave2": (
-        "当前为第 2 波（状态演进波次）任务生成：请结合 env_summary（前序波次已在环境中真实落地的对象与状态）"
+        "当前为第 2 波（状态演进波次）任务生成：请结合 env_summary（环境中已准备或由前序波次建立的对象与状态）"
         "及当前环境截图（如有），对照各功能的自然语言 preconditions，选择现有对象或状态已满足具体前置条件的功能。"
+        "若 env_summary 包含 base_fixtures 和 session_entities，优先用 session_entities 中的新建实体设计跨应用传递、条件分支和查询，避免反复只使用旧的基础数据。"
         "不要重复设置已经处于目标值的选项，不要把任务退化成单开关反转，不同任务之间尽量覆盖不同的功能区与对象。"
         "根据可用功能与真实存量，合理混合深度编辑、整理或多步工作流（single / sequential / conjunctive）、"
         "自然条件分支（conditional / hierarchical）以及可通过查看、搜索或筛选回答的 query。"
@@ -142,6 +170,119 @@ def _function_index(graph):
         entry.setdefault("preconditions", [])
         catalog[fid] = entry
     return catalog
+
+
+def describe_function_outcome(graph: dict, fid: str) -> dict:
+    functions = graph["functions"]
+    fn = functions[fid] if isinstance(functions, dict) else _function_index(graph)[fid]
+    controls, regions = graph.get("controls", {}), graph.get("regions", {})
+    param_controls = fn.get("param_controls", {})
+    param_regions = {name: controls[cid]["region_id"] for name, cid in param_controls.items()
+                     if cid in controls and controls[cid].get("region_id") in regions}
+    control_ids = [cid for cid in fn.get("controls", []) if cid in controls]
+    execution = [cid for cid in control_ids if cid not in param_controls.values()] or control_ids
+    destinations, details = [], {}
+    evidence = [fn["summary"]] if fn.get("summary") else []
+    for cid in execution:
+        control = controls[cid]
+        region = regions.get(control.get("region_id"), {})
+        edges = [edge for edge in region.get("transitions", [])
+                 if edge.get("from_control") == cid and edge.get("to_region") in regions
+                 and edge.get("verified", True) is not False]
+        destinations.extend(edge["to_region"] for edge in edges)
+        details[cid] = {**{key: control.get(key) for key in ("name", "usage", "region_id")}, "transitions": edges}
+        if control.get("usage"):
+            evidence.append(control["usage"])
+    if not destinations and fn.get("entry_region") in regions:
+        destinations.append(fn["entry_region"])
+    ids = {*destinations, *param_regions.values(), *fn.get("involved_regions", [])}
+    descriptions = {rid: {k: regions[rid][k] for k in ("name", "role", "landmarks") if k in regions[rid]}
+                    for rid in sorted(ids) if rid in regions}
+    return {**fn, "id": fid, "function_id": fid, "preconditions": fn.get("preconditions", []),
+            "param_regions": param_regions, "exec_controls": execution,
+            "outcome_regions": list(dict.fromkeys(destinations)), "commit_evidence": evidence,
+            "region_descriptions": descriptions, "execution_details": details}
+
+
+def _validate_contract(contract, task, graph, public, functions):
+    error = next(Draft7Validator(_CONTRACT).iter_errors(contract), None)
+    if error:
+        raise ValueError(f"verification_contract{error.json_path[1:]}: {error.message}")
+    executed = contract["executed_functions"]
+    if public and not executed:
+        raise ValueError("Expected at least one executed function for graph-grounded tasks")
+    if any(("functions" in task and fid not in public) or (graph is not None and fid not in functions)
+           for fid in executed):
+        raise ValueError("executed_functions must reference known public functions")
+    if ("functions" in task and task.get("structure") not in ("conditional", "hierarchical")
+            and set(executed) != set(public)):
+        raise ValueError("Unconditional verification_contract must cover all functions")
+    if graph is not None and any(rid not in graph.get("regions", {}) for rid in contract["source_regions"]):
+        raise ValueError("Unknown source_regions in verification_contract")
+    seen = set()
+    for item in contract["expected_observations"]:
+        name = item["name"].strip()
+        key = (item["function_id"], name)
+        if key in seen or item["function_id"] not in (executed or [""]) or not name or not item["expected_value"].strip():
+            raise ValueError("Expected unique, nonblank observations owned by executed functions")
+        if name == "answer" and task.get("expected_answer") and item["expected_value"] != task["expected_answer"]:
+            raise ValueError("answer observation contradicts expected_answer")
+        seen.add(key)
+    if (task.get("expected_params") or task.get("expected_answer")) and not seen:
+        raise ValueError("Expected observations for concrete task values")
+    for check in contract["file_checks"]:
+        validate_guest_rel_path(check["path"])
+
+
+def _legacy_contract(task, public, functions):
+    observations = []
+
+    def observe(fid, name, value):
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        observations.append({"function_id": fid, "name": name, "expected_value": text})
+
+    for name, value in task.get("expected_params", {}).items():
+        if name in public and isinstance(value, dict):
+            for param, target in value.items():
+                observe(name, param, target)
+        else:
+            owners = [fid for fid in public if name in functions.get(fid, {}).get("parameters", {})]
+            observe((owners or public or [""])[-1], name, value)
+    if task.get("expected_answer"):
+        observe((public or [""])[-1], "answer", task["expected_answer"])
+    return {"source_regions": [], "executed_functions": public,
+            "expected_observations": observations, "file_checks": []}
+
+
+def normalize_verification_contract(task: dict, graph: dict | None = None) -> dict:
+    public = list(dict.fromkeys(task.get("functions", [])))
+    functions = _function_index(graph or {})
+    if "verification_contract" in task:
+        raw = task["verification_contract"]
+        if not isinstance(raw, dict):
+            raise ValueError("verification_contract must be an object")
+        contract = {"file_checks": [], **raw}
+        contract.pop("active_branch", None)
+    else:
+        contract = _legacy_contract(task, public, functions)
+    _validate_contract(contract, task, graph, public, functions)
+    return contract
+
+
+def _local_site_groups(summary):
+    if isinstance(summary, list):
+        for value in summary:
+            yield from _local_site_groups(value)
+    elif isinstance(summary, dict):
+        if summary.get("type") == "local_site":
+            yield [summary]
+        for key, value in summary.items():
+            if key == "local_sites" and isinstance(value, list) and all(
+                isinstance(site, dict) and "pages" in site and ("port" in site or "url" in site) for site in value
+            ):
+                yield value
+            else:
+                yield from _local_site_groups(value)
 
 
 def _matches_dict_domain(item, domain):
@@ -228,7 +369,7 @@ def parse_structures_spec(raw: Sequence[str] | dict[str, int] | None, *, count: 
 
 def _generation_catalog(paths, *_):
     # collect._load_collection_graph still passes the former mode and count.
-    catalog, regions, owners = {}, {}, {}
+    catalog, regions, owners, app_names = {}, {}, {}, {}
     apps = []
     cross_app = len(paths) > 1
     for path in paths:
@@ -244,19 +385,25 @@ def _generation_catalog(paths, *_):
                 app = f"{base}-{suffix}"
                 suffix += 1
         apps.append(app)
+        app_names[app] = graph.get("app") or app
         prefix = f"{app}/" if cross_app else ""
         regions.update({prefix + rid: region["name"] for rid, region in graph["regions"].items()})
         for fid, fn in _function_index(graph).items():
             key = prefix + fid
+            outcome = describe_function_outcome(graph, fid)
             entry = fn.get("entry_region")
             catalog[key] = {
                 "id": key, "name": fn.get("name", ""), "summary": fn.get("summary", ""),
                 "preconditions": fn["preconditions"], "parameters": fn.get("parameters", {}),
                 "entry_region": prefix + entry if entry else "",
+                "param_regions": {name: prefix + rid for name, rid in outcome["param_regions"].items()},
+                "exec_controls": [prefix + cid for cid in outcome["exec_controls"]],
+                "outcome_regions": [prefix + rid for rid in outcome["outcome_regions"]],
+                "commit_evidence": outcome["commit_evidence"],
                 "involved_regions": [prefix + rid for rid in fn.get("involved_regions", [])],
             }
             owners[key] = app
-    return apps, catalog, regions, owners
+    return apps, catalog, regions, owners, app_names
 
 
 def _plan(model, context, catalog, owners, shots, rules, *, limit):
@@ -288,8 +435,9 @@ def _plan(model, context, catalog, owners, shots, rules, *, limit):
 
     prompt = (
         "为 count 条任务规划可在当前环境执行的业务场景，对照 env_summary、截图和功能 preconditions 选择功能。"
-        "wave1 选择无前置条件的核心创建或配置功能建立后续可用存量，wave2 利用已有存量并兼顾条件分支，"
-        "osworld 组合端到端业务操作，mixed 可混合单功能和组合任务。"
+        "wave1 可使用 env_summary 中已准备的状态和文件，也可用无前置条件的功能建立新存量。"
+        "wave2 利用已有存量，跨应用传递、条件分支和查询优先使用 session_entities 中的新建实体（如有）。"
+        "端到端复合任务组合服务于同一业务场景的操作，mixed 可混合单功能和组合任务。"
         "根据结构、配额和操作数要求提出骨架，说明主题及操作之间的交接，列出候选功能 ID。"
         f"将必需功能优先列入 selected_functions，最多 {limit} 个；下一阶段会展开其参数并生成指令。"
     )
@@ -297,7 +445,7 @@ def _plan(model, context, catalog, owners, shots, rules, *, limit):
                      _PLAN_SCHEMA, screenshots=shots, validate=validate)
 
 
-def generate_tasks(frozen_graph_path: Path | Sequence[Path], output_path: Path, call_model, *,
+def generate_tasks(frozen_graph_path: Path | Sequence[Path], output_path: Path | None, call_model, *,
                    count: int = 6, mode: str = "mixed", lang: str = "en",
                    env_screenshots: list[str | Path] = (),
                    env_summary: list[dict] | dict | str | None = None,
@@ -320,12 +468,12 @@ def generate_tasks(frozen_graph_path: Path | Sequence[Path], output_path: Path, 
     paths = [frozen_graph_path] if isinstance(frozen_graph_path, (Path, str)) else list(frozen_graph_path)
     if not paths:
         raise ValueError("Expected at least one frozen graph")
-    apps, catalog, regions, owners = _generation_catalog(paths)
+    apps, catalog, regions, owners, app_names = _generation_catalog(paths)
     cross_app = len(apps) > 1
     identity = {"app": "+".join(apps)}
     if cross_app:
         identity["apps"] = apps
-    context = {"count": count, "mode": mode, "lang": lang, **identity}
+    context = {"count": count, "mode": "端到端复合任务" if mode == "osworld" else mode, "lang": lang, **identity}
     if env_summary is not None:
         context["env_summary"] = env_summary
     if structures is not None:
@@ -333,6 +481,7 @@ def generate_tasks(frozen_graph_path: Path | Sequence[Path], output_path: Path, 
     explicit_range = min_ops is not None or max_ops is not None
     rules = _LANG_RULES[lang]
     if cross_app:
+        context["app_names"] = app_names
         rules += _CROSS_RULES
     if explicit_range:
         context["ops_range"] = {"min": min_ops, "max": max_ops}
@@ -347,6 +496,8 @@ def generate_tasks(frozen_graph_path: Path | Sequence[Path], output_path: Path, 
     if count:
         if not catalog:
             raise ValueError("Cannot ground a task in an empty function catalog")
+        site_groups = list(_local_site_groups(env_summary))
+        sites = [site for group in site_groups for site in group]
         # Keep the transport's stage field and expose the generation step to API callers.
         model = _JsonModel(lambda request: call_model({**request, "step": request["stage"]}))
         shots = [str(p) for p in env_screenshots]
@@ -361,12 +512,15 @@ def generate_tasks(frozen_graph_path: Path | Sequence[Path], output_path: Path, 
             )
         else:
             scope_rule = "只使用给定的 functions 和 regions。"
-        referenced = {rid for fn in catalog.values() for rid in [fn["entry_region"], *fn["involved_regions"]]}
+        referenced = {rid for fn in catalog.values() for rid in (
+            fn["entry_region"], *fn["involved_regions"], *fn["param_regions"].values(), *fn["outcome_regions"]
+        )}
         regions = {rid: name for rid, name in regions.items() if rid in referenced}
         context.update(functions=list(catalog.values()), regions=regions)
         schema = _object(tasks={**_array(_TASK), "minItems": count, "maxItems": count})
 
         def validate(reply):
+            normalized = []
             if len(reply["tasks"]) != count:
                 raise ValueError(f"Expected {count} tasks")
             for item in reply["tasks"]:
@@ -422,9 +576,13 @@ def generate_tasks(frozen_graph_path: Path | Sequence[Path], output_path: Path, 
                     if any(fid not in refs or not isinstance(values, dict) for fid, values in params.items()):
                         raise ValueError("Group expected_params by referenced namespaced function ID")
                 _check_params(params, [catalog[fid] for fid in refs], strict_names=cross_app or mode == "osworld")
+                contract = normalize_verification_contract(item, {"functions": catalog, "regions": regions})
+                if site_groups:
+                    validate_local_site_urls([item["instruction"], params, item.get("expected_answer"), contract], sites)
+                normalized.append({**item, "verification_contract": contract})
             if isinstance(structures, dict) and Counter(item["structure"] for item in reply["tasks"]) != structures:
                 raise ValueError("Generated structures must match structure_quota")
-            return reply["tasks"]
+            return normalized
 
         prompt = _PROMPTS[mode] + scope_rule + rules
         items = model.ask("generate", prompt, context, schema, screenshots=shots, validate=validate)
@@ -440,6 +598,7 @@ def generate_tasks(frozen_graph_path: Path | Sequence[Path], output_path: Path, 
                 "functions": task_fns,
                 "target_regions": _valid_ids(item["target_regions"], regions),
                 "expected_params": item["expected_params"],
+                "verification_contract": item["verification_contract"],
             }
             if item["expected_branch"]:
                 task["expected_branch"] = item["expected_branch"]
@@ -447,5 +606,74 @@ def generate_tasks(frozen_graph_path: Path | Sequence[Path], output_path: Path, 
                 task["expected_answer"] = item["expected_answer"]
             tasks.append(task)
     result = {**identity, "mode": mode, "tasks": tasks}
-    _write_json(output_path, result)
+    if output_path is not None:
+        _write_json(output_path, result)
     return result
+
+
+def review_tasks(tasks_data: dict, call_model, *, env_summary: list[dict] | dict | str | None = None) -> dict:
+    tasks = tasks_data["tasks"]
+    task_ids = {task["id"] for task in tasks}
+    if len(task_ids) != len(tasks):
+        raise ValueError("Candidate task IDs must be unique")
+    context = {"tasks": tasks}
+    if env_summary is not None:
+        context["env_summary"] = env_summary
+    schema = _object(reviews=_array(_object(
+        id=_STRING,
+        causal_needed={"type": "boolean"},
+        env_feasible={"type": "boolean"},
+        objectively_verifiable={"type": "boolean"},
+        keep={"type": "boolean"},
+        reason=_STRING,
+    )))
+    prompt = (
+        "You are a strict pre-collection quality gate for GUI tasks. Each kept task costs 10+ live VLM steps, "
+        "so verify carefully against `env_summary` and reject any task that fails ANY of the three general gates:\n"
+        "1. `causal_needed`: Every involved app and step must materially affect the outcome. Set false if "
+        "skipping an earlier app still lets the user complete the later action with the exact same result from "
+        "the instruction alone, if the instruction leaks a fact meant to be read from another app, or if the "
+        "requested change leaves the current environment state unchanged (no-op).\n"
+        "2. `env_feasible`: Execution runs inside an isolated offline VM/emulator with no internet, no outbound "
+        "email server, and no cellular/telephony network (local files, local mailboxes, and pre-seeded inbox "
+        "messages can be read/edited, but sending email/SMS to external recipients, placing phone calls, or "
+        "calling live web services cannot succeed). Every referenced object, record, attribute, and action must "
+        "exist in `env_summary` in the form expected by the task. Set false if the task assumes a file on disk "
+        "is already an in-app record before import, relies on properties absent from the actual asset, or requires "
+        "unreachable external delivery/services. Seeded local_sites (http://127.0.0.1:<port>), system_time, "
+        "device_state, clipboard, notifications, git_repos, contacts, call_logs and calendar_events explicitly "
+        "listed in env_summary are present and usable inside the offline VM/emulator.\n"
+        "3. `objectively_verifiable`: The final state or query answer must be objectively checkable on screen "
+        "and mathematically/factually consistent with `env_summary`, with no subjective aesthetic judgment.\n"
+        "Set `keep = true` ONLY when all three gates are true. Do not reject a genuinely valid task over minor "
+        "wording preferences. Return every task ID once with all three booleans, `keep`, and a brief `reason`."
+    )
+
+    def validate(reply):
+        by_id = {}
+        for review in reply["reviews"]:
+            rid = review.get("id")
+            if not isinstance(rid, str) or rid not in task_ids:
+                raise ValueError(f"Unknown review ID: {rid!r}")
+            if rid in by_id:
+                raise ValueError(f"Duplicate review ID: {rid}")
+            reason = review.get("reason")
+            gates = ("causal_needed", "env_feasible", "objectively_verifiable")
+            if any(type(review.get(g)) is not bool for g in (*gates, "keep")) or not isinstance(reason, str) or not reason.strip():
+                raise ValueError(f"Expected boolean gate decisions and a brief reason for {rid}")
+            keep = all(review[g] for g in gates) and review["keep"]
+            by_id[rid] = {**review, "keep": keep}
+        if missing := task_ids - by_id.keys():
+            raise ValueError(f"Missing review IDs: {sorted(missing)}")
+        return by_id
+
+    reviews = _JsonModel(call_model).ask("review_tasks", prompt, context, schema, validate=validate) if tasks else {}
+    kept, rejected = [], []
+    for task in tasks:
+        review = reviews[task["id"]]
+        if review["keep"]:
+            kept.append(task)
+        else:
+            rejected.append({**task, "review_reason": review["reason"]})
+    return {**tasks_data, "tasks": kept, "rejected": rejected,
+            "review_stats": {"total": len(tasks), "kept": len(kept), "rejected": len(rejected)}}

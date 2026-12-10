@@ -40,7 +40,25 @@ def main() -> None:
     generate.add_argument("--min-ops", type=int, default=None)
     generate.add_argument("--max-ops", type=int, default=None)
     generate.add_argument("--screenshots", type=Path, nargs="*", default=())
+    generate.add_argument("--base-env", type=Path, default=None)
     generate.add_argument("--prev-trajectories", type=Path, nargs="*", default=())
+    generate.add_argument("--review", action="store_true", help="Review generated tasks before saving")
+    review = commands.add_parser("review-tasks", help="Review candidate tasks before collection")
+    review.add_argument("tasks", type=Path)
+    review.add_argument("--out", type=Path, required=True)
+    review.add_argument("--base-env", type=Path)
+    seed_env = commands.add_parser("seed-env", help="Seed Wave 0 assets and write a generation environment")
+    seed_env.add_argument("--platform", choices=("desktop", "android"), required=True)
+    seed_source = seed_env.add_mutually_exclusive_group(required=True)
+    seed_source.add_argument("--scenario", type=Path)
+    seed_source.add_argument("--theme")
+    seed_env.add_argument("--apps", nargs="*", default=())
+    seed_env.add_argument("--save-scenario", type=Path)
+    seed_env.add_argument("--out-env", type=Path, required=True)
+    seed_env.add_argument("--controller")
+    seed_env.add_argument("--serial")
+    seed_env.add_argument("--adb", default="adb")
+    seed_env.add_argument("--dry-run", action="store_true", help="Print the injection plan without applying it")
     collect = commands.add_parser("collect", help="Execute one generated task and save its trajectory")
     collect.add_argument("graphs", type=Path, nargs="+", metavar="frozen_graph.json")
     collect.add_argument("--tasks", type=Path, required=True)
@@ -78,6 +96,35 @@ def main() -> None:
         print(json.dumps(stats, ensure_ascii=False))
         return
 
+    if args.command == "seed-env":
+        from .consolidate import _write_json
+        from .seed_env import apply_android_scenario, apply_desktop_scenario, build_base_env, generate_scenario_pack
+
+        target = "controller" if args.platform == "desktop" else "serial"
+        if not args.dry_run and not getattr(args, target):
+            parser.error(f"seed-env --platform {args.platform} requires --{target} for live injection")
+        try:
+            if args.scenario:
+                scenario = json.loads(args.scenario.read_text(encoding="utf-8"))
+            else:
+                from .adapter import LunaAdapter
+
+                scenario = generate_scenario_pack(args.theme, args.platform, list(args.apps), LunaAdapter())
+            if args.save_scenario:
+                _write_json(args.save_scenario, scenario)
+            if args.platform == "desktop":
+                planned = apply_desktop_scenario(scenario, controller_url=args.controller or "<controller>",
+                                                 dry_run=args.dry_run)
+            else:
+                planned = apply_android_scenario(scenario, serial=args.serial or "<serial>", adb_bin=args.adb,
+                                                 dry_run=args.dry_run)
+        except ValueError as error:
+            parser.error(str(error))
+        _write_json(args.out_env, build_base_env(scenario))
+        if args.dry_run:
+            print(json.dumps(planned, ensure_ascii=False, indent=2))
+        return
+
     if args.command != "show":
         from .adapter import AndroidAdapter, DesktopAdapter, LunaAdapter
 
@@ -90,15 +137,30 @@ def main() -> None:
         )
         print(json.dumps(data["stats"], ensure_ascii=False))
         return
-    if args.command == "generate":
-        from .generate import extract_env_summary, generate_tasks
+    if args.command in ("generate", "review-tasks"):
+        from .consolidate import _write_json
+        from .generate import extract_env_summary, generate_tasks, review_tasks
 
-        env_summary = extract_env_summary(args.prev_trajectories) if args.prev_trajectories else None
+        env_summary = json.loads(args.base_env.read_text(encoding="utf-8")) if args.base_env else None
+        if args.command == "review-tasks":
+            tasks_data = json.loads(args.tasks.read_text(encoding="utf-8"))
+            data = review_tasks(tasks_data, LunaAdapter(reasoning_effort="high", max_output_tokens=8192), env_summary=env_summary)
+            _write_json(args.out, data)
+            print(json.dumps(data["review_stats"]))
+            return
+        if args.prev_trajectories:
+            session_entities = extract_env_summary(args.prev_trajectories)
+            env_summary = ({"base_fixtures": env_summary, "session_entities": session_entities}
+                           if args.base_env else session_entities)
         data = generate_tasks(
-            args.graphs, args.out, LunaAdapter(max_output_tokens=8192), count=args.count, mode=args.mode,
+            args.graphs, None if args.review else args.out, LunaAdapter(max_output_tokens=8192),
+            count=args.count, mode=args.mode,
             env_screenshots=args.screenshots, env_summary=env_summary, lang=args.lang,
             structures=args.structures, min_ops=args.min_ops, max_ops=args.max_ops,
         )
+        if args.review:
+            data = review_tasks(data, LunaAdapter(reasoning_effort="high", max_output_tokens=8192), env_summary=env_summary)
+            _write_json(args.out, data)
         print(f"Saved {len(data['tasks'])} tasks to {args.out}")
         return
     if args.command == "collect":
@@ -118,7 +180,8 @@ def main() -> None:
             parser.error(f"Unknown task ID: {args.task_id}")
         result = run_collection(args.graphs, task, args.out_dir, platform=platform, call_model=LunaAdapter(),
                                 screenshot_fn=adapter.screenshot, execute_action_fn=adapter.execute_qwen,
-                                max_steps=args.max_steps, verify_outcome=args.verify_outcome)
+                                read_file_fn=adapter.read_guest_file, max_steps=args.max_steps,
+                                verify_outcome=args.verify_outcome)
         print(json.dumps({k: result[k] for k in ("status", "reason", "calls_used", "steps_executed")},
                          ensure_ascii=False))
         if result["status"] != "done":
@@ -142,7 +205,7 @@ def main() -> None:
             recovery_capture_fn=adapter.recovery_screenshot if args.command == "run-android" else None,
             pointer_limits_fn=adapter.pointer_limits,
             screenshot_fn=adapter.screenshot,
-            execute_action_fn=adapter.execute,
+            execute_action_fn=adapter.execute_qwen if args.command == "run-android" else adapter.execute,
             focus_dialog_fn=adapter.focus_background_dialog if args.command == "run-desktop" else None,
             anchor_check_fn=local_patch_unchanged,
             max_calls=args.max_calls,

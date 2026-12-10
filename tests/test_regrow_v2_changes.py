@@ -1,6 +1,7 @@
 """Offline regressions for the ReGROW v2 function and traversal contracts."""
 import hashlib
 import json
+import subprocess
 import sys
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -348,7 +349,9 @@ def test_desktop_pointer_limits_repair_before_dispatch(tmp_path, monkeypatch, st
     post.assert_called_once()
     generic = build_request(stage, context="", screenshots=[])["schema"]
     android = build_request(stage, context="", screenshots=[], android=True)["schema"]
-    assert all(parse_reply(stage, wrap(unsafe), schema=s)[1] is None for s in (generic, android))
+    assert parse_reply(stage, wrap(unsafe), schema=generic)[1] is None
+    assert parse_reply(stage, wrap({"action": {"action": "click", "coordinate": [0, 0]}}),
+                       schema=android)[1] is None
 
 
 def test_desktop_dispatch_rechecks_reserved_target_without_moving(monkeypatch):
@@ -381,10 +384,97 @@ def test_desktop_dispatch_rechecks_reserved_target_without_moving(monkeypatch):
 @pytest.fixture
 def offline_luna(monkeypatch):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1]))
+    monkeypatch.delenv("REGROW_LLM_BACKEND", raising=False)
     from gui_rewalk.src.core.explore import api_config
 
     config = api_config.ExploreAPIConfig("https://model.invalid", "test-key", "test-model")
     monkeypatch.setattr(api_config, "load_explore_api_config", lambda path: config)
+
+
+def test_luna_codex_command_and_fenced_output(tmp_path, monkeypatch, offline_luna):
+    from gui_rewalk.src.core.explore import api_config
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(api_config, "local_explore_api_config_path", lambda: tmp_path / ".guiwalk.local.yaml")
+    monkeypatch.setenv("REGROW_LLM_BACKEND", "CoDeX")
+    monkeypatch.setenv("REGROW_CODEX_BIN", "/custom/codex")
+    monkeypatch.setenv("REGROW_CODEX_MODEL", "test-codex-model")
+    Image.new("RGB", (32, 24)).save("first.png")
+    Image.new("RGB", (64, 48)).save("second.png")
+
+    def run_codex(command, **options):
+        work_dir = Path(command[5])
+        out_file = Path(command[-2])
+        assert list(work_dir.iterdir()) == []
+        assert work_dir != tmp_path and out_file.parent != work_dir
+        assert command == [
+            "/custom/codex", "exec", "-m", "test-codex-model", "-C", str(work_dir),
+            "--skip-git-repo-check", "-s", "read-only", "--ephemeral", "--ignore-rules",
+            "-c", 'model_reasoning_effort="high"',
+            "-i", str(tmp_path / "first.png"), "-i", str(tmp_path / "second.png"),
+            "-o", str(out_file), "-",
+        ]
+        assert options["timeout"] == 300
+        assert options["input"] == (
+            "System instructions\n\n"
+            "Do NOT call any tools, do NOT inspect files, and do NOT run any shell commands. "
+            "Answer directly from the prompt and attached screenshots. "
+            "Return ONLY a single valid JSON object with no markdown fences and no extra prose.\n\n"
+            "User instructions\n图1原图 32x24 像素\n图2原图 64x48 像素"
+        )
+        out_file.write_text(' \n```json\n{"ok": true}\n```\n ', encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0)
+
+    run = Mock(side_effect=run_codex)
+    monkeypatch.setattr("regrow_v2.adapter.subprocess.run", run)
+    luna = LunaAdapter(reasoning_effort="high")
+    assert luna.backend == "codex"
+    assert luna({"system_prompt": "System instructions", "user_prompt": "User instructions",
+                 "screenshots": ["first.png", tmp_path / "second.png"]}) == '{"ok": true}'
+    run.assert_called_once()
+    assert not Path(run.call_args.args[0][-2]).exists()
+
+
+@pytest.mark.parametrize("final_output", [None, "{}"])
+def test_luna_codex_retries_without_reusing_failed_output(tmp_path, monkeypatch, offline_luna, final_output):
+    from gui_rewalk.src.core.explore import api_config
+
+    config_path = tmp_path / ".guiwalk.local.yaml"
+    config_path.write_text("explore_api:\n  model: configured-model\n  timeout_seconds: 42\n", encoding="utf-8")
+    monkeypatch.setattr(api_config, "local_explore_api_config_path", lambda: config_path)
+    monkeypatch.setenv("REGROW_LLM_BACKEND", "codex")
+    monkeypatch.delenv("REGROW_CODEX_BIN", raising=False)
+    monkeypatch.delenv("REGROW_CODEX_MODEL", raising=False)
+    monkeypatch.setattr("regrow_v2.adapter.shutil.which", lambda command: "/path/codex")
+    backoff = Mock()
+    monkeypatch.setattr("regrow_v2.adapter.time.sleep", backoff)
+
+    def run_codex(command, *, timeout, **options):
+        assert command[:4] == ["/path/codex", "exec", "-m", "configured-model"]
+        assert "-i" not in command
+        assert timeout == 42
+        out_file = Path(command[-2])
+        assert not out_file.exists()
+        if run.call_count <= 2:
+            out_file.write_text('{"stale": true}', encoding="utf-8")
+            if run.call_count == 1:
+                return subprocess.CompletedProcess(command, 1)
+            raise subprocess.TimeoutExpired(command, timeout)
+        if final_output is not None:
+            out_file.write_text(final_output, encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0)
+
+    run = Mock(side_effect=run_codex)
+    monkeypatch.setattr("regrow_v2.adapter.subprocess.run", run)
+    luna = LunaAdapter()
+    request = {"system_prompt": "System", "user_prompt": "User", "screenshots": []}
+    if final_output is None:
+        with pytest.raises(RuntimeError, match="after 3 attempts: returned empty output"):
+            luna(request)
+    else:
+        assert luna(request) == final_output
+    assert run.call_count == 3
+    assert [call.args[0] for call in backoff.call_args_list] == [2, 4]
 
 
 @pytest.mark.parametrize(("command", "device_arg", "device_adapter", "error_kind"), [
@@ -454,7 +544,9 @@ def test_luna_default_transport_still_retries(monkeypatch, offline_luna):
     monkeypatch.setattr("regrow_v2.adapter.requests.post", post)
     monkeypatch.setattr("regrow_v2.adapter.time.sleep", lambda seconds: None)
 
-    assert LunaAdapter()(build_request("audit_gaps", context="", screenshots=[])) == "{}"
+    luna = LunaAdapter()
+    assert luna.backend == "api"
+    assert luna(build_request("audit_gaps", context="", screenshots=[])) == "{}"
     assert post.call_count == 2 and all(call.kwargs["allow_redirects"] for call in post.call_args_list)
 
 
@@ -2220,10 +2312,10 @@ def test_return_continuation_clears_when_destination_is_task_origin(tmp_path):
 
 
 @pytest.mark.parametrize("stage", ["act", "propose_tasks"])
-@pytest.mark.parametrize("name", ["left_click_drag", "mouse_move"])
-def test_android_actions_are_repaired_against_prepared_schema(tmp_path, stage, name):
-    invalid_action = {"action": name, "coordinate": [12, 24]}
-    valid_action = {"action": "key", "keys": ["APP_SWITCH"]}
+@pytest.mark.parametrize("shortcut", [{"keys": ["ctrl", "a"]}, {"text": "Ctrl+A"}])
+def test_android_actions_are_repaired_against_prepared_schema(tmp_path, stage, shortcut):
+    invalid_action = {"action": {"action": "key", **shortcut}}
+    valid_action = {"action": {"action": "system_button", "button": "Menu"}}
     replies = [{"tasks": [a]} if stage == "propose_tasks" else a for a in (invalid_action, valid_action)]
     model = Mock(side_effect=replies)
     loop = TraversalLoop(tmp_path, app_name="Editor", android=True, screenshot_fn=None,
@@ -2231,20 +2323,25 @@ def test_android_actions_are_repaired_against_prepared_schema(tmp_path, stage, n
     result, error = loop._ask(stage, context="current page", screenshots=[])
     assert error is None and loop.calls_used == 2
     entry = result["tasks"][0] if stage == "propose_tasks" else result
-    assert entry["action"] == "key" and entry["keys"] == ["APP_SWITCH"]
+    assert entry["action"] == "system_button" and entry["button"] == "Menu"
     original, correction = [call.args[0] for call in model.call_args_list]
-    assert original["schema"] == correction["schema"] and name in correction["user_prompt"]
+    assert original["schema"] == correction["schema"] and "上次回复错误" in correction["user_prompt"]
     fields = original["schema"]["properties"]
     if stage == "propose_tasks":
         fields = fields["tasks"]["items"]["properties"]
-    assert not {"left_click_drag", "mouse_move"} & set(fields["action"]["enum"])
-    assert "APP_SWITCH" in fields["keys"]["description"] and "BACK" in fields["keys"]["description"]
+    actions = [branch["properties"]["action"]["enum"] for branch in fields["action"]["anyOf"]]
+    assert ["click"] in actions and ["long_press"] in actions and ["swipe"] in actions
+    assert ["left_click_drag"] not in actions and "keys" not in fields
+    assert "ctrl+a" not in original["system_prompt"].casefold()
     desktop = build_request(stage, context="", screenshots=[])
-    parsed, error = parse_reply(stage, replies[0], schema=desktop["schema"])
-    assert error is None and (parsed["tasks"][0] if stage == "propose_tasks" else parsed)["action"] == name
+    chord = {"action": "key", "keys": ["ctrl", "a"]}
+    parsed, error = parse_reply(stage, {"tasks": [chord]} if stage == "propose_tasks" else chord,
+                                schema=desktop["schema"])
+    assert error is None and (parsed["tasks"][0] if stage == "propose_tasks" else parsed)["keys"] == ["ctrl", "a"]
+    assert "Ctrl+A" in desktop["system_prompt"]
 
 
-@pytest.mark.parametrize("name", ["left_click_drag", "mouse_move"])
+@pytest.mark.parametrize("name", ["left_click_drag", "mouse_move", "key"])
 def test_android_rejects_unsupported_cache_and_never_taps_for_hover(tmp_path, monkeypatch, name):
     from regrow_v2.adapter import AndroidAdapter
 
@@ -2255,11 +2352,11 @@ def test_android_rejects_unsupported_cache_and_never_taps_for_hover(tmp_path, mo
     monkeypatch.setattr("regrow_v2.adapter.subprocess.run", adb)
     adapter = AndroidAdapter("emulator-offline", action_wait=0)
     point = {"action": name, "coordinate": [32, 32]}
-    assert adapter.execute(point)["exit_code"] != 0
-    adb.assert_not_called()
-    model = Mock(return_value={"action": "none", "reason": "The page already answers the question."})
+    if name == "key":
+        point["keys"] = ["CTRL", "A"]
+    model = Mock(return_value={"action": {"action": "none"}, "reason": "The page already answers the question."})
     loop = TraversalLoop(tmp_path, app_name="Editor", android=True, screenshot_fn=capture,
-                         execute_action_fn=adapter.execute, call_model=model, anchor_check_fn=lambda *a, **kw: True)
+                         execute_action_fn=adapter.execute_qwen, call_model=model, anchor_check_fn=lambda *a, **kw: True)
     region = loop.store.add_or_get_region("Home")
     region.update(inspected=True, proposed=True)
     loop.store.data["visible_regions"] = [region["id"]]
@@ -2272,7 +2369,7 @@ def test_android_rejects_unsupported_cache_and_never_taps_for_hover(tmp_path, mo
     assert model.call_args.args[0]["stage"] == "act"
     adb.assert_not_called()
     for key in ("BACK", "APP_SWITCH"):
-        assert adapter.execute({"action": "key", "keys": [key]})["exit_code"] == 0
+        assert adapter.execute_qwen({"action": "key", "text": key})["exit_code"] == 0
         assert adb.call_args.args[0][-2:] == ["keyevent", f"KEYCODE_{key}"]
 
 
@@ -2284,6 +2381,8 @@ def test_recovery_request_distinguishes_overlay_from_another_app(tmp_path, andro
     def model(request):
         requests_seen.append(request)
         if request["stage"] == "act":
+            if android:
+                return {"action": {"action": "click", "coordinate": [16, 32]}, "target": "Dismiss information"}
             return {"action": "left_click", "coordinate": [16, 32], "target": "Dismiss information"}
         return {"change": "return", "dest_region": settings["id"], "visible_regions": [settings["id"]]}
 
@@ -2297,8 +2396,7 @@ def test_recovery_request_distinguishes_overlay_from_another_app(tmp_path, andro
     assert [r["stage"] for r in requests_seen] == ["act", "update"]
     question = json.loads(requests_seen[0]["user_prompt"].split("\n任务：")[1].split("\nJSON Schema：")[0])["question"]
     assert all(text in question for text in ("已读说明", "仅确认已读", "其他应用或系统界面", "接受条款", "保留其现状"))
-    keys = requests_seen[0]["schema"]["properties"]["keys"]
-    assert ("APP_SWITCH" in keys.get("description", "")) == android
+    assert ("keys" not in requests_seen[0]["schema"]["properties"]) == android
     assert loop.store.data["visible_regions"] == [settings["id"]] and not loop.store.data["external_overlay"]
     execute.assert_called_once()
 
@@ -2537,20 +2635,20 @@ def test_android_swipe_invalid_start_reaches_normal_correction(tmp_path, stage):
     frame = tmp_path / "landscape.png"
     Image.new("RGB", (120, 60)).save(frame)
     device = AndroidAdapter("emulator-offline", action_wait=0)
-    wrong = {"action": "scroll", "coordinate": [9, 59], "pixels": 50}
-    valid = {**wrong, "coordinate": [9, 58]}
+    valid = {"action": "swipe", "coordinate": [9, 58], "coordinate2": [9, 8]}
+    wrong = {**valid, "coordinate2": [9, 60]}
     wrap = (lambda item: {"tasks": [item]}) if stage == "propose_tasks" else (lambda item: item)
-    model = Mock(side_effect=[wrap(wrong), wrap(valid)])
+    model = Mock(side_effect=[wrap({"action": wrong}), wrap({"action": valid})])
     loop = TraversalLoop(tmp_path, app_name="Editor", android=True, screenshot_fn=None, execute_action_fn=None,
                          call_model=model, pointer_limits_fn=device.pointer_limits)
     answer, error = loop._ask(stage, context="", screenshots=[str(frame)])
     assert error is None and (answer["tasks"][0] if stage == "propose_tasks" else answer)["coordinate"] == [9, 58]
     original, retry = [c.args[0] for c in model.call_args_list]
-    assert original["schema"] == retry["schema"] and "重新定位" in retry["user_prompt"]
+    assert original["schema"] == retry["schema"] and "截图范围内" in retry["user_prompt"]
     item = original["schema"] if stage == "act" else original["schema"]["properties"]["tasks"]["items"]
-    assert "手指实际起点" in item["properties"]["coordinate"]["description"]
-    assert "手指向左" in item["properties"]["pixels"]["description"]
-    assert item["then"]["properties"]["coordinate"]["prefixItems"][1]["maximum"] == 59
+    swipe = next(branch["properties"] for branch in item["properties"]["action"]["anyOf"]
+                 if branch["properties"]["action"]["enum"] == ["swipe"])
+    assert swipe["coordinate"]["items"][1]["maximum"] == swipe["coordinate2"]["items"][1]["maximum"] == 59
 
 
 @pytest.mark.parametrize(("probe_pairs", "expected"), [
@@ -2589,11 +2687,11 @@ def test_verified_foreign_recovery_rejects_false_none_and_false_update_return(tm
                 "resumed_package": owner, "focused_package": owner}
 
     model = Mock(side_effect=[
-        {"action": "none", "reason": "I see the target"},
-        {"action": "key", "keys": ["APP_SWITCH"]},
+        {"action": {"action": "none"}, "reason": "I see the target"},
+        {"action": {"action": "system_button", "button": "Menu"}},
         {"change": "return", "effective": True, "dest_region": "Foreign map", "visible_regions": ["Foreign map"]},
         {"change": "external", "effective": True, "task_done": False, "answer": "Panel closed within the map app"},
-        {"action": "none", "reason": "Notebook is now visible"},
+        {"action": {"action": "none"}, "reason": "Notebook is now visible"},
     ])
     execute = Mock(return_value={"exit_code": 0})
     loop = TraversalLoop(tmp_path, app_name="Notebook", screenshot_fn=None, execute_action_fn=execute,
@@ -2620,7 +2718,7 @@ def test_android_recovery_accepts_system_file_picker(tmp_path, picker):
         return {"frame": str(path.resolve()), "frame_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                 "resumed_package": picker, "focused_package": picker}
 
-    model = Mock(return_value={"action": "none", "reason": "The notebook's file picker is visible"})
+    model = Mock(return_value={"action": {"action": "none"}, "reason": "The notebook's file picker is visible"})
     execute = Mock()
     loop = TraversalLoop(tmp_path, app_name="Notebook", screenshot_fn=None, execute_action_fn=execute,
                          call_model=model, android=True, target_package="example.notebook",

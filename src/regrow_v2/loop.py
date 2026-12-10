@@ -11,8 +11,8 @@ from tempfile import NamedTemporaryFile
 from PIL import Image, ImageChops, ImageDraw
 
 from .prompts import (
-    ANDROID_ACTIONS, _valid_point, build_request, build_retry_request, normalize_action_coordinate, parse_reply,
-    pointer_target_error,
+    _valid_point, android_cache_action_error, build_request, build_retry_request, normalize_action_coordinate,
+    parse_reply, pointer_target_error,
 )
 from .store import GraphStore
 from .tree import (
@@ -23,6 +23,10 @@ _RID_PREFIX = re.compile(r"^(r\d{4})(?:\b|\s)")
 _MAX_EXTERNAL_RETURN_ATTEMPTS = 5
 _MAX_AUDIT_TASKS = 10
 _ANDROID_PICKER_PACKAGES = frozenset({"com.android.documentsui", "com.google.android.documentsui"})
+_POINT_ACTIVATIONS = ("left_click", "right_click", "double_click", "click", "long_press")
+_SCROLL_ACTIONS = ("scroll", "hscroll", "swipe")
+_KEY_ACTIONS = ("key", "system_button")
+_ACTION_ARGUMENTS = ("coordinate", "coordinate2", "keys", "text", "pixels", "time", "button")
 _UNCONFIRMED_ANDROID_RETURN = "Android 前台仍是 "
 _REPEATED_EXTERNAL_CLICK = (
     "此点击会在当前条件下重复已经两次离开应用且未回答原问题的同一操作。"
@@ -203,7 +207,7 @@ def _repeats_external_click(data: dict, task: dict, exits: list[dict], act: dict
     cid = task.get("control_id")
     owner = task["region_id"]
     if (not exits or not cid or data["controls"].get(cid, {}).get("region_id") != owner
-            or act.get("control_id") != cid or act.get("action") not in ("left_click", "right_click", "double_click")
+            or act.get("control_id") != cid or act.get("action") not in _POINT_ACTIVATIONS
             or any(h.get("change") != "external" or h.get("task_done") is True or h.get("control_id") != cid
                    or h.get("action") != act["action"] for h in exits)):
         return False
@@ -222,6 +226,14 @@ def _is_return_key(keys: list[str]) -> bool:
                         "ctrl+w", "ctrl+q", "cmd+w", "cmd+q"}
 
 
+def _action_keys(act: dict) -> list[str]:
+    if act["action"] == "system_button":
+        return [act["button"]]
+    if act["action"] == "key":
+        return act.get("keys") or ([act["text"]] if act.get("text") else [])
+    return []
+
+
 def _keep_foreground(previous: list[str], visible: list[str]) -> list[str]:
     if previous and previous[0] in visible:
         return [previous[0], *(rid for rid in visible if rid != previous[0])]
@@ -235,11 +247,11 @@ def _should_record_return_edge(close_rid: str, dest_rid: str, vis_before: list[s
 
 
 def _return_control(data: dict, close_rid: str, act: dict, explicit_ctrl: str | None) -> str | None:
-    if act["action"] == "key":
+    if act["action"] in _KEY_ACTIONS:
         return None
     if explicit_ctrl is not None:
         return explicit_ctrl if data["controls"][explicit_ctrl]["region_id"] == close_rid else None
-    if act["action"] in ("left_click", "double_click"):
+    if act["action"] in ("left_click", "double_click", "click"):
         return _unique_control_at(data, [close_rid], act.get("coordinate") or [])
     return None
 
@@ -577,7 +589,7 @@ class TraversalLoop:
         for item in proposal["tasks"]:
             cid = item["control_id"]
             control = data["controls"][cid]
-            targets_control = item["action"] not in ("scroll", "hscroll", "key", "wait", "none", "skip")
+            targets_control = item["action"] not in (*_SCROLL_ACTIONS, *_KEY_ACTIONS, "wait", "none", "skip")
             if targets_control and len(item["bbox"]) == 4 and (not control.get("bbox") or not any(
                 isinstance(v, list) and len(v) > 1 for v in control.get("parameters", {}).values()
             )):
@@ -585,8 +597,8 @@ class TraversalLoop:
             phase = item["phase"]
             initial_action = None
             if phase != "cleanup" and item["action"] not in ("none", "skip"):
-                initial_action = {key: item[key] for key in (
-                    "action", "control_id", "coordinate", "bbox", "keys", "text", "pixels")}
+                initial_action = {key: item[key] for key in ("action", "control_id", "bbox", *_ACTION_ARGUMENTS)
+                                  if key in item}
                 initial_action["target"] = item["question"]
             self.store.add_task(
                 rid, item["question"], cid, phase=phase,
@@ -726,8 +738,7 @@ class TraversalLoop:
         source_usage = data["controls"].get(explicit_ctrl, {}).get("usage", "")
         summary = {
             "action": act["action"], "control_id": src_ctrl, "target": act.get("target", ""),
-            "coordinate": act.get("coordinate", []), "keys": act.get("keys", []),
-            "text": act.get("text", ""), "pixels": act.get("pixels", 0),
+            **{key: act[key] for key in _ACTION_ARGUMENTS if key in act},
             "reason": act.get("reason", ""), "receipt": receipt,
             **({"effect_observation": effect_observation} if effect_observation is not None else {}),
         }
@@ -792,19 +803,12 @@ class TraversalLoop:
                 "answer": (upd.get("answer") or "")[:120],
                 "nav_dist_before": nav_dist_before,
             }
-            if act.get("text"):
-                entry["text"] = act["text"]
-            if act.get("keys"):
-                entry["keys"] = act["keys"]
-            if act.get("pixels"):
-                entry["pixels"] = act["pixels"]
-            if coordinate:
-                entry["coordinate"] = coordinate
+            entry.update({key: act[key] for key in _ACTION_ARGUMENTS if act.get(key)})
             if not target_matched:
                 entry["target_matched"] = False
             elif (task is not None and nav_dist_before == 0 and explicit_ctrl
                     and explicit_ctrl == task.get("control_id") and change in ("return", "external")
-                    and act["action"] in ("left_click", "right_click", "double_click")
+                    and act["action"] in _POINT_ACTIVATIONS
                     and not upd["task_done"]):
                 entry.update(control_id=explicit_ctrl, before_frame=frame, after_frame=after_frame)
             semantic_no_change = change == "same" and upd.get("effective") is False
@@ -817,7 +821,7 @@ class TraversalLoop:
             elif "external_return" in data:
                 data["external_return"]["last_action"] = entry
 
-        if act["action"] in ("scroll", "hscroll") and src_rid:
+        if act["action"] in _SCROLL_ACTIONS and src_rid:
             for pending in self.store.pending_tasks(src_rid):
                 pending["initial_action"] = None
 
@@ -828,9 +832,10 @@ class TraversalLoop:
         else:
             dest_raw = upd["dest_region"].strip()
             edge_action = act["action"]
-            non_return_key = edge_action == "key" and not _is_return_key(act.get("keys") or [])
-            if edge_action == "key" and act.get("keys"):
-                edge_action = f"key:{'+'.join(act['keys'])}"
+            keys = _action_keys(act)
+            non_return_key = edge_action in _KEY_ACTIONS and not _is_return_key(keys)
+            if keys:
+                edge_action = f"key:{'+'.join(keys)}"
             if change in ("open", "return") and dest_raw:
                 dest_rid = self._resolve_region_ref(dest_raw, create=change == "open" and not recovering)
                 if change == "return" and dest_rid is None and not recovering and not upd.get("visible_regions"):
@@ -844,16 +849,16 @@ class TraversalLoop:
                         and (not target_matched or not act.get("control_id"))):
                     edge_src_rid, edge_src_ctrl = actual_rid, actual_cid
                 elif target_matched:
-                    if src_ctrl is None and act["action"] in ("left_click", "double_click", "right_click"):
+                    if src_ctrl is None and act["action"] in _POINT_ACTIVATIONS:
                         ordered_vis = sorted(vis_before, key=lambda rid: rid != src_rid)
                         src_ctrl = _unique_control_at(data, ordered_vis, act.get("coordinate") or [])
                         if src_ctrl is not None:
                             src_rid = data["controls"][src_ctrl]["region_id"]
-                    if act["action"] == "key" and src_rid and src_rid != dest_rid:
+                    if act["action"] in _KEY_ACTIONS and src_rid and src_rid != dest_rid:
                         edge_src_rid = src_rid
                     elif src_ctrl is not None:
                         edge_src_rid, edge_src_ctrl = src_rid, src_ctrl
-            verified_open = edge_src_rid in data["regions"] and (act["action"] == "key" or edge_src_ctrl is not None)
+            verified_open = edge_src_rid in data["regions"] and (act["action"] in _KEY_ACTIONS or edge_src_ctrl is not None)
             if verified_open and dest_rid:
                 self.store.add_transition(edge_src_rid, edge_src_ctrl, dest_rid, action=edge_action)
 
@@ -1331,15 +1336,16 @@ class TraversalLoop:
         can_check_cache = (bool(cached) and _task_phase(task) != "cleanup"
                            and exec_rid == task["region_id"] and exec_rid in vis_set)
         cache_hit = False
-        if (can_check_cache and cached.get("action") not in (None, "none")
-                and (not self.android or cached["action"] in ANDROID_ACTIONS)):
-            coordinate = normalize_action_coordinate(cached)
+        if can_check_cache and cached.get("action") not in (None, "none"):
+            coordinate = cached.get("coordinate") if self.android else normalize_action_coordinate(cached)
             proposed_frame = task.get("proposed_frame", "")
             prior_visibility = task.get("proposed_visible_regions")
             same_context = (prior_visibility == vis if prior_visibility is not None
                             else _frames_identical(proposed_frame, frame))
             limits = self.pointer_limits_fn(frame) if self.pointer_limits_fn else None
-            if coordinate and same_context and not pointer_target_error(cached, limits, android=self.android):
+            target_error = (android_cache_action_error(cached, limits) if self.android
+                            else pointer_target_error(cached, limits))
+            if coordinate and same_context and not target_error:
                 cache_hit = bool(self.anchor_check_fn(proposed_frame, frame, bbox=cached.get("bbox"),
                                                       coordinate=coordinate))
         history = task.get("history", [])

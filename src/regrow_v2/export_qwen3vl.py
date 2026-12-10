@@ -1,5 +1,6 @@
 """Export completed regrow_v2 trajectories into graph-free Qwen3-VL SFT JSONL."""
 import json
+import re
 from pathlib import Path
 
 from PIL import Image
@@ -7,14 +8,14 @@ from PIL import Image
 from regrow.runtime.qwen_actions import argument_schema
 
 from .adapter import AndroidAdapter
-from .collect import has_privileged_think_leak, validate_collection_action
-from .prompts import android_swipe_points
+from .collect import has_privileged_think_leak
+from .prompts import android_swipe_points, validate_platform_action
 
 
 def _system_prompt(platform: str, coord_mode: str) -> str:
     tool = "mobile_use" if platform == "android" else "computer_use"
     device = "Android device" if platform == "android" else "Linux desktop"
-    coords = "screenshot pixels" if coord_mode == "pixel" else "OSWorld's 0–999 relative coordinates"
+    coords = "screenshot pixels" if coord_mode == "pixel" else "0–999 normalized coordinates"
     return (f"Complete the user's instruction on the {device}. Use {coords}. "
             f"Write an Action: line, then one <tool_call> per executed {tool} operation. "
             "If the instruction asks a question, respond with action answer once verified on screen. "
@@ -89,8 +90,52 @@ def _action_calls(action: dict, platform: str, size: tuple[int, int], coord_mode
     raise ValueError(f"No exact {platform} tool action for {action!r}")
 
 
-def _assistant_text(calls: list[dict], think: str | None, tool: str) -> str:
-    parts = [f"Action: {', '.join(call['action'] for call in calls)}"]
+_POINTER_VERBS = {
+    "click": "Tap", "left_click": "Click", "right_click": "Right-click", "middle_click": "Middle-click",
+    "double_click": "Double-click", "triple_click": "Triple-click", "long_press": "Long-press",
+    "mouse_move": "Move to", "left_click_drag": "Drag to",
+}
+
+
+def _action_description(call: dict, target: str) -> str:
+    kind = call["action"]
+    if kind in _POINTER_VERBS:
+        verb = _POINTER_VERBS[kind]
+        if target:
+            label = re.sub(r"^(?:click|tap|(?:right-|middle-|double-|triple-)click|long-press|move to|drag to)\s+",
+                           "", target, flags=re.I)
+            return f"{verb} {label}"
+        if "coordinate" in call:
+            x, y = call["coordinate"]
+            return f"{verb} ({x}, {y})"
+        return f"{verb} at the current pointer position"
+    if kind == "swipe":
+        x, y = call["coordinate"]
+        end_x, end_y = call["coordinate2"]
+        dx, dy = end_x - x, end_y - y
+        if not (dx or dy):
+            return f"Swipe at ({x}, {y})"
+        direction = ("right" if dx > 0 else "left") if abs(dx) > abs(dy) else ("down" if dy > 0 else "up")
+        return f"Swipe {direction}"
+    if kind in {"scroll", "hscroll"}:
+        positive, negative = ("up", "down") if kind == "scroll" else ("right", "left")
+        return f"Scroll {positive if call['pixels'] > 0 else negative}" if call["pixels"] else "Scroll in place"
+    if kind == "type":
+        return "Type " + json.dumps(call["text"], ensure_ascii=False)
+    if kind == "key":
+        return "Press " + ("+".join(call["keys"]) if "keys" in call else call["text"])
+    if kind == "wait":
+        return "Wait"
+    verb, field = {"open": ("Open", "text"), "system_button": ("Press", "button"),
+                   "answer": ("Answer", "text"), "terminate": ("Terminate with", "status")}[kind]
+    return f"{verb} {' '.join(call[field].split())}"
+
+
+def _assistant_text(calls: list[dict], think: str | None, tool: str, target: str = "") -> str:
+    target = " ".join(target.split()) if isinstance(target, str) else ""
+    if not target.isascii() or has_privileged_think_leak(target) or any(char in target for char in "<>"):
+        target = ""
+    parts = ["Action: " + ", then ".join(_action_description(call, target) for call in calls)]
     if think:
         parts.insert(0, f"<think>\n{think}\n</think>")
     for arguments in calls:
@@ -115,7 +160,7 @@ def _without_noops(steps: list[dict]) -> list[dict]:
 
 
 def _qwen_action_calls(action: dict, platform: str, size: tuple[int, int], coord_mode: str) -> list[dict]:
-    validate_collection_action(action, platform)
+    validate_platform_action(action, platform)
     return [{key: _norm_point(value, *size, coord_mode) if key in ("coordinate", "coordinate2") else value
              for key, value in action.items()}]
 
@@ -205,7 +250,7 @@ def _convert_steps(traj_path: Path, data: dict, steps: list[dict], *, coord_mode
     system = _system_prompt(platform, coord_mode)
     tool = "mobile_use" if platform == "android" else "computer_use"
     turns = [(step.get("before") or step["frame_before"],
-              _assistant_text(step["calls"], step["think"].strip() if with_think else None, tool))
+              _assistant_text(step["calls"], step["think"].strip() if with_think else None, tool, step.get("target", "")))
              for step in steps]
 
     if sample_format == "step":

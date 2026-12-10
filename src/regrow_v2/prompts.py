@@ -4,6 +4,10 @@ import json
 import re
 from copy import deepcopy
 
+from jsonschema import Draft7Validator
+
+from regrow.runtime.qwen_actions import argument_schema, mobile_commands
+
 
 def _object(**properties):
     return {"type": "object", "properties": properties,
@@ -26,6 +30,8 @@ _POSITIONED_ACTIONS = [*_POINTER_ACTIONS, "scroll", "hscroll", "type"]
 DESKTOP_ACTIONS = [*_POINTER_ACTIONS, "scroll", "hscroll", "key", "type", "wait", "none", "skip"]
 _ACTIONS = [*DESKTOP_ACTIONS, "open"]
 ANDROID_ACTIONS = tuple(action for action in _ACTIONS if action not in ("mouse_move", "left_click_drag"))
+_PLATFORM_ACTION_VALIDATORS = {platform: Draft7Validator(argument_schema(platform))
+                               for platform in ("android", "desktop")}
 _ACTION = {"type": "string", "enum": DESKTOP_ACTIONS}
 _PHASES = ["setup", "normal", "cleanup"]
 _PHASE = {"type": "string", "enum": _PHASES}
@@ -104,7 +110,7 @@ _SYSTEM_PROMPTS = {
         '- phase="setup" 仅在尚无可操作的代表性对象或状态时使用。question 写清可观察终点，如保存后列表出现首个闹钟，勿附加笼统的“并探索后续操作”。已有可操作代表对象时，新建入口只按 normal 探索它打开的界面。\n'
         '- phase="normal" 用于其余常规探索，例如菜单、子页、下拉选项、编辑、筛选和搜索。\n'
         '- phase="cleanup" 用于删除、清空或重置代表性条目或状态，以及切走后回点当前已激活的导航或侧栏标签以验证跳转边。\n'
-        '- 仅当 phase 不是 cleanup 且首步可在当前画面直接执行时，附带首步动作与 bbox（scroll 负数向下、正数向上；hscroll 负数向左、正数向右），否则 action 填 "none"。'
+        '- 仅当 phase 不是 cleanup 且首步可在当前画面直接执行时，附带首步动作与 bbox，否则选用 none。'
     ),
     "audit_gaps": _SHARED_GOAL + "\n" + (
         "本步职责：严格遵守本次运行范围（scope），结合骨架树、控件知识和已完成、待办任务，核对范围内还缺哪些核心操作。\n"
@@ -120,11 +126,11 @@ _SYSTEM_PROMPTS = {
         "本步职责：围绕当前活跃任务，在当前截图中选择一个最直接推进该问题的可执行动作。\n"
         '- 只有当前画面或先前动作的证据已直接回答该问题时，才填 action="none"。若要验证状态变化（如从暂停恢复、提交后生效），仅见目标态且先前动作未证实起始态或触发变化时，先建立前提或填 skip，不填 none。若目前仅到达中间确认框或向导首步，且任务所问的结果还未出现，选择推进原问题的动作。若目标仅被顶层弹窗、菜单、对话框或临时界面遮挡，先执行关闭或退出该界面的动作，露出目标控件。\n'
         '- 若目标控件仅因缺少前置状态而禁用或置灰，且在当前画面可用 1–2 步建立该状态，先执行一步准备动作并继续原任务。'
-        '例如在同屏文档区输入 ASCII 示例文本、点击对象，或按 Ctrl+A 选中文本以启用工具栏的复制或格式按钮。'
+        '例如在同屏文档区输入 ASCII 示例文本或选中对象，启用接下来要用的复制或格式按钮。'
         '在 reason 说明要满足的条件，后续根据动作结果将证实的条件记入目标控件的 conditions。'
         '目标已露出且无遮挡时，仅当前置条件确实无法在当前画面建立，才填 action="skip" 并在 reason 说明。\n'
         '- 执行重命名、删除、压缩、移动等写入操作前，核对画面中的目录路径和对象名称与运行范围（scope）允许的测试样例完全一致，勿对其他目录或预置对象执行写入。\n'
-        '- control_id 仅在操作已登记控件时填写，动态条目留空 ""；type 仅用英文/ASCII，需聚焦时可附 coordinate；scroll 填非零 pixels（负数向下、正数向上），hscroll 填非零 pixels（负数向左、正数向右）；未用字段填 []、"" 或 0。'
+        '- control_id 仅在操作已登记控件时填写，动态条目留空 ""；type 使用英文/ASCII 文本。'
     ),
     "update": _SHARED_GOAL + "\n" + (
         "第1步：对比动作前后（图1、图2），核对落点和效果。\n"
@@ -161,29 +167,79 @@ def _action_fields(stage: str, schema: dict) -> dict:
     return schema["properties"]
 
 
+def platform_action_schema(platform: str) -> dict:
+    return deepcopy(_PLATFORM_ACTION_VALIDATORS[platform].schema)
+
+
+_DESKTOP_KEYS = frozenset({
+    *(chr(c) for c in range(32, 127)),
+    *(f"f{i}" for i in range(1, 25)),
+    "alt", "altleft", "altright", "backspace", "capslock", "command", "ctrl", "ctrlleft", "ctrlright",
+    "del", "delete", "down", "end", "enter", "esc", "escape", "home", "insert", "left", "numlock",
+    "option", "optionleft", "optionright", "pagedown", "pageup", "pause", "pgdn", "pgup",
+    "printscreen", "prtsc", "prtscr", "return", "right", "scrolllock", "shift", "shiftleft",
+    "shiftright", "space", "tab", "up", "win", "winleft", "winright",
+})
+
+
+def validate_platform_action(action: dict, platform: str) -> None:
+    if not _PLATFORM_ACTION_VALIDATORS[platform].is_valid(action):
+        raise ValueError("action 必须匹配本次平台 Schema 中的动作和参数")
+    if platform == "android" and action["action"] == "key":
+        mobile_commands(action)  # Use the executing backend's single-key contract.
+    if platform == "desktop" and action["action"] == "key":
+        bad = [k for k in action["keys"] if k.lower() not in _DESKTOP_KEYS]
+        if bad:
+            raise ValueError(f"Unsupported desktop key: {', '.join(bad)}")
+    if action["action"] == "open" and not action["text"].strip():
+        raise ValueError("open 需要非空应用名")
+
+
+def _android_traversal_action_schema(pointer_limits: dict | None) -> dict:
+    actions = platform_action_schema("android")["anyOf"]
+    if pointer_limits:
+        for branch in actions:
+            fields = branch["properties"]
+            for key in ("coordinate", "coordinate2"):
+                if key in fields:
+                    fields[key]["items"] = [{"type": "integer", **axis} for axis in pointer_limits["prefixItems"]]
+    decisions = _object(action={"type": "string", "enum": ["none", "skip"]})
+    return {"type": "object", "anyOf": [*actions, decisions]}
+
+
 def build_request(stage: str, *, context: str, screenshots: list[str], app_name: str = "",
                   task: dict | None = None, action_summary: str = "", scope: str = "", android: bool = False,
                   proposal_controls: list[str] | None = None, pointer_limits: dict | None = None) -> dict:
     schema = SCHEMAS[stage]
+    prompt = _SYSTEM_PROMPTS[stage]
+    action_stage = stage in ("act", "propose_tasks")
     if ((android or pointer_limits) and stage in ("act", "propose_tasks")) or proposal_controls is not None:
         schema = deepcopy(schema)
-    if pointer_limits and stage in ("act", "propose_tasks"):
+    if action_stage and android:
         item = schema if stage == "act" else schema["properties"]["tasks"]["items"]
-        item["if"] = {"properties": {"action": {"enum": ["scroll", "hscroll"] if android else _POSITIONED_ACTIONS}}}
+        fields = item["properties"]
+        for key in ("coordinate", "keys", "text", "pixels"):
+            del fields[key]
+        fields["action"] = _android_traversal_action_schema(pointer_limits)
+        item["required"] = list(fields)
+        prompt += ('\n在 action 对象中填写一个 Android mobile_use 动作及其参数。点击用 click，长按用 long_press，'
+                   '滑动用 swipe 并填写起点 coordinate 和终点 coordinate2。用触屏菜单选中文本。'
+                   '输入前先点按目标输入框，key 的 text 填单个 Android 键名。'
+                   '暂不执行时填 {"action":"none"}，任务受阻需跳过时填 {"action":"skip"}。')
+    elif action_stage:
+        prompt += ('\n桌面端可按 Ctrl+A 选中文本。key 的 keys 按顺序填写需要同时按的键。'
+                   'type 需聚焦时可附 coordinate；scroll 负数向下、正数向上，hscroll 负数向左、正数向右。'
+                   '未用字段填 []、"" 或 0。')
+    if android and stage in ("inspect", "update"):
+        prompt += "\n控件用法记录在 Android 上实际观察到的触屏操作和结果。按可见控件描述点按、长按、滑动或输入。"
+    if pointer_limits and action_stage and not android:
+        item = schema if stage == "act" else schema["properties"]["tasks"]["items"]
+        item["if"] = {"properties": {"action": {"enum": _POSITIONED_ACTIONS}}}
         item["then"] = {"properties": {"coordinate": {
             **pointer_limits, "oneOf": [{"maxItems": 0}, {"minItems": 2, "maxItems": 2}],
         }}}
     if stage == "propose_tasks" and proposal_controls is not None:
         _action_fields(stage, schema)["control_id"] = {"type": "string", "enum": proposal_controls}
-    if android and stage in ("act", "propose_tasks"):
-        fields = _action_fields(stage, schema)
-        fields["action"]["enum"] = list(ANDROID_ACTIONS)
-        fields["action"]["description"] = "Android 触屏操作。点按使用 left_click，长按使用 right_click，滑动使用 scroll 或 hscroll。"
-        fields["coordinate"]["description"] = "Android 截图像素 [x,y]；滑动时是手指实际起点。操作具体控件时填其触点，[] 表示使用默认中央手势。"
-        fields["pixels"]["description"] = ("滑动的非零像素量按视口露出内容的方向表示。scroll 负值露出下方内容（手指向上），"
-                                          "正值露出上方内容（手指向下）；hscroll 正值露出右侧内容（手指向左），"
-                                          "负值露出左侧内容（手指向右）。直接拖动控件时按所需的手指方向取值。")
-        fields["keys"]["description"] = "Android 系统按键名数组。BACK 返回上一层，APP_SWITCH 打开最近任务，HOME 返回启动器。"
     lines = [f"应用：{app_name}"]
     scope = scope.strip()
     if scope:
@@ -196,7 +252,7 @@ def build_request(stage: str, *, context: str, screenshots: list[str], app_name:
     lines.append(f"JSON Schema：{_compact(schema)}")
     return {
         "stage": stage,
-        "system_prompt": _SYSTEM_PROMPTS[stage],
+        "system_prompt": prompt,
         "user_prompt": "\n".join(lines),
         "screenshots": list(screenshots),
         "schema": schema,
@@ -349,6 +405,22 @@ def _normalize_action(item: dict, keys, allowed_actions=_ACTIONS) -> str | None:
     return None
 
 
+def _android_traversal_action_error(action: dict, schema: dict) -> str | None:
+    if not Draft7Validator(schema).is_valid(action):
+        return "action 应为本次 Android Schema 中的动作和参数，坐标须在截图范围内"
+    if action["action"] not in ("none", "skip"):
+        try:
+            validate_platform_action(action, "android")
+        except ValueError as error:
+            return str(error)
+    return None
+
+
+def android_cache_action_error(item: dict, pointer_limits: dict | None) -> str | None:
+    action = {key: value for key, value in item.items() if key not in ("control_id", "bbox", "target", "reason")}
+    return _android_traversal_action_error(action, _android_traversal_action_schema(pointer_limits))
+
+
 def parse_reply(stage: str, raw: str | dict, *, schema: dict | None = None) -> tuple[dict | None, str | None]:
     data = _read_json(raw) if isinstance(raw, str) else raw
     if not isinstance(data, dict):
@@ -365,29 +437,27 @@ def parse_reply(stage: str, raw: str | dict, *, schema: dict | None = None) -> t
     if stage == "audit_gaps" and len(data["tasks"]) != len(result["tasks"]):
         return None, "tasks 中的每一项都必须是包含归属和问题的任务对象"
     if stage == "act":
-        allowed = schema["properties"]["action"]["enum"]
+        action_schema = schema["properties"]["action"]
+        if action_schema["type"] == "object":
+            action = result["action"]
+            error = _android_traversal_action_error(action, action_schema)
+            return (None, error) if error else ({**result, **action}, None)
         error = pointer_target_error({**result, "coordinate": data.get("coordinate", [])},
-                                     schema.get("then", {}).get("properties", {}).get("coordinate"),
-                                     android=tuple(allowed) == ANDROID_ACTIONS)
+                                     schema.get("then", {}).get("properties", {}).get("coordinate"))
         if error:
             return None, error
-        error = _normalize_action(result, data.get("keys"), schema["properties"]["action"]["enum"])
+        error = _normalize_action(result, data.get("keys"), action_schema["enum"])
         if error:
             return None, error
     elif stage == "propose_tasks":
         fields = _action_fields(stage, schema)
-        allowed = fields["action"]["enum"]
+        action_schema = fields["action"]
         owners = fields["control_id"].get("enum")
         if owners is not None and (not isinstance(data.get("tasks"), list)
                                    or len(data["tasks"]) != len(result["tasks"])):
             return None, "tasks 必须是任务对象数组，没有待探索问题时填写 []"
         limits = schema["properties"]["tasks"]["items"].get("then", {}).get("properties", {}).get("coordinate")
         for index, item in enumerate(result["tasks"]):
-            raw_item = data["tasks"][index] if owners is not None else item
-            error = pointer_target_error({**item, "coordinate": raw_item.get("coordinate", [])}, limits,
-                                         android=tuple(allowed) == ANDROID_ACTIONS)
-            if error:
-                return None, f"tasks[{index}].{error}"
             if owners is not None:
                 item["control_id"] = item["control_id"].strip()
                 if item["control_id"] not in owners:
@@ -396,9 +466,18 @@ def parse_reply(stage: str, raw: str | dict, *, schema: dict | None = None) -> t
                     return None, f"tasks[{index}].question 需要说明这次要探索的问题"
             if not _valid_bbox(item["bbox"]):
                 item["bbox"] = []
-            error = _normalize_action(item, item["keys"], allowed)
-            if error and item["action"] and allowed != DESKTOP_ACTIONS and item["action"] not in allowed:
-                return None, error
+            if action_schema["type"] == "object":
+                action = item["action"]
+                error = _android_traversal_action_error(action, action_schema)
+                if error:
+                    return None, f"tasks[{index}].{error}"
+                item.update(action)
+                continue
+            raw_item = data["tasks"][index] if owners is not None else item
+            error = pointer_target_error({**item, "coordinate": raw_item.get("coordinate", [])}, limits)
+            if error:
+                return None, f"tasks[{index}].{error}"
+            error = _normalize_action(item, item["keys"], action_schema["enum"])
             if error:
                 item["action"] = "none"
     elif stage == "update":

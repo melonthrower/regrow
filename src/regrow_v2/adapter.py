@@ -2,11 +2,14 @@ import base64
 import hashlib
 import json
 from io import BytesIO
+import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 import requests
@@ -15,6 +18,7 @@ from PIL import Image, ImageChops
 from regrow.runtime.qwen_actions import desktop_commands, mobile_commands
 
 from .prompts import ANDROID_ACTIONS, android_swipe_points
+from .seed_env import validate_guest_rel_path
 
 _POINTER_COMMANDS = {
     "left_click": "pyautogui.click({x}, {y})",
@@ -58,6 +62,30 @@ class DesktopAdapter:
         self.failsafe = failsafe
         self._pointer_size = None
         self._pointer_limits = None
+
+    def read_guest_file(self, rel_path: str) -> bytes | None:
+        validate_guest_rel_path(rel_path)
+        program = """import base64, sys
+from pathlib import Path
+root = Path('/home/user').resolve()
+path = (root / sys.argv[1]).resolve()
+if root not in path.parents:
+    raise ValueError("Guest path escapes home")
+try:
+    raw = path.read_bytes()
+except FileNotFoundError:
+    sys.exit(44)
+print(base64.b64encode(raw).decode('ascii'))
+"""
+        response = requests.post(f"{self.controller_url}/execute", timeout=30,
+                                 json={"command": ["python3", "-c", program, rel_path], "shell": False})
+        response.raise_for_status()
+        result = response.json()
+        if result.get("returncode") == 44:
+            return None
+        if result.get("returncode") != 0:
+            raise RuntimeError(result.get("error") or f"Could not read guest file {rel_path}")
+        return base64.b64decode(result["output"].strip(), validate=True)
 
     def pointer_limits(self, frame: str) -> dict:
         with Image.open(frame) as image:
@@ -208,7 +236,7 @@ class AndroidAdapter:
             ("com.simplemobiletools.calendar.pro", ("simplecalendarpro", "calendar", "androidcalendar")),
             ("com.simplemobiletools.draw.pro", ("simpledrawpro", "draw", "androiddraw")),
             ("com.arduia.expense", ("proexpense", "expense", "androidexpense")),
-            ("com.flauschcode.broccoli", ("broccoli", "androidbroccoli")),
+            ("com.flauschcode.broccoli", ("broccoli", "broccolirecipe", "androidbroccoli")),
             ("org.tasks", ("tasks", "tasks.org", "androidtasks")),
             ("net.cozic.joplin", ("joplin", "androidjoplin")),
             ("org.videolan.vlc", ("vlc", "androidvlc")),
@@ -230,21 +258,54 @@ class AndroidAdapter:
         self.action_wait = action_wait
         self._size: tuple[int, int] | None = None
 
+    def read_guest_file(self, rel_path: str) -> bytes | None:
+        path = "/sdcard/" + validate_guest_rel_path(rel_path)
+        # /sdcard itself is a platform symlink. Refuse symlinks below that root.
+        probe = (
+            f"p={shlex.quote(path)}; while [ \"$p\" != /sdcard ]; do "
+            '[ ! -L "$p" ] || exit 45; p=${p%/*}; done; '
+            f"sha256sum {shlex.quote(path)}"
+        )
+        digest = subprocess.run([*self._adb, "shell", probe], capture_output=True, timeout=30)
+        if digest.returncode == 1 and (digest.stderr + digest.stdout).rstrip().endswith(b"No such file or directory"):
+            return None
+        digest.check_returncode()
+        raw = subprocess.run([*self._adb, "exec-out", f"cat {shlex.quote(path)}"],
+                             capture_output=True, check=True, timeout=30).stdout
+        if hashlib.sha256(raw).hexdigest().encode() != digest.stdout.split(maxsplit=1)[0]:
+            raise RuntimeError(f"Android file read failed integrity check for {rel_path}")
+        return raw
+
     def pointer_limits(self, frame: str) -> dict:
         with Image.open(frame) as observed:
             self._size = observed.size
         return {"prefixItems": [{"minimum": 0, "maximum": n - 1} for n in self._size]}
 
     def _read_screen(self) -> bytes:
-        proc = subprocess.run([*self._adb, "exec-out", "screencap", "-p"], capture_output=True)
-        if proc.returncode:
-            error = proc.stderr.decode(errors="replace").strip()
-            raise RuntimeError(f"ADB screencap failed (exit {proc.returncode}): {error}")
-        if not proc.stdout:
-            raise RuntimeError("ADB screencap returned empty output")
-        with Image.open(BytesIO(proc.stdout)) as observed:
-            self._size = observed.size
-        return proc.stdout
+        for attempt in range(3):
+            proc = subprocess.run([*self._adb, "exec-out", "screencap", "-p"], capture_output=True)
+            if proc.returncode:
+                error = f"exit {proc.returncode}: {proc.stderr.decode(errors='replace').strip()}"
+            elif not proc.stdout:
+                error = "empty output"
+            else:
+                try:
+                    stream = BytesIO(proc.stdout)
+                    with Image.open(stream, formats=["PNG"]) as observed:
+                        observed.load()
+                        # Pillow can finish decoding pixels before the final PNG chunk arrives.
+                        if not proc.stdout.endswith(b"\x00\x00\x00\x00IEND\xaeB\x60\x82"):
+                            raise ValueError("missing PNG end chunk")
+                        size = observed.size
+                    with Image.open(stream, formats=["PNG"]) as observed:
+                        observed.verify()
+                    self._size = size
+                    return proc.stdout
+                except (OSError, SyntaxError, ValueError) as exc:
+                    error = str(exc)
+            if attempt < 2:
+                time.sleep(0.4)
+        raise RuntimeError(f"ADB screencap failed after 3 attempts: {error}")
 
     def screenshot(self, path: Path) -> None:
         data = self._read_screen()
@@ -361,6 +422,10 @@ class AndroidAdapter:
 class LunaAdapter:
     def __init__(self, *, reasoning_effort: str = "medium", max_output_tokens: int = 16384,
                  single_attempt: bool = False, transient_retries: int = 0):
+        self.backend = (os.environ.get("REGROW_LLM_BACKEND") or "api").strip().casefold()
+        if self.backend not in {"api", "codex"}:
+            raise ValueError("REGROW_LLM_BACKEND must be 'api' or 'codex'")
+
         repo_root = str(Path(__file__).resolve().parents[2])
         if repo_root not in sys.path:
             sys.path.insert(0, repo_root)
@@ -369,17 +434,35 @@ class LunaAdapter:
             local_explore_api_config_path,
         )
 
-        cfg = load_explore_api_config(local_explore_api_config_path())
-        self.base_url = cfg.base_url.rstrip("/")
-        self.api_key = cfg.api_key
-        self.model = cfg.model
-        self.timeout = cfg.timeout_seconds
+        if self.backend == "codex":
+            import yaml
+
+            config_path = local_explore_api_config_path()
+            try:
+                config = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+            except FileNotFoundError:
+                config = {}
+            settings = config.get("explore_api") or {}
+            self.model = os.environ.get("REGROW_CODEX_MODEL") or settings.get("model", "gpt-6-luna")
+            self.timeout = settings.get("timeout_seconds") or 300
+            fallback_bin = Path("/data/shenghonghui/.local/bin/codex")
+            self.codex_bin = (os.environ.get("REGROW_CODEX_BIN") or shutil.which("codex")
+                              or (str(fallback_bin) if fallback_bin.is_file() else "codex"))
+        else:
+            cfg = load_explore_api_config(local_explore_api_config_path())
+            self.base_url = cfg.base_url.rstrip("/")
+            self.api_key = cfg.api_key
+            self.model = cfg.model
+            self.timeout = cfg.timeout_seconds
         self.reasoning_effort = reasoning_effort
         self.max_output_tokens = max_output_tokens
         self.single_attempt = single_attempt
         self.transient_retries = transient_retries
 
     def __call__(self, request: dict) -> str:
+        if self.backend == "codex":
+            return self._call_codex(request)
+
         prompt_lines = [request["user_prompt"]]
         images = []
         for index, path in enumerate(request["screenshots"], start=1):
@@ -434,3 +517,56 @@ class LunaAdapter:
             for block in item.get("content") or []
             if block.get("type") == "output_text"
         )
+
+    def _call_codex(self, request: dict) -> str:
+        prompt_lines = [request["user_prompt"]]
+        image_args = []
+        for index, path in enumerate(request["screenshots"], start=1):
+            screenshot = Path(path).resolve()
+            with Image.open(screenshot) as image:
+                width, height = image.size
+            prompt_lines.append(f"图{index}原图 {width}x{height} 像素")
+            image_args.extend(["-i", str(screenshot)])
+
+        instruction = (
+            "Do NOT call any tools, do NOT inspect files, and do NOT run any shell commands. "
+            "Answer directly from the prompt and attached screenshots. "
+            "Return ONLY a single valid JSON object with no markdown fences and no extra prose."
+        )
+        prompt = "\n\n".join([request["system_prompt"], instruction, "\n".join(prompt_lines)])
+        with tempfile.TemporaryDirectory(prefix="regrow_codex_") as temp_dir:
+            empty_dir = Path(temp_dir) / "work"
+            empty_dir.mkdir()
+            out_file = Path(temp_dir) / "output.txt"
+            command = [
+                self.codex_bin, "exec", "-m", self.model, "-C", str(empty_dir),
+                "--skip-git-repo-check", "-s", "read-only", "--ephemeral", "--ignore-rules",
+                "-c", f'model_reasoning_effort="{self.reasoning_effort}"',
+                *image_args, "-o", str(out_file), "-",
+            ]
+            for attempt in range(3):
+                if attempt:
+                    time.sleep(2 * attempt)
+                    out_file.unlink(missing_ok=True)
+                try:
+                    proc = subprocess.run(command, input=prompt, capture_output=True,
+                                          encoding="utf-8", timeout=self.timeout)
+                except subprocess.TimeoutExpired:
+                    failure = f"timed out after {self.timeout} seconds"
+                    continue
+                if proc.returncode:
+                    failure = f"exited with status {proc.returncode}"
+                    continue
+
+                try:
+                    raw = out_file.read_text(encoding="utf-8").strip()
+                except FileNotFoundError:
+                    raw = ""
+                fenced = re.fullmatch(r"```(?:json)?\s*(.*?)```", raw, re.IGNORECASE | re.DOTALL)
+                if fenced:
+                    raw = fenced.group(1).strip()
+                if raw:
+                    return raw
+                failure = "returned empty output"
+
+        raise RuntimeError(f"Codex CLI failed after 3 attempts: {failure}")

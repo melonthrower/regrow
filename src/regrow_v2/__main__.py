@@ -109,7 +109,8 @@ def main() -> None:
             else:
                 from .adapter import LunaAdapter
 
-                scenario = generate_scenario_pack(args.theme, args.platform, list(args.apps), LunaAdapter())
+                scenario = generate_scenario_pack(args.theme, args.platform, list(args.apps),
+                                                  LunaAdapter(max_output_tokens=32768))
             if args.save_scenario:
                 _write_json(args.save_scenario, scenario)
             if args.platform == "desktop":
@@ -153,7 +154,7 @@ def main() -> None:
             env_summary = ({"base_fixtures": env_summary, "session_entities": session_entities}
                            if args.base_env else session_entities)
         data = generate_tasks(
-            args.graphs, None if args.review else args.out, LunaAdapter(max_output_tokens=8192),
+            args.graphs, None if args.review else args.out, LunaAdapter(max_output_tokens=32768),
             count=args.count, mode=args.mode,
             env_screenshots=args.screenshots, env_summary=env_summary, lang=args.lang,
             structures=args.structures, min_ops=args.min_ops, max_ops=args.max_ops,

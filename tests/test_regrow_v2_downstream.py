@@ -262,7 +262,7 @@ def test_review_cli(task_graph, tmp_path, monkeypatch, capsys, generate):
     monkeypatch.setattr(sys, "argv", ["regrow_v2", *args, "--base-env", str(base), "--out", str(output)])
     main()
     result = json.loads(output.read_text())
-    expected_calls = ([{"max_output_tokens": 8192}, {"reasoning_effort": "high", "max_output_tokens": 8192}]
+    expected_calls = ([{"max_output_tokens": 32768}, {"reasoning_effort": "high", "max_output_tokens": 8192}]
                       if generate else [{"reasoning_effort": "high", "max_output_tokens": 8192}])
     assert [call.kwargs for call in adapter.call_args_list] == expected_calls
     assert result["tasks"] == []

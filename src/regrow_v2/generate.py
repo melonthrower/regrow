@@ -89,7 +89,10 @@ _COMMON_RULES = (
     "executed_functions 仅列实际分支必需的状态变更或产出操作；纯查询填 []。可选的查找、导航、开书签等路径不要求提交，用 source_regions 和 expected_observations 核验所读事实。"
     "expected_observations 列出每项必需事实的 function_id（只读来源可填对应公开功能，或留空）、name 和 expected_value。数字、日期、时间、标识符、枚举及指令明确引用的字符串须精确。未指定原句的标题、主题、说明、批注、答案仅列必需事实，不虚构固定措辞或 Re: 前缀。"
     "用 answer 表示查询答案。根据功能的参数区域、执行结果区域和提交证据设计可见终态。涉及磁盘文件终态时在 file_checks 写明"
-    "相对于访客存储根的安全路径及预期 created/modified/unchanged；除非指令明确规定了固定原句，must_contain 仅填写由指令和环境唯一确定的关键数值或标识符等原子子串，不捆绑未指定的自由措辞；没有磁盘目标时留空。"
+    "相对于访客存储根的安全路径及预期 created/modified/unchanged；没有磁盘目标时留空。"
+    "若 file_checks 要求 created/modified 且编辑功能未自带落盘，将该应用的保存或导出功能列入公开 functions 和实际分支 executed_functions。"
+    "must_contain 仅填写指令要求目标文件逐字包含的文本，或在目标文件中字面表示唯一的必需原子值（如关键数值或标识符）。"
+    "有多种表示的时间或日期（如 12/24 小时制），以及仅用于定位来源的文件名或事件名，用 expected_observations 核验。"
     "functions 按业务顺序列出功能 ID，target_regions 填实际目标区块 ID。"
     '多个原子操作存在同名参数时，expected_params 可按 function_id 分组，例如 {"f0008": {"状态": "开启"}, "f0009": {"状态": "关闭"}}。'
 )
@@ -484,6 +487,7 @@ def _plan(model, context, catalog, owners, shots, rules, *, limit):
         "wave2 利用已有存量，跨应用传递、条件分支和查询优先使用 session_entities 中的新建实体（如有）。"
         "端到端复合任务组合服务于同一业务场景的操作，mixed 可混合单功能和组合任务。"
         "根据结构、配额和操作数要求提出骨架，说明主题及操作之间的交接，列出候选功能 ID。"
+        "涉及创建或修改磁盘文件时，一并选入该应用对应的保存或导出功能；"
         f"将必需功能优先列入 selected_functions，最多 {limit} 个；下一阶段会展开其参数并生成指令。"
     )
     return model.ask("generate_plan", prompt + _STRUCTURE_RULES + rules, {**context, "function_groups": function_groups},

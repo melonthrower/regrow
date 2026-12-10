@@ -58,6 +58,7 @@ _PLAN_PROMPT = (
     "再按业务执行顺序拆出 1 至 5 个覆盖完整指令的业务结果检查点 goals（id 依次填 g1、g2…）。"
     "每个检查点代表在 target_region 达成一项可核验的业务子结果（如在对话框填完参数并提交、"
     "在信息页读取关键数值、或在功能页完成状态变更），done_signal 描述截图中可直接核验的完成标志。"
+    "对打开并修改磁盘文件或新建/编辑持久条目的操作（非只读查询），即便指令未明写保存，对应目标与 done_signal 也须包含已执行保存或提交落盘（如编辑器无未保存标记或提交后返回列表）。"
     "若首屏画面已满足某项前置状态或可直接判定条件分支，直接剪除无需执行的冗余分支；"
     "不要把点击导航栏/标签页/菜单的跨区块切页动作单独拆成检查点，跨区路径由图导航自动提供。"
 ) + _NO_KNOWN_REGION
@@ -69,7 +70,8 @@ _PROMPT = (
     "completed_goals 只列本步最新画面可直接证实 done_signal 且先前未登记的目标 ID，否则填 []。若核验所需精度被省略或遮挡，先打开详情或选择器显示完整值（如含年份的日期），在该画面登记对应目标。只读查询查看后退出，勿保存或更改。将当前推进的检查点 ID 填入 active_goal"
     "（已满足或条件不成立的检查点直接跳过；若弹窗意外关闭可指回对应检查点重入）。"
     "若上一检查点在最新画面已满足且仍有后续检查点，直接将 active_goal 指向下一检查点，"
-    "并参考 next_navigation 在同一回复立即给出下一步动作。仅当实际分支的所有必要检查点均有完成证据且完整指令已满足时返回 status=done。\n"
+    "并参考 next_navigation 在同一回复立即给出下一步动作。仅当实际分支的所有必要检查点均有完成证据且完整指令已满足时返回 status=done。"
+    "若任务修改了文档/文件或表单条目，须结合画面保存状态与 last_steps 确认已执行保存或提交（无未保存修改标记、非未提交编辑框）后方可登记完成或返回 status=done。\n"
     "每步结合 last_steps 自检是否陷入循环或客观不可完成：若已到达目标页面但所需控件、目标对象或系统权限确实不存在"
     "（如详情页无连接按钮、搜索确认对象不存在、系统策略锁定），或在相同页面/操作间往返重复超过 2 轮仍无实质推进，"
     "或多次 wait 后画面仍停滞，不要继续顺着 navigation 反复重入或无限等待，直接返回 status=failed 并在 reason 中说明客观阻塞原因。\n"
@@ -233,28 +235,45 @@ def _parse_step(data: dict, platform: str, goal_ids=None) -> dict:
     return {**data, "answer": answer, "completed_goals": completed}
 
 
-def collect_pinned_evidence_frames(steps, final_frame):
+def collect_pinned_evidence_frames(steps, final_frame, source_regions=()):
     pins, completed, effective = set(), set(), []
+    unseen_sources = set(source_regions)
+    extra_frames, latest_input = set(), {}
+    previous = {}
     last_goal = last_app = None
     for step in steps:
         frame, goal = step.get("before"), step.get("active_goal")
         app = step.get("app") or (step.get("current_region") or "").rpartition("/")[0]
         markers = step.get("completed_goals")
+        newly_visible = unseen_sources.intersection(step.get("visible_regions", ()))
+        if frame and newly_visible:
+            extra_frames.add(frame)
+            unseen_sources.difference_update(newly_visible)
         if markers is None:
             done = step.get("status") == "done"
             if done:
                 pins.update(effective[-3:])
             pin = done or (last_goal and goal and goal != last_goal) or (last_app and app and app != last_app)
         else:
-            pin = bool(set(markers) - completed)
+            action = (step.get("action") or {}).get("action")
+            if (frame and goal and previous.get("active_goal") == goal
+                    and previous.get("completed_goals") is not None
+                    and previous.get("effective") is True and step.get("effective") is True
+                    and (previous.get("action") or {}).get("action") == "type"
+                    and action and action != "type"):
+                latest_input[goal] = frame
+            newly_completed = set(markers) - completed
+            extra_frames.update(latest_input[gid] for gid in newly_completed if gid in latest_input)
+            pin = bool(newly_completed)
             completed.update(markers)
         if pin and frame:
             pins.update([frame, *effective[-1:]])
         if frame and step.get("action") and step.get("effective") is True and step.get("status") != "failed":
             effective.append(frame)
         last_goal, last_app = goal or last_goal, app or last_app
+        previous = step
     final = Path(final_frame)
-    chosen = (pins or set(effective[:1])) | set(effective[-1:])
+    chosen = (pins or set(effective[:1])) | set(effective[-1:]) | extra_frames
     paths = (Path(s["before"]) for s in steps if s.get("before") and s["before"] in chosen)
     return [*dict.fromkeys(p for p in paths if p != final), final]
 
@@ -535,7 +554,7 @@ def run_collection(frozen_graph_path: Path | Sequence[Path], task_item: dict, ou
             steps[-1].update(status=status, reason=reason)
 
     if status == "done" and verify_outcome:
-        selected_frames = collect_pinned_evidence_frames(steps, before)
+        selected_frames = collect_pinned_evidence_frames(steps, before, contract["source_regions"])
         file_rows = None
         if before_files is not None:
             try:

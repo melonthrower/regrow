@@ -1361,6 +1361,7 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
     params = {"mail/f0001": {"text": "Kyoto draft 225"}}
     item = generation_item("sequential", functions, instruction="Copy the title and mail it.",
                            expected_branch="", target_regions=[writer, mail_target], expected_params=params)
+    item["verification_contract"]["source_regions"] = [writer, mail_home]
     generate_model = Mock(side_effect=[
         {"selected_functions": functions, "scenarios": []},
         {"tasks": [item]},
@@ -1370,6 +1371,15 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
     assert result["mode"] == "osworld"
     generation_requests = [call.args[0] for call in generate_model.call_args_list]
     assert [request["step"] for request in generation_requests] == ["generate_plan", "generate"]
+    plan_prompt, generation_prompt = [req["system_prompt"] for req in generation_requests]
+    assert "一并选入该应用对应的保存或导出功能" in plan_prompt
+    assert "created/modified 且编辑功能未自带落盘" in generation_prompt
+    assert "保存或导出功能列入公开 functions 和实际分支 executed_functions" in generation_prompt
+    assert "must_contain 仅填写指令要求目标文件逐字包含的文本" in generation_prompt
+    assert "字面表示唯一的必需原子值（如关键数值或标识符）" in generation_prompt
+    assert "12/24 小时制" in generation_prompt
+    assert "仅用于定位来源的文件名或事件名，用 expected_observations 核验" in generation_prompt
+    assert "纯查询填 []" in generation_prompt
     for request in generation_requests:
         context, _ = json.JSONDecoder().raw_decode(request["user_prompt"])
         assert context["app_names"] == {"writer": "Text Editor", "mail": "Mail Client"}
@@ -1386,16 +1396,20 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
 
     def model(request):
         observation, _ = json.JSONDecoder().raw_decode(request["user_prompt"])
+        for field in ("system_prompt", "user_prompt"):
+            assert not re.search(r"osworld|androidworld", request[field], re.IGNORECASE)
         if request["stage"] == "collect_verify":
             assert observation["expected_observations"] == [
                 {"name": "text", "expected_value": "Kyoto draft 225", "function_id": functions[1]}]
             frames = [Path(frame) for frame in request["screenshots"]]
-            assert [frame.name for frame in frames] == [f"step_{idx:04d}_before.png"
-                                                        for idx in sorted({1, 2, 3 + len(switch_steps), 4 + len(switch_steps)})]
+            expected_steps = [1, 2, 2 + len(switch_steps), 3 + len(switch_steps), 4 + len(switch_steps)]
+            assert [frame.name for frame in frames] == [f"step_{idx:04d}_before.png" for idx in expected_steps]
             assert len({frame.read_bytes() for frame in frames}) == len(frames)
             return perceived_outcome(request)
         assert "expected_params" not in json.dumps(request) and "Kyoto draft 225" not in json.dumps(request)
         if request["stage"] == "collect_plan":
+            assert "非只读查询" in request["system_prompt"]
+            assert "对应目标与 done_signal 也须包含已执行保存或提交落盘" in request["system_prompt"]
             for slug, fn in zip(("writer", "mail"), observation["functions"]):
                 assert fn["id"] == f"{slug}/f0001" and fn["entry_region"] == f"{slug}/r0001"
                 assert fn["involved_regions"] == [f"{slug}/r0001", f"{slug}/r0002"]
@@ -1406,6 +1420,8 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
             assert mail_target in sections[1] and "writer/" not in sections[1]
             return {"visible_regions": [writer], "goals": goals}
         observations.append(observation)
+        assert "结合画面保存状态与 last_steps 确认已执行保存或提交" in request["system_prompt"]
+        assert "只读查询查看后退出，勿保存或更改。" in request["system_prompt"]
         visible, goal, target = next(responses)
         assert request["schema"]["properties"]["action"]["anyOf"][:-1] == argument_schema(platform)["anyOf"]
         action = {}
@@ -1468,6 +1484,26 @@ def test_legacy_done_pins_only_last_three_effective_actions_and_final():
     steps = [{"before": str(i), "action": {"action": "click"}, "effective": i != 3} for i in range(6)]
     steps.append({"before": "6", "status": "done"})
     assert collect_pinned_evidence_frames(steps, "6") == list(map(Path, ["2", "4", "5", "6"]))
+
+
+def test_first_visible_source_frames_preserve_fallback_and_app_identity():
+    steps = [{"before": str(i), "action": {"action": "click"}, "effective": True,
+              "completed_goals": [], "visible_regions": visible}
+             for i, visible in enumerate([[], ["writer/home"], ["writer/home"],
+                                          ["mail/home"], ["mail/home"], []])]
+    frames = collect_pinned_evidence_frames(steps, "final", ["writer/home", "mail/home"])
+    assert frames == list(map(Path, ["0", "1", "3", "5", "final"]))
+
+
+def test_delayed_completion_pins_latest_submitted_input_before_search():
+    actions = ["type", "click", "type", "click", "click", "type", None]
+    steps = [{"before": str(i), "active_goal": "edit", "completed_goals": [],
+              "action": {"action": action} if action else {}, "effective": bool(action)}
+             for i, action in enumerate(actions)]
+    # The second edit was saved at 3. The search typed at 5 has no subsequent commit.
+    assert collect_pinned_evidence_frames(steps, "6") == list(map(Path, ["0", "5", "6"]))
+    steps[-1]["completed_goals"] = ["edit"]
+    assert collect_pinned_evidence_frames(steps, "6") == list(map(Path, ["3", "5", "6"]))
 
 
 @pytest.fixture

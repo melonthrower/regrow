@@ -11,6 +11,7 @@ import subprocess
 import wave
 import zlib
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import datetime, timezone
 from email.generator import Generator
 from email.message import EmailMessage
@@ -24,7 +25,6 @@ from uuid import uuid4
 from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile
-from zoneinfo import ZoneInfo
 
 import requests
 from jsonschema import Draft7Validator
@@ -43,24 +43,20 @@ _EVENT_TIME = {**_STRING, "pattern": _MINUTE + "$"}
 _BOOL = {"type": "boolean"}
 _TEXT_FILES = {"type": "object", "additionalProperties": _STRING,
                "propertyNames": {"pattern": r"^(?!/)(?!.*(?:^|/)\.\.(?:/|$))[^\x00]+$"}}
-_EMAIL = _object(folder=_NAME, sender=_STRING, recipient=_STRING, subject=_STRING, body=_STRING,
+_EMAIL = _object(folder={**_STRING, "pattern": r"^(?:Local Folders/)?(?!\.{1,2}$)[^/\x00]+$"}, sender=_STRING, recipient=_STRING, subject=_STRING, body=_STRING,
                  attachments=_array(_object(filename=_STRING, content=_STRING)))
 _EMAIL["required"] = ["sender", "subject", "body"]
-_FILE_APPS = {
-    "desktop": {
-        ".docx": "osworld_writer", ".odt": "osworld_writer",
-        ".ods": "osworld_calc", ".csv": "osworld_calc", ".odp": "osworld_impress",
-        ".png": "osworld_gimp", ".jpg": "osworld_gimp",
-        ".wav": "osworld_vlc", ".mp3": "osworld_vlc", ".m3u": "osworld_vlc",
-        ".html": "osworld_chrome", ".py": "osworld_vscode", ".json": "osworld_vscode",
-        ".txt": "osworld_gedit", ".md": "osworld_gedit",
-    },
-    "android": {
-        ".md": "android_markor", ".png": "android_gallery", ".jpg": "android_gallery",
-        ".wav": "android_retromusic", ".mp3": "android_retromusic", ".m3u": "android_retromusic",
-        ".gpx": "android_opentracks", ".ics": "android_calendar",
-    },
+_FILE_FORMATS = {
+    "desktop": {"writer": "docx odt", "calc": "csv ods", "impress": "odp", "gimp": "png", "vlc": "wav m3u",
+                "chrome": "html", "gedit": "txt md", "vscode": "py json md txt html csv",
+                "files": "docx odt csv ods odp png wav m3u html txt md py json zip"},
+    "android": {"markor": "md txt", "gallery": "png", "draw": "png", "retromusic": "wav m3u", "vlc": "wav m3u",
+                "opentracks": "gpx", "calendar": "ics", "files": "docx odt csv ods odp png wav m3u html txt md py json zip gpx ics"},
 }
+_FIELD_OWNERS = {"trash_files": ("files",), "emails": ("thunderbird",), "bookmarks": ("chrome",),
+                 "git_repos": ("vscode",), "local_sites": ("chrome",), "settings": ("settings",),
+                 "sms": ("simple_sms", "messages"), "alarms": ("clock",), "calendar_events": ("calendar",),
+                 "device_state": ("settings",)}
 _XML = '<?xml version="1.0" encoding="UTF-8"?>\n'
 _ODF_NS = "urn:oasis:names:tc:opendocument:xmlns:"
 _ODF_TYPES = {".odt": "text", ".ods": "spreadsheet", ".odp": "presentation"}
@@ -71,7 +67,21 @@ def _fixture(required, **optional):
     return {**_object(**required, **optional), "required": list(required)}
 
 
-def _scenario_schema(platform: str) -> dict:
+def _file_rules(platform, apps):
+    prefix = "osworld_" if platform == "desktop" else "android_"
+    for name, formats in _FILE_FORMATS[platform].items():
+        owner = prefix + name
+        if apps and owner not in apps:
+            continue
+        directory = ""
+        if platform == "android":
+            directory = {"markor": r"^(?:/sdcard/)?Documents/markor/",
+                         "files": r"^(?:/sdcard/)?(?:Download|Documents)/"}.get(name, "")
+        extensions = "|".join("".join(f"[{c}{c.upper()}]" for c in ext) for ext in formats.split())
+        yield owner, directory + r".*\.(?:" + extensions + ")$"
+
+
+def _scenario_schema(platform: str, apps: Sequence[str] = ()) -> dict:
     alarm = _fixture({"hour": {"type": "integer", "minimum": 0, "maximum": 23},
                       "minutes": {"type": "integer", "minimum": 0, "maximum": 59}}, message=_STRING)
     file = _fixture({"path": {**_STRING, "minLength": 1}, "content": _STRING}, app=_STRING, mtime=_DATETIME)
@@ -97,10 +107,6 @@ def _scenario_schema(platform: str) -> dict:
                 _object(kind={"const": "settings"}, namespace=_STRING, key=_STRING, value=_STRING),
             ]}),
             "alarms": _array(alarm),
-            "contacts": _array(_fixture({"name": _STRING, "phone": _STRING}, email=_STRING, company=_STRING, note=_STRING)),
-            "call_logs": _array(_fixture(
-                {"phone": _STRING, "call_type": {"enum": ["missed", "incoming", "outgoing"]}},
-                name=_STRING, duration={"type": "integer", "default": 0}, datetime=_DATETIME)),
             "calendar_events": _array(_fixture({"title": _STRING, "start": _EVENT_TIME, "end": _EVENT_TIME},
                                               location=_STRING, description=_STRING)),
             "device_state": _fixture(
@@ -109,12 +115,19 @@ def _scenario_schema(platform: str) -> dict:
                 dnd={"enum": ["off", "priority", "alarms", "none"]}, wifi=_BOOL, bluetooth=_BOOL),
         },
     }[platform]
-    schema = _object(scenario={"type": "string", "minLength": 1}, platform={"type": "string", "enum": [platform]},
-                     files=_array(file), system_time=_fixture({"datetime": _DATETIME}, timezone=_STRING),
-                     clipboard=_STRING, notifications=_array(_fixture({"title": _STRING, "text": _STRING}, tag=_STRING)),
-                     **fields)
-    required_assets = ["trash_files", "emails"] if platform == "desktop" else ["sms"]
-    schema["required"] = ["scenario", "platform", "files", *required_assets]
+    files = _array(file)
+    if apps:
+        prefix = "osworld_" if platform == "desktop" else "android_"
+        fields = {key: field for key, field in fields.items() if any(prefix + name in apps for name in _FIELD_OWNERS[key])}
+        rules = list(_file_rules(platform, apps))
+        if rules:
+            file["anyOf"] = [{"properties": {"path": {"pattern": pattern}, "app": {"const": owner}}}
+                             for owner, pattern in rules]
+            file["properties"]["app"] = {"enum": [owner for owner, _ in rules]}
+        else:
+            files["maxItems"] = 0
+    schema = _fixture({"scenario": {"type": "string", "minLength": 1}, "platform": {"type": "string", "enum": [platform]},
+                       "files": files}, **fields)
     # _JsonModel treats bare array types as required. Validate optional arrays with Draft7.
     for key, field in schema["properties"].items():
         if key not in schema["required"] and field["type"] == "array":
@@ -122,18 +135,16 @@ def _scenario_schema(platform: str) -> dict:
     return schema
 
 
-def _validate_scenario(scenario: dict, platform: str) -> dict:
-    schema = _scenario_schema(platform)
-    schema["required"] = ["scenario", "platform", "files"]
+def _validate_scenario(scenario: dict, platform: str, apps: Sequence[str] = ()) -> dict:
+    schema = _scenario_schema(platform, apps)
     error = next(Draft7Validator(schema).iter_errors(scenario), None)
     if error is not None:
         raise ValueError(f"{error.json_path}: {error.message}")
+    for item in scenario["files"]:
+        home = _DESKTOP_HOME if platform == "desktop" else _ANDROID_STORAGE
+        path = PurePosixPath(item["path"])
+        validate_guest_rel_path(str(path.relative_to(home) if path.is_absolute() else path))
     return scenario
-
-
-_ANDROID_PRIVATE_DB_APPS = frozenset({
-    "android_audiorecorder", "android_broccoli", "android_expense", "android_joplin", "android_tasks",
-})
 
 
 def _android_file_path(filename: str) -> PurePosixPath:
@@ -229,7 +240,9 @@ def _site_url(site: dict) -> str:
     return f"http://127.0.0.1:{site['port']}/"
 
 
-def build_base_env(scenario: dict) -> dict:
+def build_base_env(scenario: dict, apps: Sequence[str] = ()) -> dict:
+    selected = apps
+    _validate_scenario(scenario, scenario["platform"], selected)
     apps = defaultdict(list)
     platform = scenario["platform"]
     desktop = platform == "desktop"
@@ -238,9 +251,13 @@ def build_base_env(scenario: dict) -> dict:
         path = _DESKTOP_HOME / item["path"] if desktop else _android_file_path(item["path"])
         suffix = path.suffix.lower()
         requested = item.get("app")
-        if not desktop and (requested in _ANDROID_PRIVATE_DB_APPS or (requested == "android_calendar" and suffix != ".ics")):
-            requested = None
-        app = requested or _FILE_APPS[platform].get(suffix, default_app)
+        if not selected and not desktop:
+            if requested and suffix[1:] not in _FILE_FORMATS["android"].get(requested.removeprefix("android_"), "").split():
+                requested = None
+            if suffix == ".md":
+                requested = requested or "android_markor"
+        app = requested or next((owner for owner, pattern in _file_rules(platform, selected)
+                                 if re.search(pattern, item["path"])), default_app)
         entry = {"type": "file", "name": path.name, "path": str(path)}
         entry.update({key: item[key] for key in ("mtime", "readonly") if key in item})
         if suffix == ".png":
@@ -265,20 +282,15 @@ def build_base_env(scenario: dict) -> dict:
                                       "original_path": item["original_path"], "preview": item["content"][:1200]})
     for item in scenario.get("emails", []):
         apps["osworld_thunderbird"].append({
-            "type": "email", "folder": f"Local Folders/{item.get('folder', _MAIL_FOLDER)}", "sender": item["sender"],
+            "type": "email", "folder": f"Local Folders/{item.get('folder', _MAIL_FOLDER).removeprefix('Local Folders/')}", "sender": item["sender"],
             "recipient": item.get("recipient", _MAIL_RECIPIENT), "subject": item["subject"],
             "body": item["body"][:1200], "attachments": [attachment["filename"] for attachment in item.get("attachments", [])],
         })
     for item in scenario.get("sms", []):
-        apps["android_simple_sms"].append({"type": "sms", "sender": item["sender"],
+        apps[_sms_owner(selected)].append({"type": "sms", "sender": item["sender"],
                                             "address": item["address"], "body": item["body"][:1200]})
-    for key, app, kind in (("contacts", "android_contacts", "contact"), ("call_logs", "android_call_log", "call_log"),
-                           ("calendar_events", "android_calendar", "calendar_event")):
-        for item in scenario.get(key, []):
-            entry = {"type": kind, **item}
-            if key == "call_logs":
-                entry.setdefault("duration", 0)
-            apps[app].append(entry)
+    for item in scenario.get("calendar_events", []):
+        apps["android_calendar"].append({"type": "calendar_event", **item})
     for repo in scenario.get("git_repos", []):
         apps["osworld_vscode"].append({"type": "git_repo", "path": str(_repo_root(repo["path"])),
             "branch": repo.get("branch", "main"), "commits": [c["message"] for c in repo["commits"]],
@@ -288,46 +300,37 @@ def build_base_env(scenario: dict) -> dict:
             "previews": {name: page[:1200] for name, page in site["pages"].items()}})
         if site.get("bookmark_name"):
             apps["osworld_chrome"].append({"type": "bookmark", "name": site["bookmark_name"], "url": _site_url(site)})
-    env = {"scenario": scenario["scenario"], "environment_source": "wave0_scripted_seed", "apps": dict(apps)}
-    if clock := scenario.get("system_time"):
-        env["system_time"] = {**clock, "weekday": datetime.fromisoformat(clock["datetime"]).strftime("%A")}
-    env.update({key: scenario[key] for key in ("device_state", "clipboard", "notifications") if scenario.get(key)})
-    return env
+    if state := scenario.get("device_state"):
+        apps["android_settings"].append({"type": "device_state", **state})
+    return {"scenario": scenario["scenario"], "environment_source": "wave0_scripted_seed", "apps": dict(apps)}
+
+
+def _sms_owner(apps):
+    return "android_messages" if "android_messages" in apps and "android_simple_sms" not in apps else "android_simple_sms"
 
 
 def generate_scenario_pack(theme: str, platform: str, apps: list[str], call_model) -> dict:
-    platform_assets = (
-        " Desktop settings use gsettings schema, key and value. Chrome bookmarks can use file:/// URLs to seeded HTML."
-        " Use git_repos for commit history and local_sites for offline web pages, optionally bookmarked."
-        if platform == "desktop" else
-        " Android settings use uimode (night yes/no) or settings (namespace, key, value). Alarms take hour, minutes"
-        " and optional message. Provide valid .gpx tracks or .ics calendars as files staged for later GUI import."
-        " Use contacts, call_logs, calendar_events or device_state when relevant."
-    )
     prompt = (
-        "Create a small, realistic Wave 0 scenario pack in ASCII English. Use synthetic people and example-domain "
-        "addresses. Reflect the theme and requested app slugs in the assets those apps can use. Connect assets "
-        "through concrete dates, amounts, recipients, filenames, and action items so later tasks can read a fact "
-        "in one app and act on it in another. Provide actual UTF-8 text content for .csv, .txt, .md, .py, "
-        ".json, .html, or .m3u files (use seeded media paths in playlists). For matching apps, use plain "
-        "text in .docx/.odt, CSV in .ods, text with --- on a line between slides in .odp, and distinct "
-        "descriptions as the content of .png and .wav fixtures. Use paths under /home/user/Documents on desktop, "
-        "/sdcard/Documents/markor for Markor .md notes, or /sdcard/Download for other Android files. Set each file's app slug when useful. Return empty arrays for unused "
-        "required asset types. Use absolute original_path values for trash files and phone numbers for "
-        f"SMS addresses. When useful, seed system_time, clipboard, notifications, file mtime or .zip files "
-        f"(content is a JSON map of relative filenames to text). Seed only supported asset types.{platform_assets} "
+        "Create a small realistic ASCII English scenario. Seed only the requested apps using the fields, file "
+        "owners and formats permitted by the schema. Apps with private data may have no external fixtures. "
+        "Connect assets through dates, amounts, recipients and action items that another app can use. "
+        "Use synthetic people, example-domain emails and phone numbers for SMS addresses. Use actual text "
+        "for text files, CSV for spreadsheets, --- between slides, descriptions for PNG/WAV, a JSON filename "
+        "to text map for ZIPs and seeded media paths in playlists. Use /home/user/Documents on desktop, "
+        "/sdcard/Documents/markor for Markor and /sdcard/Download for other Android files. Use absolute trash "
+        "original_path values. Calendar events use local app records. GPX and ICS are staged for import. "
         f"Today is {datetime.now().strftime('%Y-%m-%d')}. Schedule upcoming alarms, calendar events, and tasks "
-        "for today or within the next 1-60 days so date pickers accept them. Use the simulated date when system_time is set."
+        "for today or within the next 1-60 days so date pickers accept them."
     )
 
     def validate(pack):
-        _validate_scenario(pack, platform)
+        _validate_scenario(pack, platform, apps)
         if not json.dumps(pack, ensure_ascii=False).isascii():
             raise ValueError("Use ASCII English throughout the scenario pack")
         return pack
 
     return _JsonModel(call_model).ask("seed_env", prompt, {"theme": theme, "platform": platform, "apps": apps},
-                                     _scenario_schema(platform), validate=validate)
+                                     _scenario_schema(platform, apps), validate=validate)
 
 
 def _docx(content: str) -> bytes:
@@ -512,6 +515,8 @@ def _mbox_message(item: dict, now: datetime) -> str:
 def _seed_desktop_projects(repos, sites):
     """Runs inside the guest as part of the controller's Python program."""
     import subprocess
+    import time
+    from urllib.request import urlopen
 
     def write_files(root, files):
         root.mkdir(parents=True, exist_ok=True)
@@ -544,13 +549,24 @@ def _seed_desktop_projects(repos, sites):
     for site in sites:
         root = Path(site["root"])
         write_files(root, site["pages"])
-        subprocess.Popen(["python3", "-m", "http.server", str(site["port"]), "--bind", "127.0.0.1",
+        server = subprocess.Popen(["python3", "-m", "http.server", str(site["port"]), "--bind", "127.0.0.1",
                           "--directory", str(root)], start_new_session=True, stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(40):
+            if server.poll() is not None:
+                raise RuntimeError(f"Local server exited at port {site['port']}")
+            try:
+                with urlopen(f"http://127.0.0.1:{site['port']}/", timeout=1):
+                    break
+            except OSError:
+                time.sleep(0.1)
+        else:
+            server.terminate()
+            raise RuntimeError(f"Local server unavailable at port {site['port']}")
 
 
-def apply_desktop_scenario(scenario: dict, *, controller_url: str, dry_run: bool = False, post_fn=None) -> list[dict]:
-    _validate_scenario(scenario, "desktop")
+def apply_desktop_scenario(scenario: dict, *, controller_url: str, apps: Sequence[str] = (), dry_run: bool = False, post_fn=None) -> list[dict]:
+    _validate_scenario(scenario, "desktop", apps)
     now = datetime.now().astimezone()
     files = []
     media = []
@@ -571,22 +587,22 @@ def apply_desktop_scenario(scenario: dict, *, controller_url: str, dry_run: bool
         files.extend([(str(trash / "files" / name), item["content"]), (str(trash / "info" / f"{name}.trashinfo"), info)])
     mailboxes = defaultdict(str)
     for item in scenario.get("emails", []):
-        mailboxes[item.get("folder", _MAIL_FOLDER)] += _mbox_message(item, now)
+        mailboxes[item.get("folder", _MAIL_FOLDER).removeprefix("Local Folders/")] += _mbox_message(item, now)
     repos = [dict(repo, path=str(_repo_root(repo["path"]))) for repo in scenario.get("git_repos", [])]
     sites = [dict(site, root=str(_DESKTOP_HOME / site["root"])) for site in scenario.get("local_sites", [])]
     bookmarks = list(scenario.get("bookmarks", []))
     bookmarks.extend({"name": site["bookmark_name"], "url": _site_url(site)} for site in sites if site.get("bookmark_name"))
     settings = scenario.get("settings", [])
-    script = "from pathlib import Path\n"
-    if clock := scenario.get("system_time"):
-        commands = [["timedatectl", "set-ntp", "false"]]
-        if "timezone" in clock:
-            commands.append(["timedatectl", "set-timezone", clock["timezone"]])
-        commands.append(["date", "-s", clock["datetime"]])
-        script += f"""import shutil, subprocess
-if shutil.which('sudo'):
-    for args in {commands!r}:
-        subprocess.run(['sudo', '-n', *args], check=False)
+    script = """from pathlib import Path
+import subprocess, time
+for name in ('thunderbird', 'google-chrome', 'chrome', 'soffice', 'soffice.bin'):
+    if subprocess.run(['pkill', '-TERM', '-x', name]).returncode == 0:
+        for _ in range(40):
+            if subprocess.run(['pgrep', '-x', name], stdout=subprocess.DEVNULL).returncode == 1:
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError(f'Cannot stop {name} before writing fixtures')
 """
     if media:
         script += "import math, struct, wave, zlib\nfrom hashlib import sha256\nfrom io import BytesIO\n"
@@ -621,32 +637,16 @@ for setting in {settings!r}:
     if metadata:
         script += f"""import os
 from datetime import datetime
-from zoneinfo import ZoneInfo
-tz = {scenario.get('system_time', {}).get('timezone')!r}
 for filename, mtime, readonly in {metadata!r}:
     path = Path(filename)
     if mtime:
-        stamp = datetime.fromisoformat(mtime).replace(tzinfo=ZoneInfo(tz) if tz else None).timestamp()
+        stamp = datetime.fromisoformat(mtime).timestamp()
         os.utime(path, (stamp, stamp))
     if readonly:
         path.chmod(0o444)
 """
     if repos or sites:
         script += inspect.getsource(_seed_desktop_projects) + f"\n_seed_desktop_projects({repos!r}, {sites!r})\n"
-    if "clipboard" in scenario:
-        script += f"""import shutil, subprocess
-for command in (['xclip', '-selection', 'clipboard'], ['xsel', '--clipboard', '--input']):
-    if shutil.which(command[0]):
-        subprocess.run(command, input={scenario['clipboard']!r}, text=True, check=False,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        break
-"""
-    if notifications := scenario.get("notifications"):
-        script += f"""import shutil, subprocess
-if shutil.which('notify-send'):
-    for item in {notifications!r}:
-        subprocess.run(['notify-send', '--', item['title'], item['text']], check=False)
-"""
     if bookmarks:
         script += f"\nbookmarks = {bookmarks!r}\n" + """import json
 from hashlib import md5
@@ -729,9 +729,35 @@ if registry.exists():
     return operations
 
 
+def _sql_text(value):
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _calendar_script(events):
+    package = "com.simplemobiletools.calendar.pro"
+    path = f"/data/data/{package}/databases/events.db"
+    columns = ("start_ts,end_ts,title,location,description,reminder_1_minutes,reminder_2_minutes,reminder_3_minutes,"
+               "reminder_1_type,reminder_2_type,reminder_3_type,repeat_interval,repeat_rule,repeat_limit,"
+               "repetition_exceptions,attendees,import_id,time_zone,flags,event_type,parent_id,last_updated,"
+               "source,availability,color,type")
+    sql = ["BEGIN IMMEDIATE;", "CREATE TEMP TABLE seed_ids(id INTEGER);"]
+    for event in events:
+        times = [int(datetime.fromisoformat(event[k]).replace(tzinfo=timezone.utc).timestamp()) for k in ("start", "end")]
+        texts = [_sql_text(event.get(k, "")) for k in ("title", "location", "description")]
+        values = ",".join([*map(str, times), *texts])
+        sql.append(f"INSERT INTO events ({columns}) VALUES ({values},-1,-1,-1,0,0,0,0,0,0,"
+                   "'[]','','','Etc/UTC',0,1,0,strftime('%s','now'),'local',0,0,0);")
+        sql.append("INSERT INTO seed_ids VALUES(last_insert_rowid());")
+    sql.extend(["CREATE TEMP TABLE verified(n INTEGER CHECK(n = %d));" % len(events),
+                "INSERT INTO verified SELECT COUNT(*) FROM events JOIN seed_ids ON events.id=seed_ids.id;", "COMMIT;"])
+    return (f'uid=$(su 0 stat -c %u {path}) && [ -n "$uid" ] && '
+            f'su "$uid" sqlite3 -bail {path} {shlex.quote(" ".join(sql))}')
+
+
 def apply_android_scenario(scenario: dict, *, serial: str, adb_bin: str = "adb",
-                           dry_run: bool = False, run_fn=None) -> list[dict]:
-    _validate_scenario(scenario, "android")
+                           dry_run: bool = False, run_fn=None, apps: Sequence[str] = ()) -> list[dict]:
+    _validate_scenario(scenario, "android", apps)
+    from .adapter import AndroidAdapter
     adb = [adb_bin, "-s", serial]
     operations = []
 
@@ -741,25 +767,6 @@ def apply_android_scenario(scenario: dict, *, serial: str, adb_bin: str = "adb",
     def shell(*args):
         emit("shell", shlex.join(args))
 
-    def shell_args(*args):
-        # adb joins its shell arguments with spaces before the device interprets them.
-        emit("shell", *(shlex.quote(arg) for arg in args))
-
-    clock = scenario.get("system_time", {})
-    zone = ZoneInfo(clock.get("timezone", "UTC"))
-
-    def local_time(value):
-        return datetime.fromisoformat(value).replace(tzinfo=zone)
-
-    if clock:
-        emit("root")
-        emit("wait-for-device")
-        shell_args("settings", "put", "global", "auto_time", "0")
-        shell_args("settings", "put", "global", "auto_time_zone", "0")
-        if "timezone" in clock:
-            shell_args("setprop", "persist.sys.timezone", clock["timezone"])
-        utc = local_time(clock["datetime"]).astimezone(timezone.utc)
-        emit("shell", f"toybox date -u {utc:%m%d%H%M%Y.%S} && am broadcast -a android.intent.action.TIME_SET")
     for index, item in enumerate(scenario["files"]):
         path = _android_file_path(item["path"])
         payload = _file_payload(path, item["content"])
@@ -770,7 +777,7 @@ def apply_android_scenario(scenario: dict, *, serial: str, adb_bin: str = "adb",
         operations.append(push)
         if "mtime" in item:
             stamp = datetime.fromisoformat(item["mtime"]).strftime("%Y%m%d%H%M.%S")
-            shell_args("touch", "-t", stamp, str(path))
+            shell("touch", "-t", stamp, str(path))
         emit("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
              "-d", f"file://{quote(str(path), safe='/')}")
 
@@ -787,12 +794,10 @@ def apply_android_scenario(scenario: dict, *, serial: str, adb_bin: str = "adb",
               *label, "--ez", extra + "SKIP_UI", "true")
     sms = scenario.get("sms", [])
     if sms:
-        shell("cmd", "role", "add-role-holder", "android.app.role.SMS", "com.simplemobiletools.smsmessenger")
+        shell("cmd", "role", "add-role-holder", "android.app.role.SMS",
+              AndroidAdapter._APP_PACKAGES[_sms_owner(apps).replace("_", "")])
     raw_contacts = "content://com.android.contacts/raw_contacts"
-    contacts = {(item["sender"], item["address"]): {} for item in sms}
-    for contact in scenario.get("contacts", []):
-        contacts.setdefault((contact["name"], contact["phone"]), {}).update(contact)
-    for (sender, address), contact in contacts.items():
+    for sender, address in dict.fromkeys((item["sender"], item["address"]) for item in sms):
         # The content CLI does not return the inserted ID. Tag this row before looking it up.
         source = sha256(json.dumps([sender, address]).encode()).hexdigest()[:32] if dry_run else uuid4().hex
         shell("content", "insert", "--uri", raw_contacts, "--bind", f"sourceid:s:{source}")
@@ -800,8 +805,6 @@ def apply_android_scenario(scenario: dict, *, serial: str, adb_bin: str = "adb",
                             "--where", f"sourceid='{source}'"])
         insert = 'content insert --uri content://com.android.contacts/data --bind raw_contact_id:i:"$id"'
         data = [("name", sender), ("phone_v2", address)]
-        data.extend((mime, contact[key]) for key, mime in (("email", "email_v2"), ("company", "organization"),
-                                                          ("note", "note")) if key in contact)
         fields = [f"{insert} --bind mimetype:s:vnd.android.cursor.item/{mime} --bind {shlex.quote('data1:s:' + value)}"
                   for mime, value in data]
         script = " && ".join([f"id=$({query} | sed -n 's/^Row: [0-9]* _id=\\([0-9]*\\)$/\\1/p')",
@@ -810,26 +813,14 @@ def apply_android_scenario(scenario: dict, *, serial: str, adb_bin: str = "adb",
     for item in sms:
         operations.append({"command": [*adb, "emu", "sms", "send", item["address"], item["body"]]})
 
-    def insert_row(uri, bindings):
-        shell_args("content", "insert", "--uri", uri, *(arg for bind in bindings for arg in ("--bind", bind)))
-
-    for call in scenario.get("call_logs", []):
-        date = call.get("datetime", clock.get("datetime"))
-        when = local_time(date) if date else datetime.now(zone)
-        call_type = {"incoming": 1, "outgoing": 2, "missed": 3}[call["call_type"]]
-        bindings = [f"number:s:{call['phone']}", f"type:i:{call_type}", f"duration:i:{call.get('duration', 0)}",
-                    f"date:l:{int(when.timestamp() * 1000)}"]
-        if "name" in call:
-            bindings.append(f"name:s:{call['name']}")  # CallLog.Calls.CACHED_NAME
-        insert_row("content://call_log/calls", bindings)
-    for event in scenario.get("calendar_events", []):
-        bindings = ["calendar_id:i:1", f"title:s:{event['title']}", f"eventTimezone:s:{zone.key}"]
-        for key, column in (("start", "dtstart"), ("end", "dtend")):
-            bindings.append(f"{column}:l:{int(local_time(event[key]).timestamp() * 1000)}")
-        for key, column in (("location", "eventLocation"), ("description", "description")):
-            if key in event:
-                bindings.append(f"{column}:s:{event[key]}")
-        insert_row("content://com.android.calendar/events", bindings)
+    for body in dict.fromkeys(item["body"] for item in sms):
+        query = shlex.join(["content", "query", "--uri", "content://sms/inbox", "--projection", "_id",
+                            "--where", "body=" + _sql_text(body)])
+        emit("shell", f"for i in $(seq 1 30); do {query} | grep -q '^Row: .* _id=[0-9]' && exit 0; "
+                      "sleep 1; done; echo 'SMS missing from inbox' >&2; exit 1")
+    if events := scenario.get("calendar_events"):
+        shell("am", "force-stop", "com.simplemobiletools.calendar.pro")
+        emit("shell", _calendar_script(events))
     state = scenario.get("device_state", {})
     if "battery_level" in state:
         emit("emu", "power", "capacity", str(state["battery_level"]))
@@ -838,28 +829,35 @@ def apply_android_scenario(scenario: dict, *, serial: str, adb_bin: str = "adb",
     if "geo" in state:
         emit("emu", "geo", "fix", str(state["geo"]["lon"]), str(state["geo"]["lat"]))
     if "dnd" in state:
-        shell_args("cmd", "notification", "set_dnd", state["dnd"])
+        shell("cmd", "notification", "set_dnd", state["dnd"])
     for service in ("wifi", "bluetooth"):
         if service in state:
-            shell_args("svc", service, "enable" if state[service] else "disable")
-    if "clipboard" in scenario:
-        shell_args("cmd", "clipboard", "set", scenario["clipboard"])
-    for index, item in enumerate(scenario.get("notifications", [])):
-        shell_args("cmd", "notification", "post", "-t", item["title"], item.get("tag", f"seed-{index}"), item["text"])
-    if sms:
+            shell("svc", service, "enable" if state[service] else "disable")
+    reset_start = len(operations)
+    if operations or not dry_run:
+        for package in dict.fromkeys(AndroidAdapter._APP_PACKAGES.values()):
+            shell("am", "force-stop", package)
         shell("cmd", "statusbar", "collapse")
         shell("input", "keyevent", "KEYCODE_HOME")
-    if not dry_run and operations:
+    if not dry_run:
         run = run_fn or subprocess.run
-        with TemporaryDirectory() as staging:
-            for operation in operations:
-                command = operation["command"]
-                if "content" in operation:
-                    local = Path(staging) / Path(command[-2]).name
-                    if operation.get("encoding") == "base64":
-                        local.write_bytes(base64.b64decode(operation["content"]))
-                    else:
-                        local.write_text(operation["content"], encoding="utf-8")
-                    command = [*command[:-2], str(local), command[-1]]
-                run(command, check=True, stdout=subprocess.DEVNULL)
+        try:
+            with TemporaryDirectory() as staging:
+                for operation in operations[:reset_start]:
+                    command = operation["command"]
+                    if "content" in operation:
+                        local = Path(staging) / Path(command[-2]).name
+                        data = operation["content"]
+                        local.write_bytes(base64.b64decode(data) if operation.get("encoding") == "base64" else data.encode())
+                        command = [*command[:-2], str(local), command[-1]]
+                    run(command, check=True, stdout=subprocess.DEVNULL)
+        finally:
+            failures = []
+            for operation in operations[reset_start:]:
+                try:
+                    run(operation["command"], check=True, stdout=subprocess.DEVNULL)
+                except (OSError, subprocess.SubprocessError) as error:
+                    failures.append(str(error))
+            if failures:
+                raise RuntimeError("Android reset failed: " + "; ".join(failures))
     return operations

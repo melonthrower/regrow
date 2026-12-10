@@ -72,8 +72,8 @@ _STRUCTURE_RULES = (
 )
 _COMMON_RULES = (
     "只使用给定的已知功能、选项与 preconditions，根据已提供的 env_summary 和截图判断当前环境。"
-    "env_summary（含 base_fixtures）可能给出 system_time（模拟日期、时间和星期）、device_state（电量、GPS、DND、Wi-Fi、蓝牙）、clipboard 和 notifications。\n"
-    "还可能有 contacts、call_logs、calendar_events、文件 mtime 和 .zip 成员、git_repos 或离线 local_sites（http://127.0.0.1:<port>）；按业务需要利用这些事实设计时间或状态分支和跨应用任务。\n"
+    "仅使用 env_summary（含 base_fixtures）实际列出的应用数据。\n"
+    "例如 device_state、calendar_events、文件 mtime 和 .zip 成员、git_repos 或离线 local_sites（http://127.0.0.1:<port>）；按业务需要利用这些事实设计时间或状态分支和跨应用任务。\n"
     "指令风格要求：站在真实用户视角，用一两句简洁自然的口语说明想达成的业务结果与关键约束，不要写成“先点…再切到…然后…”的操作手册，也不要提及按钮/菜单/下拉框等界面控件词；每条指令都必须对应屏幕可客观核验的终态，避免主观开放式要求。"
     + _STRUCTURE_RULES +
     "coupling_reason 用一句话说明原子操作为何需要组合或如何分支，single 可写简短的业务目标说明。"
@@ -81,13 +81,13 @@ _COMMON_RULES = (
     '其余结构填 ""。expected_branch 仅供生成校验和任务元数据使用，指令只用自然口语说明条件与分支目标（如 "Update Review roadmap to high priority if it already exists; otherwise create it."）。'
     'query 在 expected_answer 中填写基于 env_summary 的预期答案，其余结构填 ""。预期答案仅供验收和任务元数据使用，不写入指令。'
     "difficulty 在 single 或只引用 1 个功能的 query 时填 single，其余填 multi。"
-    "每条指令都会交给只看指令和屏幕的 GUI 执行器完成并验收：所有需要输入或选择的值必须简短具体且能从指令原文或界面/前序状态中唯一确定，不得在 expected_params 中填写任务未要求的额外内容。"
+    "每条指令都会交给只看指令和屏幕的 GUI 执行器完成并验收：所有必需事实与选项必须能从指令原文或界面/前序状态中确定，不得在 expected_params 中填写任务未要求的额外内容。"
     "expected_params 必须以“具体字段名: 目标值”记录指令要求的关键输入值与选项（如具体标题、名称、日期、优先级）；不要填入指令未要求的交互方式或控件模式（如输入方式、表盘/键盘），也不要照抄功能 parameters 中的“可填写字段”“已观察示例”等元描述列表。"
     "指令与 expected_params 中的有限枚举值必须逐字使用对应 parameters 列表中的原值，且注意参数之间的业务相容性（如不重复时勿同时指定重复星期或结束方式）。"
     "名称、城市、计时器标题、搜索词等自由输入值一律使用 ASCII 英文（如 Morning Run、Tokyo、Standup、Tea Timer）。"
     "verification_contract 是私有验收依据。公开指令与 functions、target_regions 覆盖所有候选分支，勿泄露实际分支、计算结果或答案。"
-    "在 source_regions 列出必须观察输入事实的区域（无需读取源信息时留空）；executed_functions 仅列当前环境实际分支必需的业务功能。"
-    "expected_observations 为每项必需的具体目标值、计算结果或查询答案列出所属 function_id、明确的 name 与准确的 expected_value。"
+    "executed_functions 仅列实际分支必需的状态变更或产出操作；纯查询填 []。可选的查找、导航、开书签等路径不要求提交，用 source_regions 和 expected_observations 核验所读事实。"
+    "expected_observations 列出每项必需事实的 function_id（只读来源可填对应公开功能，或留空）、name 和 expected_value。数字、日期、时间、标识符、枚举及指令明确引用的字符串须精确。未指定原句的标题、主题、说明、批注、答案仅列必需事实，不虚构固定措辞或 Re: 前缀。"
     "用 answer 表示查询答案。根据功能的参数区域、执行结果区域和提交证据设计可见终态。涉及磁盘文件终态时在 file_checks 写明"
     "相对于访客存储根的安全路径及预期 created/modified/unchanged；除非指令明确规定了固定原句，must_contain 仅填写由指令和环境唯一确定的关键数值或标识符等原子子串，不捆绑未指定的自由措辞；没有磁盘目标时留空。"
     "functions 按业务顺序列出功能 ID，target_regions 填实际目标区块 ID。"
@@ -209,26 +209,25 @@ def _validate_contract(contract, task, graph, public, functions):
     if error:
         raise ValueError(f"verification_contract{error.json_path[1:]}: {error.message}")
     executed = contract["executed_functions"]
-    if public and not executed:
-        raise ValueError("Expected at least one executed function for graph-grounded tasks")
+    if public and not (executed or contract["expected_observations"] or task.get("expected_answer")):
+        raise ValueError("Expected an executed function, observation or answer for graph-grounded tasks")
     if any(("functions" in task and fid not in public) or (graph is not None and fid not in functions)
            for fid in executed):
         raise ValueError("executed_functions must reference known public functions")
-    if ("functions" in task and task.get("structure") not in ("conditional", "hierarchical")
-            and set(executed) != set(public)):
-        raise ValueError("Unconditional verification_contract must cover all functions")
     if graph is not None and any(rid not in graph.get("regions", {}) for rid in contract["source_regions"]):
         raise ValueError("Unknown source_regions in verification_contract")
+    owners = set(public) | set(executed)
+    observation_owners = {""} | (owners.intersection(functions) if graph is not None else owners)
     seen = set()
     for item in contract["expected_observations"]:
         name = item["name"].strip()
         key = (item["function_id"], name)
-        if key in seen or item["function_id"] not in (executed or [""]) or not name or not item["expected_value"].strip():
-            raise ValueError("Expected unique, nonblank observations owned by executed functions")
+        if key in seen or item["function_id"] not in observation_owners or not name or not item["expected_value"].strip():
+            raise ValueError("Expected unique, nonblank observations with known public function IDs")
         if name == "answer" and task.get("expected_answer") and item["expected_value"] != task["expected_answer"]:
             raise ValueError("answer observation contradicts expected_answer")
         seen.add(key)
-    if (task.get("expected_params") or task.get("expected_answer")) and not seen:
+    if task.get("expected_params") and not seen and not task.get("expected_answer"):
         raise ValueError("Expected observations for concrete task values")
     for check in contract["file_checks"]:
         validate_guest_rel_path(check["path"])
@@ -250,7 +249,7 @@ def _legacy_contract(task, public, functions):
             observe((owners or public or [""])[-1], name, value)
     if task.get("expected_answer"):
         observe((public or [""])[-1], "answer", task["expected_answer"])
-    return {"source_regions": [], "executed_functions": public,
+    return {"source_regions": [], "executed_functions": [] if task.get("structure") == "query" else public,
             "expected_observations": observations, "file_checks": []}
 
 
@@ -640,8 +639,8 @@ def review_tasks(tasks_data: dict, call_model, *, env_summary: list[dict] | dict
         "calling live web services cannot succeed). Every referenced object, record, attribute, and action must "
         "exist in `env_summary` in the form expected by the task. Set false if the task assumes a file on disk "
         "is already an in-app record before import, relies on properties absent from the actual asset, or requires "
-        "unreachable external delivery/services. Seeded local_sites (http://127.0.0.1:<port>), system_time, "
-        "device_state, clipboard, notifications, git_repos, contacts, call_logs and calendar_events explicitly "
+        "unreachable external delivery/services. Seeded local_sites (http://127.0.0.1:<port>), device_state, "
+        "git_repos and calendar_events explicitly "
         "listed in env_summary are present and usable inside the offline VM/emulator.\n"
         "3. `objectively_verifiable`: The final state or query answer must be objectively checkable on screen "
         "and mathematically/factually consistent with `env_summary`, with no subjective aesthetic judgment.\n"

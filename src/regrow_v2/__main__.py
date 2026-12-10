@@ -111,17 +111,18 @@ def main() -> None:
 
                 scenario = generate_scenario_pack(args.theme, args.platform, list(args.apps),
                                                   LunaAdapter(max_output_tokens=32768))
+            env = build_base_env(scenario, args.apps)
             if args.save_scenario:
                 _write_json(args.save_scenario, scenario)
             if args.platform == "desktop":
                 planned = apply_desktop_scenario(scenario, controller_url=args.controller or "<controller>",
-                                                 dry_run=args.dry_run)
+                                                 dry_run=args.dry_run, apps=args.apps)
             else:
                 planned = apply_android_scenario(scenario, serial=args.serial or "<serial>", adb_bin=args.adb,
-                                                 dry_run=args.dry_run)
+                                                 dry_run=args.dry_run, apps=args.apps)
         except ValueError as error:
             parser.error(str(error))
-        _write_json(args.out_env, build_base_env(scenario))
+        _write_json(args.out_env, env)
         if args.dry_run:
             print(json.dumps(planned, ensure_ascii=False, indent=2))
         return

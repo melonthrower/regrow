@@ -11,7 +11,7 @@ from datetime import datetime
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock
 from xml.etree import ElementTree
 from zipfile import ZIP_STORED, ZipFile
 
@@ -23,7 +23,7 @@ from PIL import Image
 from regrow.runtime.qwen_actions import argument_schema, mobile_commands
 from regrow_v2.__main__ import main
 from regrow_v2.adapter import AndroidAdapter, DesktopAdapter
-from regrow_v2.collect import _PROMPT, _load_collection_graph, _parse_step, _step_schema, run_collection, select_graph_evidence_frames, verify_trajectory_outcome
+from regrow_v2.collect import _PROMPT, _load_collection_graph, _parse_step, _step_schema, run_collection, collect_pinned_evidence_frames, verify_trajectory_outcome
 from regrow_v2.consolidate import _JsonModel
 from regrow_v2.export_qwen3vl import _system_prompt, convert_trajectory, export_qwen3vl
 from regrow_v2.generate import (
@@ -316,6 +316,8 @@ def test_wave2_saves_query_expected_answer(task_graph, tmp_path, functions, diff
     item = generation_item("query", functions, expected_branch="", expected_answer="Monday",
                            instruction="What day is the Standup alarm scheduled for?")
 
+    item["verification_contract"]["executed_functions"] = []
+
     def model(request):
         context, _ = json.JSONDecoder().raw_decode(request["user_prompt"])
         assert context["env_summary"] == env_summary
@@ -325,6 +327,7 @@ def test_wave2_saves_query_expected_answer(task_graph, tmp_path, functions, diff
 
     result = generate_tasks(graph_path, output, model, count=1, mode="wave2", env_summary=env_summary)
     task, = result["tasks"]
+    assert task["verification_contract"]["executed_functions"] == []
     assert (task["structure"], task["difficulty"], task["expected_answer"]) == ("query", difficulty, "Monday")
     assert task["functions"] == list(dict.fromkeys(functions))
     assert "expected_branch" not in task
@@ -339,7 +342,7 @@ def test_wave2_saves_query_expected_answer(task_graph, tmp_path, functions, diff
 def test_wave2_rejects_invalid_expected_answer(task_graph, tmp_path, structure, answer_fields, error):
     graph_path, _ = task_graph
     output = tmp_path / "tasks.json"
-    item = generation_item(structure, ["f0001"], expected_branch="")
+    item = generation_item(structure, ["f0001"], expected_branch="", expected_answer="Monday")
     del item["expected_answer"]
     item.update(answer_fields)
     with pytest.raises(ValueError, match=error):
@@ -675,7 +678,7 @@ def test_collector_retries_invalid_think(think):
     model = _JsonModel(call_model)
     assert model.ask("collect", _PROMPT, {}, _step_schema("desktop"),
                      validate=lambda data: _parse_step(data, "desktop")) == {
-        **reply, "answer": "",
+        **reply, "answer": "", "completed_goals": [],
     }
     assert model.calls_used == 2
     assert f"上次回复错误：{error}" in call_model.call_args.args[0]["user_prompt"]
@@ -689,6 +692,16 @@ def test_collector_requires_boolean_prev_step_effective(value):
         reply["prev_step_effective"] = value
     with pytest.raises(ValueError, match="prev_step_effective 必须是布尔值"):
         _parse_step(reply, "desktop")
+
+
+def test_completed_goals_schema_and_parse():
+    reply = {"status": "done", "active_goal": "g1", "visible_regions": [], "prev_step_effective": True,
+             "reason": "", "think": "The schedule is visible."}
+    assert "completed_goals" in _step_schema("desktop")["required"]
+    assert _parse_step(reply, "desktop", ["g1"])["completed_goals"] == []
+    for invalid in ("g1", ["unknown"]):
+        with pytest.raises(ValueError, match="completed_goals"):
+            _parse_step({**reply, "completed_goals": invalid}, "desktop", ["g1"])
 
 
 def test_export_prunes_only_model_confirmed_ineffective_steps(tmp_path, monkeypatch, capsys):
@@ -1315,7 +1328,7 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
                 {"name": "text", "expected_value": "Kyoto draft 225", "function_id": functions[1]}]
             frames = [Path(frame) for frame in request["screenshots"]]
             assert [frame.name for frame in frames] == [f"step_{idx:04d}_before.png"
-                                                        for idx in (2, 3, 3 + len(switch_steps), 4 + len(switch_steps))]
+                                                        for idx in sorted({1, 2, 3 + len(switch_steps), 4 + len(switch_steps)})]
             assert len({frame.read_bytes() for frame in frames}) == len(frames)
             return perceived_outcome(request)
         assert "expected_params" not in json.dumps(request) and "Kyoto draft 225" not in json.dumps(request)
@@ -1339,7 +1352,9 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
                           {"action": "click", "coordinate": [5, 5]})
             else:
                 action = {"action": "left_click", "coordinate": [5, 5]}
-        return {"status": "continue" if target else "done", "active_goal": goal, "visible_regions": visible,
+        completed = (["g2"] if not target else ["g1"] if len(observations) == 2 else [])
+        return {"status": "continue" if target else "done", "completed_goals": completed,
+                "active_goal": goal, "visible_regions": visible,
                 "prev_step_effective": True, "action": action, "target": target or "",
                 "reason": "", "think": f"Select {target}." if target else "Mail sent."}
 
@@ -1355,6 +1370,7 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
     assert result["steps_executed"] == 3 + len(switch_steps) and result["steps"][0]["current_region"] == writer
     if platform == "android":
         execute.assert_any_call({"action": "open", "text": "Mail Client"})
+    assert [obs["completed_goals"] for obs in observations] == [[], []] + [["g1"]] * (len(observations) - 2)
     assert observations[0]["navigation"] == "already_visible"
     assert all("Text Editor [writer]" in obs["skeleton"] and "Mail Client [mail]" in obs["skeleton"]
                for obs in observations)
@@ -1370,24 +1386,37 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
     assert (hop["from_region"], hop["from_control"], hop["to_region"]) == (mail_home, "mail/c0001", mail_target)
 
 
-def test_graph_evidence_frames_select_last_effective_visible_region_and_fallback(task_graph):
-    _, graph = task_graph
-    graph["regions"].update(source={}, form={}, saved={})
-    graph["controls"] = {"field": {"region_id": "form"}, "submit": {"region_id": "alarms"}}
-    graph["regions"]["alarms"]["transitions"] = [{"from_control": "submit", "to_region": "saved"}]
-    graph["functions"]["f0001"].update(controls=["field", "submit"], param_controls={"days": "field"})
-    contract = {"source_regions": ["source"], "executed_functions": ["f0001"]}
-    visibility = [[], ["source"], ["form"], [], ["form"], ["saved"], ["saved"], ["saved"]]
-    steps = [{"before": str(i), "after": f"{i}-after", "action": {"action": "click"},
-              "effective": True, "visible_regions": visible} for i, visible in enumerate(visibility)]
-    steps[6]["status"] = "failed"
-    steps[7]["effective"] = False
-    assert select_graph_evidence_frames(steps, "final", graph, contract) == list(map(Path, [
-        "1", "2", "4", "5", "6", "final"]))
-    assert select_graph_evidence_frames(steps[:3], "final", graph, contract) == list(map(Path, [
-        "1", "2", "2-after", "final"]))
-    for missing in (None, {}):
-        assert select_graph_evidence_frames(steps, "final", missing, contract) == list(map(Path, ["0", "final"]))
+@pytest.mark.parametrize("explicit", [True, False])
+def test_pinned_evidence_frames_include_previous_effective_action_and_terminal(explicit):
+    goals = ["g1", "g1", "g1", "g2", "g2"]
+    steps = [{"before": str(i), "active_goal": goal, "status": "continue", "effective": i != 2,
+              "action": {"action": "click"}} for i, goal in enumerate(goals)]
+    steps[-1].update(status="done", action={})
+    if explicit:
+        for step in steps:
+            step["active_goal"] = "g1"
+        for index, step in enumerate(steps):
+            step["completed_goals"] = {3: ["g1"], 4: ["g2"]}.get(index, [])
+    expected = ["1", "3", "4"] if explicit else ["0", "1", "3", "4"]
+    assert collect_pinned_evidence_frames(steps, "4") == list(map(Path, expected))
+
+
+def test_legacy_done_pins_only_last_three_effective_actions_and_final():
+    steps = [{"before": str(i), "action": {"action": "click"}, "effective": i != 3} for i in range(6)]
+    steps.append({"before": "6", "status": "done"})
+    assert collect_pinned_evidence_frames(steps, "6") == list(map(Path, ["2", "4", "5", "6"]))
+
+
+@pytest.fixture
+def isolate_guest_process_reset(monkeypatch):
+    real_run = subprocess.run
+
+    def run(command, **kwargs):
+        if command[0] in {"pkill", "pgrep"}:
+            return subprocess.CompletedProcess(command, 0 if command[0] == "pkill" else 1)
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
 
 
 @pytest.fixture
@@ -1407,7 +1436,7 @@ def desktop_scenario():
 def android_scenario():
     return {
         "scenario": "Kyoto Conference Travel", "platform": "android",
-        "files": [{"path": "/sdcard/Download/Kyoto plan.md", "content": "Maya's plan\n" + "a" * 500},
+        "files": [{"path": "/sdcard/Documents/markor/Kyoto plan.md", "content": "Maya's plan\n" + "a" * 500},
                   {"path": "Download/Travel.csv", "content": "City,Date\nKyoto,June 12\n"}],
         "sms": [{"sender": "Maya", "address": "+15550100123", "body": "Kyoto: Maya's arrival is June 12."}],
     }
@@ -1431,7 +1460,7 @@ def test_seed_base_env_groups_compact_entities(desktop_scenario, android_scenari
     assert apps["android_simple_sms"] == [{"type": "sms", **android_scenario["sms"][0]}]
 
 
-def test_desktop_seed_dry_run_plans_files_trash_and_mime_mail(tmp_path, desktop_scenario):
+def test_desktop_seed_dry_run_plans_files_trash_and_mime_mail(tmp_path, desktop_scenario, isolate_guest_process_reset):
     desktop_scenario["emails"][0]["attachments"].append({"filename": "budget.ods", "content": "ID\n0012"})
     post = Mock()
     operation, = apply_desktop_scenario(desktop_scenario, controller_url="http://guest/", dry_run=True, post_fn=post)
@@ -1473,13 +1502,15 @@ def test_android_seed_dry_run_plans_push_scan_and_quoted_sms(android_scenario):
     run.assert_not_called()
     commands = [operation["command"] for operation in operations]
     assert all(command[:3] == ["r-adb", "-s", "offline"] for command in commands)
-    assert shlex.split(commands[0][-1]) == ["mkdir", "-p", "/sdcard/Download"]
-    assert commands[1][3:] == ["push", "<staging>/0", "/sdcard/Download/Kyoto plan.md"]
+    assert shlex.split(commands[0][-1]) == ["mkdir", "-p", "/sdcard/Documents/markor"]
+    assert commands[1][3:] == ["push", "<staging>/0", "/sdcard/Documents/markor/Kyoto plan.md"]
     assert operations[1]["content"] == android_scenario["files"][0]["content"]
     assert commands[2][3:] == ["shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
-                               "-d", "file:///sdcard/Download/Kyoto%20plan.md"]
+                               "-d", "file:///sdcard/Documents/markor/Kyoto%20plan.md"]
     sms = android_scenario["sms"][0]
-    role, raw, data, delivery, collapse, home = commands[-6:]
+    role, raw, data, delivery, inbox = commands[6:11]
+    assert "content://sms/inbox" in inbox[-1] and "exit 1" in inbox[-1]
+    collapse, home = commands[-2:]
     assert shlex.split(role[-1]) == ["cmd", "role", "add-role-holder", "android.app.role.SMS",
                                      "com.simplemobiletools.smsmessenger"]
     assert "content insert --uri content://com.android.contacts/raw_contacts" in raw[-1]
@@ -1531,7 +1562,7 @@ def test_seed_office_archives(suffix, mime, content):
                 for page in document.findall(".//{*}page")] == [slide.splitlines() for slide in content.split("\n---\n")]
 
 
-def test_desktop_seed_binary_files_and_offline_bookmarks(tmp_path):
+def test_desktop_seed_binary_files_and_offline_bookmarks(tmp_path, isolate_guest_process_reset):
     assets = {
         "Trip.docx": ("osworld_writer", "Itinerary"), "Notes.odt": ("osworld_writer", "Draft"),
         "Budget.ods": ("osworld_calc", "City,Total\nKyoto,225"),
@@ -1701,18 +1732,20 @@ def test_android_read_screen_retries_only_screencap(monkeypatch):
                for call in run.call_args_list)
 
 
-def test_generated_scenario_uses_today_for_scheduled_dates(monkeypatch, android_scenario):
+def test_generated_scenario_uses_today_for_scheduled_dates(monkeypatch):
     clock = Mock()
     clock.now.return_value = datetime(2031, 12, 30)
     monkeypatch.setattr("regrow_v2.seed_env.datetime", clock)
-    model = Mock(return_value=android_scenario)
+    model = Mock(return_value={"scenario": "Travel", "platform": "android", "files": []})
     generate_scenario_pack("Travel", "android", ["android_calendar"], model)
     prompt = model.call_args.args[0]["system_prompt"]
     assert "Today is 2031-12-30" in prompt
     assert "today or within the next 1-60 days" in prompt
 
 
-def test_generated_desktop_bookmarks_are_optional(desktop_scenario):
+def test_generated_desktop_bookmarks_are_optional():
+    desktop_scenario = {"scenario": "Travel", "platform": "desktop", "files": [
+        {"path": "Documents/Trip.html", "content": "<p>Travel</p>", "app": "osworld_chrome"}]}
     scenario = dict(desktop_scenario, bookmarks=[{"name": "Trip", "url": "file:///home/user/Documents/Trip.html"}])
     model = Mock(side_effect=[json.dumps(desktop_scenario), json.dumps(scenario)])
     for expected in (desktop_scenario, scenario):
@@ -1726,7 +1759,11 @@ def test_generated_desktop_bookmarks_are_optional(desktop_scenario):
 def test_wave0_minimal_pack_keeps_original_summary(platform):
     pack = {"scenario": "Empty", "platform": platform, "files": []}
     if platform == "android":
-        assert apply_android_scenario(pack, serial="offline", dry_run=True) == []
+        run = Mock()
+        apply_android_scenario(pack, serial="offline", run_fn=run)
+        commands = [call.args[0][-1] for call in run.call_args_list]
+        assert set(commands[:-2]) == {f"am force-stop {pkg}" for pkg in AndroidAdapter._APP_PACKAGES.values()}
+        assert commands[-2:] == ["cmd statusbar collapse", "input keyevent KEYCODE_HOME"]
     else:
         assert len(apply_desktop_scenario(pack, controller_url="http://guest", dry_run=True)) == 1
     assert build_base_env(pack) == {
@@ -1734,93 +1771,91 @@ def test_wave0_minimal_pack_keeps_original_summary(platform):
     }
 
 
-def test_wave0_android_clock_records_and_device_state():
-    clock = {"datetime": "2026-12-10 10:15:30", "timezone": "Asia/Tokyo"}
-    contact = {"name": "O'Brien", "phone": "+15551234", "company": "Field Ops", "note": "Floor 3",
-               "email": "ops@example.org"}
-    event = {"title": "Review", "start": "2026-12-10 10:00", "end": "2026-12-10 11:00",
-             "location": "Room B", "description": "Team review"}
+@pytest.mark.parametrize("platform,app,allowed,forbidden", [
+    ("android", "android_clock", {"alarms"}, {"sms", "calendar_events", "contacts", "call_logs"}),
+    ("android", "android_simple_sms", {"sms"}, {"contacts", "alarms", "call_logs"}),
+    ("android", "android_calendar", {"calendar_events"}, {"contacts", "device_state"}),
+    ("desktop", "osworld_vscode", {"git_repos"}, {"local_sites", "emails", "bookmarks"}),
+    ("desktop", "osworld_chrome", {"local_sites", "bookmarks"}, {"git_repos", "emails"}),
+])
+def test_requested_apps_scope_schema_and_validation(platform, app, allowed, forbidden):
+    pack = {"scenario": "Review", "platform": platform, "files": []}
+    model = Mock(return_value=pack)
+    assert generate_scenario_pack("Review", platform, [app], model) == pack
+    schema = model.call_args.args[0]["schema"]
+    jsonschema.validate(pack, schema)
+    assert allowed <= set(schema["properties"])
+    for field in forbidden | {"clipboard", "notifications", "system_time"}:
+        assert field not in schema["properties"]
+        model.return_value = {**pack, field: []}
+        with pytest.raises(ValueError):
+            generate_scenario_pack("Review", platform, [app], model)
+
+
+@pytest.mark.parametrize("apps,path,owner,expected", [
+    (["android_draw"], "Download/Map.PNG", None, "android_draw"),
+    (["android_gallery", "android_draw"], "Download/Map.png", "android_draw", "android_draw"),
+    (["android_markor"], "/sdcard/Documents/markor/notes.md", None, "android_markor"),
+    (["android_markor"], "/sdcard/Download/notes.md", None, None),
+    (["android_markor"], "/sdcard/Documents/markor/notes.png", None, None),
+    (["android_gallery"], "Download/Map.png", "android_draw", None),
+    (["android_draw"], "Download/Map.wav", "android_draw", None),
+    (["android_simple_sms"], "Download/notes.txt", None, None),
+])
+def test_file_ownership_follows_requested_apps(apps, path, owner, expected):
+    item = {"path": path, "content": "Travel"}
+    if owner:
+        item["app"] = owner
+    pack = {"scenario": "Travel", "platform": "android", "files": [item]}
+    model = Mock(return_value=pack)
+    if expected is None:
+        with pytest.raises(ValueError):
+            generate_scenario_pack("Travel", "android", apps, model)
+    else:
+        generated = generate_scenario_pack("Travel", "android", apps, model)
+        assert set(build_base_env(generated, apps=apps)["apps"]) == {expected}
+
+
+def test_android_device_state_is_owned_by_settings():
     state = {"battery_level": 0, "charging": False, "geo": {"lat": 35.5, "lon": 139.7},
              "dnd": "priority", "wifi": False, "bluetooth": True}
-    pack = {"scenario": "Review", "platform": "android", "files": [
-        {"path": "Download/team pack.ZIP", "content": '{"team/note.txt":"Hello"}', "mtime": clock["datetime"]}],
-        "system_time": clock, "contacts": [contact], "calendar_events": [event], "device_state": state,
-        "call_logs": [{"call_type": "missed", "phone": contact["phone"], "name": contact["name"]},
-                      {"call_type": "incoming", "phone": "123", "duration": 45, "datetime": "2026-12-10 10:00:00"},
-                      {"call_type": "outgoing", "phone": "456"}],
-        "clipboard": "O'Brien & Co", "notifications": [{"title": "Ops team", "text": "Check roster", "tag": "ops"}]}
-    generated = {**pack, "sms": []}
-    model = Mock(return_value=generated)
-    assert generate_scenario_pack("Review", "android", ["android_calendar"], model) == generated
-    assert all(key in model.call_args.args[0]["system_prompt"] for key in
-               ("system_time", "mtime", ".zip", "clipboard", "notifications", "contacts", "call_logs", "calendar_events", "device_state"))
-    env = build_base_env(pack)
-    assert env["system_time"] == {**clock, "weekday": "Thursday"}
-    for key in ("device_state", "clipboard", "notifications"):
-        assert env[key] == pack[key]
-    apps = env["apps"]
-    assert apps["android_contacts"] == [{"type": "contact", **contact}]
-    assert apps["android_calendar"] == [{"type": "calendar_event", **event}]
-    assert apps["android_call_log"][0] == {"type": "call_log", **pack["call_logs"][0], "duration": 0}
-    entry, = apps["android_files"]
-    assert entry["mtime"] == clock["datetime"] and entry["archive_entries"] == ["team/note.txt"]
-    assert "preview" not in entry
-
-    run = Mock()
-    ops = apply_android_scenario(pack, serial="offline", dry_run=True, run_fn=run)
-    run.assert_not_called()
-    commands = [op["command"][3:] for op in ops]
-    assert commands[0] == ["root"]
-    shell = [shlex.split(" ".join(cmd[1:])) for cmd in commands if cmd[0] == "shell"]
-    for key in ("auto_time", "auto_time_zone"):
-        assert ["settings", "put", "global", key, "0"] in shell
-    assert ["setprop", "persist.sys.timezone", "Asia/Tokyo"] in shell
-    assert ["shell", "toybox date -u 121001152026.30 && am broadcast -a android.intent.action.TIME_SET"] in commands
-    push = commands.index(["push", "<staging>/0", entry["path"]])
-    with ZipFile(BytesIO(base64.b64decode(ops[push]["content"]))) as archive:
-        assert archive.read("team/note.txt") == b"Hello"
-    assert shlex.split(" ".join(commands[push + 1][1:])) == ["touch", "-t", "202612101015.30", entry["path"]]
-    assert "android.intent.action.MEDIA_SCANNER_SCAN_FILE" in commands[push + 2]
-    assert any("content://com.android.contacts/raw_contacts" in cmd for cmd in shell)
-    data = next(cmd for cmd in shell if "content://com.android.contacts/data" in cmd)
-    for mime, key in (("name", "name"), ("phone_v2", "phone"), ("organization", "company"),
-                      ("email_v2", "email"), ("note", "note")):
-        pos = data.index("mimetype:s:vnd.android.cursor.item/" + mime)
-        assert data[pos + 1:pos + 3] == ["--bind", "data1:s:" + contact[key]]
-    calls = [cmd for cmd in shell if "content://call_log/calls" in cmd]
-    assert [next(arg for arg in cmd if arg.startswith("type:i:")) for cmd in calls] == ["type:i:3", "type:i:1", "type:i:2"]
-    assert {"number:s:+15551234", "name:s:O'Brien", "duration:i:0", "date:l:1796865330000"} <= set(calls[0])
-    assert {"date:l:1796864400000", "duration:i:45"} <= set(calls[1])
-    calendar = next(cmd for cmd in shell if "content://com.android.calendar/events" in cmd)
-    assert {"calendar_id:i:1", "title:s:Review", "eventTimezone:s:Asia/Tokyo", "eventLocation:s:Room B",
-            "description:s:Team review", "dtstart:l:1796864400000", "dtend:l:1796868000000"} <= set(calendar)
+    pack = {"scenario": "Review", "platform": "android", "files": [], "device_state": state}
+    apps = ["android_settings"]
+    assert build_base_env(pack, apps=apps)["apps"] == {"android_settings": [{"type": "device_state", **state}]}
+    commands = [op["command"][3:] for op in apply_android_scenario(pack, serial="offline", dry_run=True, apps=apps)]
     assert ["emu", "power", "capacity", "0"] in commands and ["emu", "power", "ac", "off"] in commands
     assert ["emu", "geo", "fix", "139.7", "35.5"] in commands
+    shell = [shlex.split(" ".join(cmd[1:])) for cmd in commands if cmd[0] == "shell"]
     assert ["cmd", "notification", "set_dnd", "priority"] in shell
     assert ["svc", "wifi", "disable"] in shell and ["svc", "bluetooth", "enable"] in shell
-    assert ["cmd", "clipboard", "set", pack["clipboard"]] in shell
-    assert ["cmd", "notification", "post", "-t", "Ops team", "ops", "Check roster"] in shell
 
 
-def test_wave0_desktop_clock_archive_git_and_local_site(tmp_path, monkeypatch):
+def test_calendar_events_use_app_database_and_verify_insert():
+    event = {"title": "Team's review", "start": "2030-12-10 10:00", "end": "2030-12-10 11:00",
+             "location": "Room B", "description": "Team review"}
+    pack = {"scenario": "Review", "platform": "android", "files": [], "calendar_events": [event]}
+    assert build_base_env(pack)["apps"] == {"android_calendar": [{"type": "calendar_event", **event}]}
+    ops = apply_android_scenario(pack, serial="offline", dry_run=True)
+    script = "\n".join(" ".join(op["command"][3:]) for op in ops)
+    assert "content://com.android.calendar/events" not in script
+    for expected in ("com.simplemobiletools.calendar.pro", "events.db", "su 0 stat -c %u",
+                     'su "$uid" sqlite3 -bail', "Room B", "Team review", "CHECK(n = 1)", "COUNT(*)"):
+        assert expected in script
+
+
+def test_wave0_desktop_archive_git_and_local_site(tmp_path, monkeypatch):
     site = {"port": 8123, "root": "Sites/ops", "bookmark_name": "Ops", "pages": {"docs/index.html": "<p>Team</p>"}}
     repo = {"path": "Projects/ops", "commits": [
         {"message": "Initial roster", "files": {"team/list": "First"}},
         {"message": "Update roster", "files": {"team/list": "Second"}}], "uncommitted": {"team/list": "Draft"}}
-    clock = {"datetime": "2026-12-10 01:00:00", "timezone": "UTC"}
+    timestamp = "2026-12-10 01:00:00"
     pack = {"scenario": "Team", "platform": "desktop", "files": [
         {"path": "Files/ops.zip", "content": "=== a.txt ===\nOne\n=== docs/b.txt ===\nTwo",
-         "mtime": clock["datetime"], "readonly": True}], "system_time": clock, "git_repos": [repo],
-        "local_sites": [site], "clipboard": "Team notes", "notifications": [{"title": "Reminder", "text": "Open roster"}]}
-    generated = {**pack, "trash_files": [], "emails": []}
-    model = Mock(return_value=generated)
-    assert generate_scenario_pack("Team", "desktop", ["osworld_vscode"], model) == generated
-    assert all(key in model.call_args.args[0]["system_prompt"] for key in ("git_repos", "local_sites"))
+         "mtime": timestamp, "readonly": True}], "git_repos": [repo],
+        "local_sites": [site]}
     env = build_base_env(pack)
-    assert env["system_time"] == {**clock, "weekday": "Thursday"}
-    assert env["notifications"] == pack["notifications"] and env["clipboard"] == pack["clipboard"]
     entry, = env["apps"]["osworld_files"]
-    assert entry["readonly"] and entry["mtime"] == clock["datetime"] and entry["archive_entries"] == ["a.txt", "docs/b.txt"]
+    assert entry["readonly"] and entry["mtime"] == timestamp and entry["archive_entries"] == ["a.txt", "docs/b.txt"]
     assert env["apps"]["osworld_vscode"] == [{"type": "git_repo", "path": "/home/user/Projects/ops", "branch": "main",
                                               "commits": ["Initial roster", "Update roster"], "uncommitted": ["team/list"]}]
     url = "http://127.0.0.1:8123/"
@@ -1832,6 +1867,7 @@ def test_wave0_desktop_clock_archive_git_and_local_site(tmp_path, monkeypatch):
     post.assert_not_called()
     real_popen = subprocess.Popen
     server = Mock()
+    server.return_value.poll.return_value = None
     os_command = Mock()
     real_run = subprocess.run
 
@@ -1844,17 +1880,9 @@ def test_wave0_desktop_clock_archive_git_and_local_site(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(subprocess, "run", run)
         patch.setattr(subprocess, "Popen", popen)
-        patch.setattr("shutil.which", lambda name: None if name == "xclip" else name)
+        patch.setattr("urllib.request.urlopen", MagicMock())
         script = op["command"][2].removeprefix("from pathlib import Path\n")
         exec(script, {"Path": lambda path: tmp_path / Path(path).relative_to("/home/user")})
-    commands = [call.args[0] for call in os_command.call_args_list]
-    assert commands[:3] == [["sudo", "-n", "timedatectl", "set-ntp", "false"],
-                            ["sudo", "-n", "timedatectl", "set-timezone", "UTC"],
-                            ["sudo", "-n", "date", "-s", clock["datetime"]]]
-    assert all(call.kwargs["check"] is False for call in os_command.call_args_list[:3])
-    assert commands[3] == ["xsel", "--clipboard", "--input"]
-    assert os_command.call_args_list[3].kwargs["input"] == pack["clipboard"]
-    assert commands[4] == ["notify-send", "--", "Reminder", "Open roster"]
     path = tmp_path / "Files/ops.zip"
     assert path.stat().st_mtime == 1796864400 and path.stat().st_mode & 0o777 == 0o444
     with ZipFile(path) as archive:
@@ -1886,10 +1914,10 @@ def test_wave0_zip_fallback_and_prompt_awareness():
     model = Mock(return_value={"reviews": [reply]})
     review_tasks({"tasks": [{"id": "t1"}]}, model)
     for prompt in [*_PROMPTS.values(), model.call_args.args[0]["system_prompt"]]:
-        assert all(key in prompt for key in ("system_time", "local_sites", "device_state", "http://127.0.0.1:<port>"))
+        assert all(key in prompt for key in ("local_sites", "device_state", "http://127.0.0.1:<port>"))
 
 
-def test_desktop_seed_chunks_one_oversized_file(tmp_path, monkeypatch):
+def test_desktop_seed_chunks_one_oversized_file(tmp_path, monkeypatch, isolate_guest_process_reset):
     monkeypatch.setattr("regrow_v2.seed_env._DESKTOP_HOME", tmp_path)
     content = "Kyōto 東京\n" * 12_000
     pack = {"scenario": "Travel", "platform": "desktop", "files": [{"path": "trip.txt", "content": content}]}
@@ -1915,7 +1943,7 @@ def test_desktop_settings_only_and_controller_errors(monkeypatch):
     run = Mock()
     monkeypatch.setattr("subprocess.run", run)
     exec(post.call_args.kwargs["json"]["command"][2], {})
-    run.assert_called_once_with(["gsettings", "set", setting["schema"], "clock-format", "24h"], check=True)
+    run.assert_any_call(["gsettings", "set", setting["schema"], "clock-format", "24h"], check=True)
     post.return_value.raise_for_status.side_effect = requests.HTTPError("HTTP 500")
     post.return_value.text = "argument list too long".ljust(300) + "excess"
     with pytest.raises(requests.HTTPError, match="HTTP 500.*argument list too long") as exc:
@@ -1927,7 +1955,7 @@ def test_android_settings_alarms_and_staged_imports():
     settings = [{"kind": "uimode", "value": "yes"},
                 {"kind": "settings", "namespace": "system", "key": "time_12_24", "value": "24"}]
     alarms = [{"hour": 6, "minutes": 5, "message": "Maya's train"}, {"hour": 23, "minutes": 59}]
-    pack = {"platform": "android", "scenario": "Trip", "sms": [], "settings": settings, "alarms": alarms,
+    pack = {"platform": "android", "scenario": "Trip", "settings": settings, "alarms": alarms,
             "files": [{"path": "Download/Trip.GPX", "content": "<gpx/>"},
                       {"path": "Download/Trip.ics", "content": "BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"}]}
     apps = build_base_env(pack)["apps"]
@@ -1942,7 +1970,7 @@ def test_android_settings_alarms_and_staged_imports():
         push = ops[3 * index + 1]
         assert entry["ready_for_import"] is True and entry["path"] == push["command"][-1]
         assert push["content"] == pack["files"][index]["content"]
-    night, clock, *alarm_commands = [shlex.split(op["command"][-1]) for op in ops[6:]]
+    night, clock, *alarm_commands = [shlex.split(op["command"][-1]) for op in ops[6:10]]
     assert night == ["cmd", "uimode", "night", "yes"]
     assert clock == ["settings", "put", "system", "time_12_24", "24"]
     extra = "android.intent.extra.alarm."
@@ -1962,7 +1990,7 @@ def test_seed_env_dry_run_cli_writes_base_env(tmp_path, monkeypatch, capsys, and
     monkeypatch.setattr("regrow_v2.seed_env.subprocess.run", run)
     scenario_path, out_env = tmp_path / "scenario.json", tmp_path / "output" / "base_env.json"
     if generate:
-        source = ["--theme", "Kyoto Travel", "--apps", "android_markor", "android_simple_sms",
+        source = ["--theme", "Kyoto Travel", "--apps", "android_markor", "android_simple_sms", "android_files",
                   "--save-scenario", str(scenario_path)]
     else:
         scenario_path.write_text(json.dumps(android_scenario), encoding="utf-8")
@@ -2051,6 +2079,7 @@ def test_generate_plan_receives_structure_and_branch_rules(tmp_path):
     assert "禁止伪条件和幂等分支" in plan_prompt
     assert "必须查看当前界面才能得知的客观事实" in plan_prompt
     assert "不要询问随时间实时跳动的数值" in plan_prompt
+    assert "未指定原句" in calls[1]["system_prompt"] and "字符串须精确" in calls[1]["system_prompt"]
     assert "不要填入指令未要求的交互方式或控件模式" in calls[1]["system_prompt"]
     assert "可在已展开的 functions 内修正场景" in calls[1]["system_prompt"]
 
@@ -2142,14 +2171,28 @@ def test_collection_file_commit_and_screenshot_obligations(task_graph, tmp_path,
             assert row["after_sha256"] == sha256(b"Monday,14\nTotal,33").hexdigest()
 
 
+def test_read_only_observation_owner_must_exist_in_graph(task_graph):
+    _, graph = task_graph
+    contract = {"source_regions": [], "executed_functions": [], "file_checks": [],
+                "expected_observations": [{"function_id": "missing", "name": "answer", "expected_value": "Monday"}]}
+    task = {"structure": "query", "functions": ["missing"], "expected_answer": "Monday",
+            "verification_contract": contract}
+    with pytest.raises(ValueError, match="known public function IDs"):
+        normalize_verification_contract(task, graph)
+
+
 def test_graphless_query_checks_actor_answer_against_named_observation():
     observation = {"function_id": "get", "name": "schedule", "expected_value": "Monday"}
     task = {"structure": "query", "instruction": "When?", "functions": ["get"], "expected_answer": "Monday",
-            "verification_contract": {"source_regions": ["list"], "executed_functions": ["get"],
+            "verification_contract": {"source_regions": ["list"], "executed_functions": [],
                                       "expected_observations": [observation], "file_checks": []}}
 
     def model(request):
         context, _ = json.JSONDecoder().raw_decode(request["user_prompt"])
+        prompt = request["system_prompt"]
+        assert "any route" in prompt and "cannot add a requirement" in prompt
+        assert "instruction-quoted target strings" in prompt and "Free text may paraphrase" in prompt
+        assert context["functions"] == []
         assert context["answer_observation"] == observation
         assert context["expected_observations"] == [observation]
         return perceived_outcome(request)

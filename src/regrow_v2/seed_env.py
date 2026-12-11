@@ -217,8 +217,25 @@ def _file_state(path, raw):
         from pypdf import PdfReader
 
         text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(raw)).pages)
-    elif suffix in {".txt", ".md", ".csv", ".py", ".json", ".html"}:
+    elif suffix in {".txt", ".md", ".csv", ".tsv", ".py", ".json", ".html", ".htm", ".xml", ".svg",
+                    ".gpx", ".ics", ".vcf", ".m3u", ".m3u8", ".ini", ".cfg", ".conf", ".yaml", ".yml",
+                    ".log", ".rtf"}:
         text = raw.decode("utf-8-sig")
+    elif suffix == ".zip":
+        with ZipFile(BytesIO(raw)) as archive:
+            parts = archive.namelist()
+            for member in archive.infolist():
+                if not member.is_dir():
+                    try:
+                        parts.append(archive.read(member).decode("utf-8"))
+                    except UnicodeDecodeError:
+                        continue
+            text = "\n".join(parts)
+    elif suffix in {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".xcf", ".wav", ".mp3", ".ogg",
+                    ".flac", ".mp4", ".mkv", ".gz"}:
+        if not raw:
+            raise ValueError(f"Empty {suffix} payload")
+        text = ""
     else:
         raise ValueError(f"Unsupported file type: {suffix}")
     return {"sha256": sha256(raw).hexdigest(), "text": text}

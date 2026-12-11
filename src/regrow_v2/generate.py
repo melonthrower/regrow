@@ -56,7 +56,7 @@ _TASK = _object(
     verification_contract=_CONTRACT,
 )
 _STRUCTURE_RULES = (
-    "优先围绕应用的核心业务对象（如任务、日程、闹钟、文件、文档、条目等）生成带多个具体参数的深度任务（如同时指定标题、日期/时间、优先级、提醒、标签或子任务），避免过多堆砌外围偏好设置开关。"
+    "优先围绕应用的核心业务对象（如任务、日程、闹钟、文件、文档、条目等）出题，避免堆砌外围偏好设置开关；单功能或单分支聚焦 2 至 3 个核心业务参数，避免在同一条指令中叠加过多琐碎属性与子任务，保证任务可在十余步内稳健完成。"
     "structure 按业务关系选择。single 引用 1 个功能（鼓励单核心功能组合多个具体参数）。组合结构包括："
     "sequential（因果递进链，前一步的产物或观察结果是后一步的输入或条件），"
     "conjunctive（同目标或同对象的多个操作均须完成，共同满足业务目标），"
@@ -81,7 +81,7 @@ _COMMON_RULES = (
     '其余结构填 ""。expected_branch 仅供生成校验和任务元数据使用，指令只用自然口语说明条件与分支目标（如 "Update Review roadmap to high priority if it already exists; otherwise create it."）。'
     'query 在 expected_answer 中填写基于 env_summary 的预期答案，其余结构填 ""。预期答案仅供验收和任务元数据使用，不写入指令。'
     "difficulty 在 single 或只引用 1 个功能的 query 时填 single，其余填 multi。"
-    "每条指令都会交给只看指令和屏幕的 GUI 执行器完成并验收：所有必需事实与选项必须能从指令原文或界面/前序状态中确定，不得在 expected_params 中填写任务未要求的额外内容。"
+    "每条指令都会交给只看指令和屏幕的 GUI 执行器完成并验收：所有需要输入的值必须简短具体（标题、标签、文件名、替换词、备注等限于简短词组或单句，不超过 60 个字符；对已有文档通过局部查找替换、批注、格式或导出完成修改，严禁要求整段或全文改写长文本），且所有必需事实与选项必须能从指令原文或界面/前序状态中确定，不得在 expected_params 中填写任务未要求的额外内容。"
     "expected_params 必须以“具体字段名: 目标值”记录指令要求的关键输入值与选项（如具体标题、名称、日期、优先级）；不要填入指令未要求的交互方式或控件模式（如输入方式、表盘/键盘），也不要照抄功能 parameters 中的“可填写字段”“已观察示例”等元描述列表。"
     "指令与 expected_params 中的有限枚举值必须逐字使用对应 parameters 列表中的原值，且注意参数之间的业务相容性（如不重复时勿同时指定重复星期或结束方式）。"
     "名称、城市、计时器标题、搜索词等自由输入值一律使用 ASCII 英文（如 Morning Run、Tokyo、Standup、Tea Timer）。"
@@ -374,7 +374,10 @@ def _check_param_values(params, definitions, *, strict_names):
             )):
                 raise ValueError(f"{key}: unknown parameter for referenced functions")
         enum_domains = [domain for domain in candidates
-                        if isinstance(domain, list) and not _is_type_placeholder_list(domain)]
+                        if isinstance(domain, list) and domain
+                        and not any(isinstance(entry, (dict, list)) for entry in domain)
+                        and not (len(domain) == 1 and type(domain[0]) in (int, float))
+                        and not _is_type_placeholder_list(domain)]
         value = _clean_value(value, candidates)
         checked[key] = value
         values = value if isinstance(value, list) else [value]
@@ -382,6 +385,10 @@ def _check_param_values(params, definitions, *, strict_names):
             if isinstance(item, dict) and any(isinstance(domain, dict) for domain in candidates):
                 continue
             if any(item in domain for domain in enum_domains):
+                continue
+            if isinstance(item, str) and item.lower() in ("true", "false") and any(
+                all(isinstance(entry, bool) for entry in domain) for domain in enum_domains
+            ):
                 continue
             if any(_matches_dict_domain(item, domain) for domain in candidates):
                 continue

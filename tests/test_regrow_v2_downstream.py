@@ -32,7 +32,7 @@ from regrow_v2.generate import (
 )
 from regrow_v2.loop import TraversalLoop
 from regrow_v2.seed_env import (
-    _file_payload, apply_android_scenario, apply_desktop_scenario, build_base_env, generate_scenario_pack,
+    _FILE_FORMATS, _file_payload, apply_android_scenario, apply_desktop_scenario, build_base_env, generate_scenario_pack,
     snapshot_file_checks, validate_local_site_urls, verify_file_checks,
 )
 from regrow_v2.store import GraphStore
@@ -62,11 +62,51 @@ def task_graph(tmp_path):
 
 
 def test_validate_all_28_frozen_graphs():
+    def sample_value(domain):
+        if isinstance(domain, dict):
+            return sample_value(next(iter(domain.values()))) if domain else "Review"
+        if isinstance(domain, list):
+            if not domain:
+                return "review-tag"
+            first = domain[0]
+            if isinstance(first, (dict, list)):
+                return sample_value(first)
+            if isinstance(first, bool):
+                return "FaLsE"
+            if len(domain) == 1 and type(first) in (int, float):
+                return first + 1
+            return first
+        if isinstance(domain, str):
+            return {"Text": "Review", "Boolean": True, "Integer": 3, "Numeric value": 1.5,
+                    "Date": "2026-12-11", "Time": "09:30"}.get(domain, domain if domain.isascii() else "Review")
+        return domain
+
     root = Path(__file__).resolve().parents[1] / "artifacts/runs/20261202_v2_sol12"
     paths = sorted(root.glob("*/frozen_graph.json"))
     assert len(paths) == 28
+    android_apps = []
     for path in paths:
-        validate_frozen_graph(json.loads(path.read_text(encoding="utf-8")), str(path))
+        graph = json.loads(path.read_text(encoding="utf-8"))
+        validate_frozen_graph(graph, str(path))
+        if path.parent.name.startswith("android_"):
+            key = re.sub(r"[\s_-]+", "", graph["app"].casefold())
+            assert AndroidAdapter._APP_PACKAGES[key], path
+            android_apps.append(key)
+        for fn in graph["functions"]:
+            params = {key: sample_value(domain) for key, domain in fn["parameters"].items()}
+            assert _check_params(params, [fn], strict_names=True).keys() == params.keys(), (path, fn["id"])
+    assert len(set(android_apps)) == 17
+
+
+def test_parameter_examples_and_boolean_enums():
+    functions = [{"parameters": {"count": [1.5], "tags": [], "examples": [["old"]],
+                                 "records": [{"title": "old"}], "enabled": [True], "mode": ["on", "off"]}}]
+    params = {"count": 2.5, "tags": "review", "examples": "new", "records": "updated", "enabled": "FaLSe"}
+    assert _check_params(params, functions, strict_names=True) == params
+    assert _check_params({"enabled": "TRUE"}, functions) == {"enabled": "TRUE"}
+    for key, value in [("enabled", "yes"), ("mode", "true")]:
+        with pytest.raises(ValueError, match="unsupported enum value"):
+            _check_params({key: value}, functions)
 
 
 @pytest.mark.parametrize(("field", "value", "source", "ref"), [
@@ -247,17 +287,25 @@ def test_nested_local_site_urls_match_seeded_port_and_page(task_graph):
                            env_summary={"base_fixtures": {"local_sites": sites}})
 
 
-@pytest.mark.parametrize("suffix", [".txt", ".md", ".csv", ".py", ".json", ".html",
-                                    ".docx", ".odt", ".ods", ".odp"])
+_MEDIA_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".xcf", ".wav", ".mp3", ".ogg",
+                  ".flac", ".mp4", ".mkv", ".gz"}
+_SEED_SUFFIXES = {"." + ext for apps in _FILE_FORMATS.values() for formats in apps.values() for ext in formats.split()}
+
+
+@pytest.mark.parametrize("suffix", sorted((_SEED_SUFFIXES | {".tsv", ".htm", ".xml", ".svg", ".vcf", ".m3u8",
+                                                             ".ini", ".cfg", ".conf", ".yaml", ".yml", ".log", ".rtf"})
+                                          - _MEDIA_SUFFIXES - {".pdf", ".zip"}))
 def test_file_snapshot_states_and_content_gates(suffix):
     path = "Documents/Review" + suffix
     content = "Orders,Total\nKyoto,33"
     raw = _file_payload(Path(path), content)
     if isinstance(raw, str):
-        raw = raw.encode()
+        raw = raw.encode("utf-8-sig")
     check = {"path": path, "expect": "created", "must_contain": ["Kyoto", "33"], "must_not_contain": ["Tokyo"]}
     absent = snapshot_file_checks([check], lambda _: None)
     present = snapshot_file_checks([check], lambda _: raw)
+    assert present[path]["sha256"] == sha256(raw).hexdigest()
+    assert not present[path]["text"].startswith("\ufeff")
     assert verify_file_checks([check], absent, present)[0]["passed"]
     assert not verify_file_checks([check], present, present)[0]["passed"]
     check["expect"] = "unchanged"
@@ -265,6 +313,42 @@ def test_file_snapshot_states_and_content_gates(suffix):
     assert not verify_file_checks([check], absent, absent)[0]["passed"]
     check["must_not_contain"] = ["33"]
     assert not verify_file_checks([check], present, present)[0]["passed"]
+
+
+@pytest.mark.parametrize("suffix", sorted(_MEDIA_SUFFIXES))
+def test_media_snapshot_requires_nonempty_bytes(suffix):
+    path = "Documents/Review" + suffix
+    raw = _file_payload(Path(path), "Review") if suffix in {".png", ".wav"} else b"\xffReview"
+    checks = [{"path": path, "expect": "created", "must_contain": [], "must_not_contain": ["Review"]}]
+    absent = snapshot_file_checks(checks, lambda _: None)
+    present = snapshot_file_checks(checks, lambda _: raw)
+    assert present[path] == {"sha256": sha256(raw).hexdigest(), "text": ""}
+    assert verify_file_checks(checks, absent, present)[0]["passed"]
+    with pytest.raises(ValueError) as error:
+        snapshot_file_checks(checks, lambda _: b"")
+    assert str(error.value) == f"Empty {suffix} payload"
+
+
+def test_zip_snapshot_checks_names_and_only_utf8_bodies():
+    buffer = BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        archive.writestr("notes/", b"")
+        archive.writestr("notes/report.txt", "预算 33")
+        archive.writestr("data.bin", b"\xffpartial")
+    raw = buffer.getvalue()
+    path = "Documents/Review.zip"
+    checks = [{"path": path, "expect": "created", "must_contain": ["notes/report.txt", "预算 33", "data.bin"],
+               "must_not_contain": ["partial"]}]
+    absent = snapshot_file_checks(checks, lambda _: None)
+    present = snapshot_file_checks(checks, lambda _: raw)
+    assert "notes/" in present[path]["text"].splitlines()
+    assert present[path]["sha256"] == sha256(raw).hexdigest()
+    assert verify_file_checks(checks, absent, present)[0]["passed"]
+
+
+def test_snapshot_rejects_unknown_extension():
+    with pytest.raises(ValueError, match=r"^Unsupported file type: \.exe$"):
+        snapshot_file_checks([{"path": "Documents/Review.exe"}], lambda _: b"MZ")
 
 
 def test_pdf_snapshot_checks_text_on_each_page():
@@ -2327,7 +2411,8 @@ def test_contract_gate_checks_each_screenshot_obligation(task_graph, trap):
 
 
 @pytest.mark.parametrize("case", ["saved", "visibly_saved", "unsaved", "wrong_row", "ui_uncommitted",
-                                  "wrong_file", "unchanged", "read_error", "no_reader"])
+                                  "wrong_file", "unchanged", "read_error", "no_reader",
+                                  "save_observation_missing", "edit_observation_missing"])
 def test_collection_file_commit_and_screenshot_obligations(task_graph, tmp_path, case):
     path, graph = task_graph
     graph["functions"]["f0001"]["name"] = "Edit amount"
@@ -2341,6 +2426,9 @@ def test_collection_file_commit_and_screenshot_obligations(task_graph, tmp_path,
     task = {"instruction": "Edit the amount and save.", "functions": functions, "verification_contract": {
         "source_regions": ["alarms"], "executed_functions": functions, "expected_observations": [
             {"function_id": "f0001", "name": "total", "expected_value": "33"}], "file_checks": checks}}
+    if case in ("save_observation_missing", "edit_observation_missing"):
+        task["verification_contract"]["expected_observations"].append(
+            {"function_id": "f0002", "name": "saved file", "expected_value": checked})
     calls = []
 
     def read(file):
@@ -2371,16 +2459,25 @@ def test_collection_file_commit_and_screenshot_obligations(task_graph, tmp_path,
             save.update(committed=False, frame_index=-1, observed_post_state="")
         if "disk_check_path" in save:
             save["disk_check_path"] = "Documents/unrelated.csv" if case == "wrong_file" else checked
+        if case in ("save_observation_missing", "edit_observation_missing"):
+            edit_obs, save_obs = reply["parameter_observations"]
+            save_obs.update(matches_expected=False, observed_value="", frame_index=-1)
+            if case == "edit_observation_missing":
+                edit_obs.update(matches_expected=False, observed_value="", frame_index=-1)
         return reply
 
     result = run_collection(path, task, tmp_path / "run", platform="desktop", call_model=model,
                             screenshot_fn=lambda p: Image.new("L", (2, 2)).save(p), execute_action_fn=None,
                             verify_outcome=True, read_file_fn=None if case == "no_reader" else read)
-    assert result["status"] == ("done" if case in ("saved", "visibly_saved") else "unverified")
+    assert result["status"] == ("done" if case in ("saved", "visibly_saved", "save_observation_missing")
+                                else "unverified")
+    if case == "edit_observation_missing":
+        assert result["verification"]["reason"] == "Missing or conflicting evidence: parameter"
     if case not in ("read_error", "no_reader"):
         assert calls == ["read", "collect_plan", "collect", "read", "collect_verify"]
         row = result["verification"]["file_checks"][0]
-        assert row["passed"] == (case in ("saved", "visibly_saved", "ui_uncommitted", "wrong_file", "unchanged"))
+        assert row["passed"] == (case in ("saved", "visibly_saved", "ui_uncommitted", "wrong_file", "unchanged",
+                                         "save_observation_missing", "edit_observation_missing"))
         if case == "visibly_saved":
             assert row["before_sha256"] == sha256(b"Monday,14\nTotal,").hexdigest()
             assert row["after_sha256"] == sha256(b"Monday,14\nTotal,33").hexdigest()

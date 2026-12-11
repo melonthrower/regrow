@@ -1548,9 +1548,14 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
             assert len({frame.read_bytes() for frame in frames}) == len(frames)
             return perceived_outcome(request)
         assert "expected_params" not in json.dumps(request) and "Kyoto draft 225" not in json.dumps(request)
+        prompt = request["system_prompt"]
+        assert "额外搜索、重开条目详情或按 Ctrl+O 打开文件选择器回查" in prompt
         if request["stage"] == "collect_plan":
-            assert "非只读查询" in request["system_prompt"]
-            assert "对应目标与 done_signal 也须包含已执行保存或提交落盘" in request["system_prompt"]
+            assert "done_signal 描述提交或读取完成的界面标志" in prompt
+            assert "非只读查询" in prompt
+            assert "对应目标与 done_signal 也须包含已执行保存或提交落盘" in prompt
+            assert "保存/导出弹窗正常关闭返回主界面或编辑器未保存标记消失" in prompt
+            assert "严禁规划保存后额外搜索" in prompt
             for slug, fn in zip(("writer", "mail"), observation["functions"]):
                 assert fn["id"] == f"{slug}/f0001" and fn["entry_region"] == f"{slug}/r0001"
                 assert fn["involved_regions"] == [f"{slug}/r0001", f"{slug}/r0002"]
@@ -1561,8 +1566,15 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
             assert mail_target in sections[1] and "writer/" not in sections[1]
             return {"visible_regions": [writer], "goals": goals}
         observations.append(observation)
-        assert "结合画面保存状态与 last_steps 确认已执行保存或提交" in request["system_prompt"]
-        assert "只读查询查看后退出，勿保存或更改。" in request["system_prompt"]
+        assert "completed_goals 只列结合最新画面与 last_steps 可证实 done_signal 且先前未登记的目标 ID" in prompt
+        assert "结合画面保存状态与 last_steps 确认已执行保存或提交" in prompt
+        assert "点确认/保存前核准表单各字段，尤其是起止时间各自的时、分及 AM/PM" in prompt
+        assert "保存/导出后弹窗正常关闭返回主界面且无未保存标记，即登记该目标完成" in prompt
+        assert "若所有目标均已完成，立即返回 status=done" in prompt
+        assert "严禁为自证结果额外搜索" in prompt
+        assert "只读查询查看后退出，勿保存或更改。" in prompt
+        for field in ("answer", "think"):
+            assert f"{field} 使用与 instruction 相同的语言，英文 instruction 必须输出英文 {field}" in prompt
         visible, goal, target = next(responses)
         assert request["schema"]["properties"]["action"]["anyOf"][:-1] == argument_schema(platform)["anyOf"]
         action = {}
@@ -1683,7 +1695,7 @@ def test_seed_base_env_groups_compact_entities(desktop_scenario, android_scenari
     assert apps["osworld_calc"][0]["path"] == "/home/user/Documents/Budget.csv"
     assert apps["osworld_files"][0]["in_trash"] is True
     assert apps["osworld_thunderbird"][0]["attachments"] == ["budget.txt"]
-    assert [item["folder"] for item in apps["osworld_thunderbird"]] == ["Local Folders/Inbox_Seed", "Local Folders/Travel"]
+    assert [item["folder"] for item in apps["osworld_thunderbird"]] == ["Local Folders/Inbox", "Local Folders/Travel"]
     apps = build_base_env(android_scenario)["apps"]
     assert set(apps) == {"android_markor", "android_files", "android_simple_sms"}
     assert len(apps["android_markor"][0]["preview"]) == len(android_scenario["files"][0]["content"])
@@ -1698,7 +1710,16 @@ def test_thunderbird_offline_profile_without_seed_mail(tmp_path, isolate_guest_p
     folders = profile / "Mail/Local Folders"
     folders.mkdir(parents=True)
     prefs = profile / "prefs.js"
-    prefs.write_text('user_pref("mail.server.server3.check_new_mail", true);\n'
+    prefs.write_text('user_pref("mail.accountmanager.accounts", "account1,account2");\n'
+                     'user_pref("mail.accountmanager.defaultaccount", "account1");\n'
+                     'user_pref("mail.accountmanager.localfoldersserver", "server2");\n'
+                     'user_pref("mail.account.account1.server", "server1");\n'
+                     'user_pref("mail.account.account1.identities", "id2");\n'
+                     'user_pref("mail.server.server1.type", "imap");\n'
+                     'user_pref("mail.server.server1.hostname", "outlook.office365.com");\n'
+                     'user_pref("mail.server.server1.check_new_mail", true);\n'
+                     'user_pref("mail.account.account2.server", "server2");\n'
+                     'user_pref("mail.server.server2.type", "none");\n'
                      'user_pref("mail.identity.id2.draft_folder", "imap://inbox");\n'
                      'user_pref("calendar.registry.test.disabled", true);\n')
     index = profile / "global-messages-db.sqlite"
@@ -1709,8 +1730,12 @@ def test_thunderbird_offline_profile_without_seed_mail(tmp_path, isolate_guest_p
     script = op["command"][2].removeprefix("from pathlib import Path\n")
     exec(script, {"Path": lambda path: tmp_path / Path(path).relative_to("/home/user")})
     values = {key: json.loads(value) for key, value in re.findall(r'user_pref\("([^"]+)", (.+)\);', prefs.read_text())}
-    for key in ("mailnews.start_page.enabled", "mail.server.server3.login_at_startup",
-                "mail.server.server3.check_new_mail", "calendar.registry.test.readOnly", "calendar.registry.test.disabled"):
+    assert values["mail.accountmanager.accounts"] == values["mail.accountmanager.defaultaccount"] == "account2"
+    assert set(values["mail.account.account2.identities"].split(",")) == {"id1", "id2"}
+    assert values["mail.identity.id1.useremail"] == "user@local.example"
+    assert (folders / "Inbox").is_file()
+    for key in ("mailnews.start_page.enabled", "mail.server.server1.login_at_startup",
+                "mail.server.server1.check_new_mail", "calendar.registry.test.readOnly", "calendar.registry.test.disabled"):
         assert values[key] is False
     for key, folder in (("draft_folder", "Drafts"), ("fcc_folder", "Sent")):
         assert (folders / folder).is_file()
@@ -1750,9 +1775,9 @@ def test_desktop_seed_dry_run_plans_files_trash_and_mime_mail(tmp_path, desktop_
     folders = tmp_path / ".thunderbird/profile/Mail/Local Folders"
     folders.mkdir(parents=True)
     exec(script, guest)
-    folder = folders / "Inbox_Seed"
+    folder = folders / "Inbox"
     folder.write_bytes(folder.read_bytes().rstrip(b"\n"))
-    index = folders / "Inbox_Seed.msf"
+    index = folders / "Inbox.msf"
     index.touch()
     exec(script, guest)
     assert not index.exists()
@@ -1762,7 +1787,7 @@ def test_desktop_seed_dry_run_plans_files_trash_and_mime_mail(tmp_path, desktop_
     assert re.fullmatch(r"\[Trash Info\]\nPath=/home/user/Documents/old%20plan\.txt\n"
                         r"DeletionDate=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\n",
                         (trash / "info/old plan.txt.trashinfo").read_text())
-    with_mime = mailbox.mbox(folders / "Inbox_Seed", create=False)
+    with_mime = mailbox.mbox(folder, create=False)
     try:
         first, second, *appended = with_mime.values()
         assert [message["Subject"] for message in appended] == ["Kyoto budget", "Arrival"]

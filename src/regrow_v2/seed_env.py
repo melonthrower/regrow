@@ -34,7 +34,7 @@ from .prompts import _STRING, _array, _object
 
 _DESKTOP_HOME = PurePosixPath("/home/user")
 _ANDROID_STORAGE = PurePosixPath("/sdcard")
-_MAIL_FOLDER = "Inbox_Seed"
+_MAIL_FOLDER = "Inbox"
 _MAIL_RECIPIENT = "user@local.example"
 _NAME = {"type": "string", "pattern": r"^(?!\.{1,2}$)[^/\x00]+$"}
 _MINUTE = r"^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}"
@@ -702,13 +702,27 @@ for folder, content in mailboxes.items():
     profile = local_folders.parents[1]
     prefs_path = profile / 'prefs.js'
     prefs = prefs_path.read_text(encoding='utf-8')
-    for folder in ('Drafts', 'Sent'):
+    for folder in ('Inbox', 'Drafts', 'Sent'):
         (local_folders / folder).touch(exist_ok=True)
     updates = {'mailnews.start_page.enabled': False}
+    identities = sorted({'id1', *re.findall(r'"mail\.identity\.(id\d+)\.', prefs)})
+    local_server = (re.search(r'"mail\.accountmanager\.localfoldersserver",\s*"(server\d+)"', prefs)
+                    or re.search(r'"mail\.server\.(server\d+)\.type",\s*"none"', prefs))
+    if local_server:
+        server_id = local_server.group(1)
+        account = re.search(rf'"mail\.account\.(account\d+)\.server",\s*"{server_id}"', prefs)
+        local_account = account.group(1) if account else 'account2'
+        if not account:
+            updates[f'mail.account.{local_account}.server'] = server_id
+        updates['mail.accountmanager.accounts'] = local_account
+        updates['mail.accountmanager.defaultaccount'] = local_account
+        updates[f'mail.account.{local_account}.identities'] = ','.join(identities)
+        if '"mail.identity.id1.useremail"' not in prefs:
+            updates['mail.identity.id1.useremail'] = 'user@local.example'
     for server in sorted(set(re.findall(r'"mail\.server\.(server\d+)\.', prefs))):
         for key in ('login_at_startup', 'check_new_mail'):
             updates[f'mail.server.{server}.{key}'] = False
-    for identity in sorted({'id1', *re.findall(r'"mail\.identity\.(id\d+)\.', prefs)}):
+    for identity in identities:
         for key, folder in [('draft_folder', 'Drafts'), ('fcc_folder', 'Sent')]:
             updates[f'mail.identity.{identity}.{key}'] = 'mailbox://nobody@Local%20Folders/' + folder
     for calendar in sorted(set(re.findall(r'"calendar\.registry\.([^".]+)\.', prefs))):

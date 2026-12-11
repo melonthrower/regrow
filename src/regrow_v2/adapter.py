@@ -179,7 +179,8 @@ if dialogs and all(int(wid, 16) != active for wid in dialogs):
             text = action["text"]
             if not text.isascii():
                 return {"exit_code": 1, "error": "non_ascii_unsupported"}
-            code = f"pyautogui.write({text!r}, interval=0.03)"
+            interval = 0.004 if len(text) > 80 else 0.03
+            code = f"pyautogui.write({text!r}, interval={interval})"
             if len(action.get("coordinate", [])) == 2:
                 x, y = action["coordinate"]
                 code = f"pyautogui.click({int(x)}, {int(y)}); " + code
@@ -199,7 +200,15 @@ if dialogs and all(int(wid, 16) != active for wid in dialogs):
         if action["action"] == "wait":
             time.sleep(action["time"])
             return {"exit_code": 0}
-        return self._run_pyautogui("; ".join(desktop_commands(action)), action.get("coordinate"))
+        commands = desktop_commands(action)
+        if action["action"] == "type" and len(action["text"]) > 80:
+            # Each line is a separate write call, including empty lines.
+            commands = []
+            for line in action["text"].split("\n"):
+                command, = desktop_commands({**action, "text": line})
+                commands.append(command.removesuffix(",interval=0.03)") + ",interval=0.004)")
+            commands = ["; pyautogui.press('enter'); ".join(commands)]
+        return self._run_pyautogui("; ".join(commands), action.get("coordinate"))
 
     def _run_pyautogui(self, code: str, point: list[int] | None) -> dict:
         if not self.failsafe:
@@ -215,7 +224,7 @@ if dialogs and all(int(wid, 16) != active for wid in dialogs):
         resp = requests.post(
             f"{self.controller_url}/execute",
             json={"command": ["python", "-c", "import pyautogui, time; " + code], "shell": False},
-            timeout=30,
+            timeout=30 if len(code) <= 200 else min(120, 30 + len(code) // 20),
         )
         resp.raise_for_status()
         body = resp.json()

@@ -91,6 +91,7 @@ _COMMON_RULES = (
     "用 answer 表示查询答案。根据功能的参数区域、执行结果区域和提交证据设计可见终态。涉及磁盘文件终态时在 file_checks 写明"
     "相对于访客存储根的安全路径及预期 created/modified/unchanged；没有磁盘目标时留空。"
     "若 file_checks 要求 created/modified 且编辑功能未自带落盘，将该应用的保存或导出功能列入公开 functions 和实际分支 executed_functions。"
+    "纯保存功能已由 file_checks 覆盖落盘校验时，勿再为该保存功能重复添加无画面变化的 expected_observations。"
     "must_contain 仅填写指令要求目标文件逐字包含的文本，或在目标文件中字面表示唯一的必需原子值（如关键数值或标识符）。"
     "有多种表示的时间或日期（如 12/24 小时制），以及仅用于定位来源的文件名或事件名，用 expected_observations 核验。"
     "functions 按业务顺序列出功能 ID，target_regions 填实际目标区块 ID。"
@@ -341,10 +342,20 @@ def _normalize_task_text(item, params, functions):
 
 def _check_params(params, functions, *, strict_names=False):
     by_id = {fn["id"]: fn for fn in functions if "id" in fn}
-    if params and all(fid in by_id and isinstance(value, dict) for fid, value in params.items()):
-        return {fid: _check_param_values(values, [by_id[fid].get("parameters", {})],
-                                         strict_names=strict_names)
-                for fid, values in params.items()}
+    if params and all(
+        fid in by_id and (isinstance(value, dict) or
+                          isinstance(value, list) and value and all(isinstance(entry, dict) for entry in value))
+        for fid, value in params.items()
+    ):
+        checked = {}
+        for fid, value in params.items():
+            definitions = [by_id[fid].get("parameters", {})]
+            if isinstance(value, list):
+                checked[fid] = [_check_param_values(entry, definitions, strict_names=strict_names)
+                                for entry in value]
+            else:
+                checked[fid] = _check_param_values(value, definitions, strict_names=strict_names)
+        return checked
     return _check_param_values(params, [fn.get("parameters", {}) for fn in functions],
                                strict_names=strict_names)
 

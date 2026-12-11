@@ -135,6 +135,16 @@ def test_check_params_accepts_nested_enums_and_validates_groups_in_their_own_fun
         _check_params({"f0002": {"days": "Mon"}}, functions, strict_names=True)
 
 
+def test_repeated_function_parameters_validate_each_call(task_graph):
+    _, graph = task_graph
+    functions = [dict(fn, id=fid) for fid, fn in graph["functions"].items()]
+    groups = {"f0001": [{"状态": "开启"}, {"状态": "关闭"}], "f0002": {"状态": "启用"}}
+    assert _check_params(groups, functions, strict_names=True) == groups
+    groups["f0001"][1]["days"] = "Funday"
+    with pytest.raises(ValueError, match="days: unsupported enum value"):
+        _check_params(groups, functions, strict_names=True)
+
+
 @pytest.mark.parametrize(("parameters", "key"), [
     ({"可填写字段": ["任务名称", "优先级"], "状态": ["开启", "关闭"]}, "任务名称"),
     ({}, "title"),
@@ -255,6 +265,23 @@ def test_file_snapshot_states_and_content_gates(suffix):
     assert not verify_file_checks([check], absent, absent)[0]["passed"]
     check["must_not_contain"] = ["33"]
     assert not verify_file_checks([check], present, present)[0]["passed"]
+
+
+def test_pdf_snapshot_checks_text_on_each_page():
+    import pymupdf
+
+    with pymupdf.open() as document:
+        for word in ("Kyoto", "Budget"):
+            document.new_page().insert_text((72, 72), word)
+        raw = document.tobytes()
+    path = "Documents/Budget.pdf"
+    checks = [{"path": path, "expect": "created", "must_contain": ["Kyoto", "Budget"], "must_not_contain": ["Tokyo"]}]
+    before = snapshot_file_checks(checks, lambda _: None)
+    after = snapshot_file_checks(checks, lambda _: raw)
+    assert after[path]["sha256"] == sha256(raw).hexdigest()
+    assert verify_file_checks(checks, before, after)[0]["passed"]
+    with pytest.raises(ValueError, match="Invalid PDF payload"):
+        snapshot_file_checks(checks, lambda _: b"plain text")
 
 
 def test_generation_and_export_prompts_use_benchmark_neutral_wording():
@@ -634,13 +661,16 @@ def test_export_uses_answer_action_for_completed_queries(tmp_path, platform, too
     jsonschema.validate(call["arguments"], argument_schema(platform, outcomes=True))
 
 
-def test_collector_uses_reported_visibility_and_passes_failure_to_next_step(tmp_path, monkeypatch):
+@pytest.mark.parametrize("app", ["", "Clock"])
+def test_collector_uses_reported_visibility_and_passes_failure_to_next_step(tmp_path, monkeypatch, app):
     monkeypatch.chdir(tmp_path)
     graph = {"functions": {}, "controls": {"open": {"name": "Open"}},
              "regions": {"home": {"name": "Home", "controls": ["open"], "transitions": [
                  {"from_control": "open", "action": "left_click", "to_region": "dialog"}]},
                          "dialog": {"name": "Dialog", "controls": [], "transitions": []}}}
     graph_path = Path("graph.json")
+    if app:
+        graph["app"] = app
     graph_path.write_text(json.dumps(graph))
     observations = []
     verifier_frames = []
@@ -648,9 +678,12 @@ def test_collector_uses_reported_visibility_and_passes_failure_to_next_step(tmp_
 
     def model(request):
         if request["stage"] == "collect_plan":
-            return {"visible_regions": ["home"], "goals": [
+            assert json.JSONDecoder().raw_decode(request["user_prompt"])[0].get("app", "") == app
+            return {"visible_regions": [], "goals": [
                 {"id": "g1", "target_region": "home", "goal": "Save", "done_signal": "Saved"}]}
         if request["stage"] == "collect_verify":
+            fields = request["schema"]["properties"]
+            assert fields["function_commits"]["maxItems"] == fields["parameter_observations"]["maxItems"] == 0
             assert all(Path(frame).is_file() for frame in request["screenshots"])
             verifier_frames.extend(request["screenshots"])
             return perceived_outcome(request)
@@ -672,6 +705,13 @@ def test_collector_uses_reported_visibility_and_passes_failure_to_next_step(tmp_
     assert result["status"] == "done" and result["verification"]["verified"] is True
     saved = json.loads(Path("run/trajectory.json").read_text())["verification"]
     assert verifier_frames and [str(Path("run") / f) for f in saved["frames"]] == verifier_frames
+    if app:
+        nav = observations[0]["navigation"]
+        assert (nav["status"], nav["target_app"], nav["target_slug"], nav["target_region"]) == (
+            "switch_app", app, "", "home")
+        assert observations[0]["app"] == app
+    else:
+        assert observations[0]["navigation"] == "no_known_path"
     assert observations[1]["visible_regions"] == ["home"]
     assert [region["id"] for region in observations[1]["region_details"]] == ["home"]
     assert observations[2]["visible_regions"] == []
@@ -1557,6 +1597,50 @@ def test_seed_base_env_groups_compact_entities(desktop_scenario, android_scenari
     assert len(apps["android_markor"][0]["preview"]) == len(android_scenario["files"][0]["content"])
     assert apps["android_files"][0]["path"] == "/sdcard/Download/Travel.csv"
     assert apps["android_simple_sms"] == [{"type": "sms", **android_scenario["sms"][0]}]
+
+
+def test_thunderbird_offline_profile_without_seed_mail(tmp_path, isolate_guest_process_reset):
+    scenario = {"scenario": "Local drafts", "platform": "desktop", "files": []}
+    op, = apply_desktop_scenario(scenario, controller_url="http://guest", apps=["osworld_thunderbird"], dry_run=True)
+    profile = tmp_path / ".thunderbird/profile"
+    folders = profile / "Mail/Local Folders"
+    folders.mkdir(parents=True)
+    prefs = profile / "prefs.js"
+    prefs.write_text('user_pref("mail.server.server3.check_new_mail", true);\n'
+                     'user_pref("mail.identity.id2.draft_folder", "imap://inbox");\n'
+                     'user_pref("calendar.registry.test.disabled", true);\n')
+    index = profile / "global-messages-db.sqlite"
+    index.touch()
+    script = op["command"][2].removeprefix("from pathlib import Path\n")
+    exec(script, {"Path": lambda path: tmp_path / Path(path).relative_to("/home/user")})
+    values = {key: json.loads(value) for key, value in re.findall(r'user_pref\("([^"]+)", (.+)\);', prefs.read_text())}
+    for key in ("mailnews.start_page.enabled", "mail.server.server3.login_at_startup",
+                "mail.server.server3.check_new_mail", "calendar.registry.test.readOnly", "calendar.registry.test.disabled"):
+        assert values[key] is False
+    for key, folder in (("draft_folder", "Drafts"), ("fcc_folder", "Sent")):
+        assert (folders / folder).is_file()
+        for identity in ("id1", "id2"):
+            assert values[f"mail.identity.{identity}.{key}"] == f"mailbox://nobody@Local%20Folders/{folder}"
+    assert not index.exists()
+
+
+@pytest.mark.parametrize("method", ["execute", "execute_qwen"])
+@pytest.mark.parametrize("length,interval", [(80, 0.03), (81, 0.004), (2200, 0.004)])
+def test_desktop_typing_interval_and_timeout(monkeypatch, method, length, interval):
+    post = Mock()
+    monkeypatch.setattr(requests, "post", post)
+    adapter = DesktopAdapter("http://guest", action_wait=0)
+    literal = ",interval=0.03)"
+    text = literal.ljust(length - 2, "x") + "\ny"
+    getattr(adapter, method)({"action": "type", "text": text})
+    call = post.call_args.kwargs
+    code = call["json"]["command"][-1].removeprefix("import pyautogui, time; ")
+    keyboard = Mock()
+    exec(code, {"pyautogui": keyboard})
+    typed = keyboard.write.call_args_list
+    assert "\n".join(item.args[0] for item in typed) == text
+    assert all(item.kwargs["interval"] == interval for item in typed)
+    assert call["timeout"] == (30 if len(code) <= 200 else min(120, 30 + len(code) // 20))
 
 
 def test_desktop_seed_dry_run_plans_files_trash_and_mime_mail(tmp_path, desktop_scenario, isolate_guest_process_reset):

@@ -211,6 +211,12 @@ def _file_state(path, raw):
         member = "word/document.xml" if suffix == ".docx" else "content.xml"
         with ZipFile(BytesIO(raw)) as archive:
             text = "".join(ElementTree.fromstring(archive.read(member)).itertext())
+    elif suffix == ".pdf":
+        if not raw.startswith(b"%PDF-"):
+            raise ValueError("Invalid PDF payload")
+        from pypdf import PdfReader
+
+        text = "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(raw)).pages)
     elif suffix in {".txt", ".md", ".csv", ".py", ".json", ".html"}:
         text = raw.decode("utf-8-sig")
     else:
@@ -651,11 +657,13 @@ for filename, spec in {media!r}:
     encode = _png if Path(filename).suffix.lower() == '.png' else _wav
     files.append((filename, encode(sha256(spec.encode('utf-8')).digest())))
 mailboxes = {dict(mailboxes)!r}
-if mailboxes:
+local_folders = None
+if mailboxes or {'osworld_thunderbird' in apps!r}:
     profiles = list(Path('/home/user/.thunderbird').glob('*/Mail/Local Folders'))
-    if len(profiles) != 1:
+    if mailboxes and len(profiles) != 1:
         raise SystemExit('Expected one Thunderbird profile with Mail/Local Folders')
-    local_folders = profiles[0]
+    if len(profiles) == 1:
+        local_folders = profiles[0]
 for filename, content in files:
     path = Path(filename)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -669,6 +677,30 @@ for folder, content in mailboxes.items():
     with path.open('a', encoding='utf-8') as stream:
         stream.write(sep + content)
     (local_folders / (folder + '.msf')).unlink(missing_ok=True)
+"""
+    if mailboxes or "osworld_thunderbird" in apps:
+        script += r"""if local_folders and (local_folders.parents[1] / 'prefs.js').exists():
+    import json, re
+    profile = local_folders.parents[1]
+    prefs_path = profile / 'prefs.js'
+    prefs = prefs_path.read_text(encoding='utf-8')
+    for folder in ('Drafts', 'Sent'):
+        (local_folders / folder).touch(exist_ok=True)
+    updates = {'mailnews.start_page.enabled': False}
+    for server in sorted(set(re.findall(r'"mail\.server\.(server\d+)\.', prefs))):
+        for key in ('login_at_startup', 'check_new_mail'):
+            updates[f'mail.server.{server}.{key}'] = False
+    for identity in sorted({'id1', *re.findall(r'"mail\.identity\.(id\d+)\.', prefs)}):
+        for key, folder in [('draft_folder', 'Drafts'), ('fcc_folder', 'Sent')]:
+            updates[f'mail.identity.{identity}.{key}'] = 'mailbox://nobody@Local%20Folders/' + folder
+    for calendar in sorted(set(re.findall(r'"calendar\.registry\.([^".]+)\.', prefs))):
+        for key in ('readOnly', 'disabled'):
+            updates[f'calendar.registry.{calendar}.{key}'] = False
+    with prefs_path.open('a', encoding='utf-8') as stream:
+        stream.write('\n')
+        for key, value in updates.items():
+            stream.write(f'user_pref({json.dumps(key)}, {json.dumps(value)});\n')
+    (profile / 'global-messages-db.sqlite').unlink(missing_ok=True)
 """
     if settings:
         script += f"""import subprocess

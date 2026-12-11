@@ -38,7 +38,7 @@ _CROSS_RULES = (
 )
 _CONTRACT = _object(
     source_regions={**_IDS, "uniqueItems": True},
-    executed_functions={**_IDS, "uniqueItems": True},
+    executed_functions=_IDS,
     expected_observations=_array(_object(function_id=_STRING, name=_STRING, expected_value=_STRING)),
     file_checks=_array(_object(path=_STRING, expect={"type": "string", "enum": ["created", "modified", "unchanged"]},
                                must_contain=_IDS, must_not_contain=_IDS)),
@@ -92,8 +92,7 @@ _COMMON_RULES = (
     "相对于访客存储根的安全路径及预期 created/modified/unchanged；没有磁盘目标时留空。"
     "若 file_checks 要求 created/modified 且编辑功能未自带落盘，将该应用的保存或导出功能列入公开 functions 和实际分支 executed_functions。"
     "纯保存功能已由 file_checks 覆盖落盘校验时，勿再为该保存功能重复添加无画面变化的 expected_observations。"
-    "must_contain 仅填写指令要求目标文件逐字包含的文本，或在目标文件中字面表示唯一的必需原子值（如关键数值或标识符）。"
-    "有多种表示的时间或日期（如 12/24 小时制），以及仅用于定位来源的文件名或事件名，用 expected_observations 核验。"
+    "must_contain 仅填写指令要求目标文件逐字包含的文本（默认填 []；凡存在等价写法如阿拉伯数字与英文数词、12/24 小时制或自由措辞的内容，以及仅用于定位来源的文件名或事件名，一律填 [] 并由验收结合提取文本综合核对）。"
     "functions 按业务顺序列出功能 ID，target_regions 填实际目标区块 ID。"
     '多个原子操作存在同名参数时，expected_params 可按 function_id 分组，例如 {"f0008": {"状态": "开启"}, "f0009": {"状态": "关闭"}}。'
 )
@@ -225,7 +224,7 @@ def _validate_contract(contract, task, graph, public, functions):
     seen = set()
     for item in contract["expected_observations"]:
         name = item["name"].strip()
-        key = (item["function_id"], name)
+        key = (item["function_id"], name, item["expected_value"].strip())
         if key in seen or item["function_id"] not in observation_owners or not name or not item["expected_value"].strip():
             raise ValueError("Expected unique, nonblank observations with known public function IDs")
         if name == "answer" and task.get("expected_answer") and item["expected_value"] != task["expected_answer"]:

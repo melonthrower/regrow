@@ -256,7 +256,8 @@ def verify_file_checks(checks, before, after) -> list[dict]:
         rows.append(dict(path=path, expect=check["expect"], passed=matched and not missing and not forbidden,
                          before_sha256=old["sha256"] if old is not None else None,
                          after_sha256=new["sha256"] if new is not None else None,
-                         changed=changed, missing=missing, forbidden_found=forbidden))
+                         changed=changed, missing=missing, forbidden_found=forbidden,
+                         sha256_matched=matched, text=text[:4000]))
     return rows
 
 
@@ -717,7 +718,8 @@ for folder, content in mailboxes.items():
         stream.write('\n')
         for key, value in updates.items():
             stream.write(f'user_pref({json.dumps(key)}, {json.dumps(value)});\n')
-    (profile / 'global-messages-db.sqlite').unlink(missing_ok=True)
+    for filename in ('global-messages-db.sqlite', 'session.json', 'sessionCheckpoints.json'):
+        (profile / filename).unlink(missing_ok=True)
 """
     if settings:
         script += f"""import subprocess

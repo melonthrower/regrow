@@ -23,7 +23,7 @@ from PIL import Image
 from regrow.runtime.qwen_actions import argument_schema, mobile_commands
 from regrow_v2.__main__ import main
 from regrow_v2.adapter import AndroidAdapter, DesktopAdapter
-from regrow_v2.collect import _PROMPT, _load_collection_graph, _parse_step, _step_schema, run_collection, collect_pinned_evidence_frames, verify_trajectory_outcome
+from regrow_v2.collect import _PROMPT, _load_collection_graph, _parse_step, _step_schema, run_collection, build_step_ledger, select_anchor_frames, verify_trajectory_outcome
 from regrow_v2.consolidate import _JsonModel, consolidate_graph, validate_frozen_graph
 from regrow_v2.export_qwen3vl import _system_prompt, convert_trajectory, export_qwen3vl
 from regrow_v2.generate import (
@@ -565,6 +565,10 @@ def test_generation_preserves_two_operations_using_the_same_function(task_graph,
                            instruction="Create alarms named Standup and Morning Run.",
                            coupling_reason="Set up both alarms for the morning routine.",
                            expected_params={"names": ["Standup", "Morning Run"]})
+    contract = item["verification_contract"]
+    contract["executed_functions"] = functions.copy()
+    contract["expected_observations"] = [
+        {"function_id": "f0002", "name": "name", "expected_value": name} for name in ("Standup", "Morning Run")]
     model = Mock(return_value={"tasks": [item]})
     output = tmp_path / "tasks.json"
     result = generate_tasks(graph_path, output, model, count=1, mode=mode)
@@ -572,8 +576,18 @@ def test_generation_preserves_two_operations_using_the_same_function(task_graph,
     jsonschema.validate(model.return_value, model.call_args.args[0]["schema"])
     task, = result["tasks"]
     assert task["functions"] == functions
+    assert task["verification_contract"] == contract
     assert task["difficulty"] == "multi"
     assert json.loads(output.read_text(encoding="utf-8")) == result
+
+
+@pytest.mark.parametrize("name,value", [("title", "Standup"), (" ", "Tea"), ("title", " ")])
+def test_repeated_observations_reject_exact_duplicate_and_blank_fields(name, value):
+    contract = {"source_regions": [], "executed_functions": ["f0002", "f0002"], "file_checks": [],
+                "expected_observations": [{"function_id": "f0002", "name": "title", "expected_value": "Standup"},
+                                          {"function_id": "f0002", "name": name, "expected_value": value}]}
+    with pytest.raises(ValueError):
+        normalize_verification_contract({"functions": ["f0002", "f0002"], "verification_contract": contract})
 
 
 def test_extract_env_summary_preserves_operation_parameters_and_legacy_defaults(tmp_path):
@@ -600,23 +614,16 @@ def test_extract_env_summary_preserves_operation_parameters_and_legacy_defaults(
     ]
 
 
+def successful_verdict():
+    return {"source_verified": True, "committed": True, "instruction_satisfied": True,
+            "evidence_summary": "The change is visible.", "unmet_requirements": []}
+
+
 def perceived_outcome(request):
-    obs, _ = json.JSONDecoder().raw_decode(request["user_prompt"])
-    frame = len(request["screenshots"])
-    reply = {
-        "source_evidence": {"visited": True, "observed_facts": "Source facts", "frame_index": frame},
-        "function_commits": [{"function_id": fn["function_id"], "frame_index": frame,
-                              "committed": True, "observed_post_state": "Submitted"}
-                             for fn in obs["functions"]],
-        "parameter_observations": [{"name": item["name"], "observed_value": item["expected_value"],
-                                    "frame_index": frame, "matches_expected": True}
-                                   for item in obs["expected_observations"]],
-    }
-    if "checked_files" in obs:
-        for commit in reply["function_commits"]:
-            commit["disk_check_path"] = ""
-    if "objective_evidence" in request["schema"]["properties"]:
-        reply["objective_evidence"] = dict(frame_index=frame, committed=True, observed_post_state="Selected")
+    reply = successful_verdict()
+    schema = request["schema"]
+    assert set(schema["properties"]) == set(schema["required"]) == set(reply)
+    jsonschema.validate(reply, schema)
     return reply
 
 
@@ -668,7 +675,8 @@ def test_private_contract_only_reaches_collect_verify(conditional_collection):
             assert key not in json.dumps(request)
     obs, _ = json.JSONDecoder().raw_decode(verifier["user_prompt"])
     assert obs["expected_observations"] == result["task"]["verification_contract"]["expected_observations"]
-    assert [fn["function_id"] for fn in obs["functions"]] == ["f0002"]
+    assert list(obs["source_regions"]) == ["alarms"]
+    assert obs["expected_params"] == result["task"]["expected_params"]
 
 
 def manifest(directory, platform="desktop", actions=()):
@@ -766,15 +774,16 @@ def test_collector_uses_reported_visibility_and_passes_failure_to_next_step(tmp_
             return {"visible_regions": [], "goals": [
                 {"id": "g1", "target_region": "home", "goal": "Save", "done_signal": "Saved"}]}
         if request["stage"] == "collect_verify":
-            fields = request["schema"]["properties"]
-            assert fields["function_commits"]["maxItems"] == fields["parameter_observations"]["maxItems"] == 0
             assert all(Path(frame).is_file() for frame in request["screenshots"])
+            context, _ = json.JSONDecoder().raw_decode(request["user_prompt"])
+            assert context["step_ledger"][0]["post_observation"] == "Dialog opened."
             verifier_frames.extend(request["screenshots"])
             return perceived_outcome(request)
         observations.append(json.JSONDecoder().raw_decode(request["user_prompt"])[0])
         status, visible = next(replies)
         return {"status": status, "visible_regions": visible, "active_goal": "g1",
-                "prev_step_effective": True, "reason": "Save the change",
+                "prev_step_effective": True, "prev_step_observation": "  Dialog opened.  " if len(observations) == 2 else "",
+                "reason": "Save the change",
                 "think": "The change can be saved here.", "target": "Open",
                 "action": {"action": "click", "coordinate": [5, 5]} if status == "continue" else {}}
 
@@ -800,6 +809,8 @@ def test_collector_uses_reported_visibility_and_passes_failure_to_next_step(tmp_
     assert [region["id"] for region in observations[1]["region_details"]] == ["home"]
     assert observations[2]["visible_regions"] == []
     assert observations[2]["navigation"] == "no_known_path"
+    assert result["steps"][0]["observation"] == "Dialog opened."
+    assert observations[2]["last_steps"][-2]["observation"] == "Dialog opened."
     last = observations[2]["last_steps"][-1]
     assert (last["status"], last["exit_code"], last["error"]) == ("failed", 7, "tap rejected")
     assert last["effective"] is False
@@ -852,7 +863,7 @@ def test_collector_records_model_ineffectiveness_before_dispatch(task_graph, tmp
 
 
 @pytest.mark.parametrize("think", [None, "", " \t", "r0001", "c0001", "f0001", "g1", "图1", "前后画面",
-                                  "prev_step_effective", "navigation", "检查点"])
+                                  "prev_step_effective", "prev_step_observation", "navigation", "检查点"])
 def test_collector_retries_invalid_think(think):
     reply = {"status": "done", "visible_regions": [], "active_goal": "g1", "reason": "前后画面已核对",
              "prev_step_effective": True, "think": "The change is saved."}
@@ -864,7 +875,7 @@ def test_collector_retries_invalid_think(think):
     model = _JsonModel(call_model)
     assert model.ask("collect", _PROMPT, {}, _step_schema("desktop"),
                      validate=lambda data: _parse_step(data, "desktop")) == {
-        **reply, "answer": "", "completed_goals": [],
+        **reply, "answer": "", "completed_goals": [], "prev_step_observation": "",
     }
     assert model.calls_used == 2
     assert f"上次回复错误：{error}" in call_model.call_args.args[0]["user_prompt"]
@@ -878,6 +889,14 @@ def test_collector_requires_boolean_prev_step_effective(value):
         reply["prev_step_effective"] = value
     with pytest.raises(ValueError, match="prev_step_effective 必须是布尔值"):
         _parse_step(reply, "desktop")
+
+
+@pytest.mark.parametrize("value", [None, 0, [], False])
+def test_prev_step_observation_requires_string(value):
+    step = {"status": "done", "visible_regions": [], "active_goal": "g1", "prev_step_effective": True,
+            "think": "The alarm is visible.", "reason": "Done"}
+    with pytest.raises(ValueError, match="prev_step_observation"):
+        _parse_step({**step, "prev_step_observation": value}, "desktop")
 
 
 def test_completed_goals_schema_and_parse():
@@ -1086,9 +1105,7 @@ def test_collection_round_trips_only_its_platform_actions(task_graph, tmp_path, 
         {**common, "status": "continue", "action": invalid},
         {**common, "status": "continue", "action": action},
         {**common, "status": "done", "action": {}},
-        {"source_evidence": {"visited": False, "frame_index": -1, "observed_facts": ""},
-         "function_commits": [], "parameter_observations": [],
-         "objective_evidence": {"committed": True, "frame_index": 2, "observed_post_state": "Selected"}},
+        successful_verdict(),
     ])
     result = run_collection(graph, {"instruction": "Select the alarm name"}, tmp_path / "run",
                             platform=platform, call_model=model,
@@ -1500,9 +1517,9 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
     assert "created/modified 且编辑功能未自带落盘" in generation_prompt
     assert "保存或导出功能列入公开 functions 和实际分支 executed_functions" in generation_prompt
     assert "must_contain 仅填写指令要求目标文件逐字包含的文本" in generation_prompt
-    assert "字面表示唯一的必需原子值（如关键数值或标识符）" in generation_prompt
+    assert "默认填 []" in generation_prompt
     assert "12/24 小时制" in generation_prompt
-    assert "仅用于定位来源的文件名或事件名，用 expected_observations 核验" in generation_prompt
+    assert "仅用于定位来源的文件名或事件名，一律填 [] 并由验收结合提取文本综合核对" in generation_prompt
     assert "纯查询填 []" in generation_prompt
     for request in generation_requests:
         context, _ = json.JSONDecoder().raw_decode(request["user_prompt"])
@@ -1526,7 +1543,7 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
             assert observation["expected_observations"] == [
                 {"name": "text", "expected_value": "Kyoto draft 225", "function_id": functions[1]}]
             frames = [Path(frame) for frame in request["screenshots"]]
-            expected_steps = [1, 2, 2 + len(switch_steps), 3 + len(switch_steps), 4 + len(switch_steps)]
+            expected_steps = [1, 2 + len(switch_steps), 3 + len(switch_steps), 4 + len(switch_steps)]
             assert [frame.name for frame in frames] == [f"step_{idx:04d}_before.png" for idx in expected_steps]
             assert len({frame.read_bytes() for frame in frames}) == len(frames)
             return perceived_outcome(request)
@@ -1589,45 +1606,36 @@ def test_collect_generated_cross_app_task(tmp_path, platform, switch_hint):
     assert (hop["from_region"], hop["from_control"], hop["to_region"]) == (mail_home, "mail/c0001", mail_target)
 
 
-@pytest.mark.parametrize("explicit", [True, False])
-def test_pinned_evidence_frames_include_previous_effective_action_and_terminal(explicit):
-    goals = ["g1", "g1", "g1", "g2", "g2"]
-    steps = [{"before": str(i), "active_goal": goal, "status": "continue", "effective": i != 2,
-              "action": {"action": "click"}} for i, goal in enumerate(goals)]
-    steps[-1].update(status="done", action={})
-    if explicit:
-        for step in steps:
-            step["active_goal"] = "g1"
-        for index, step in enumerate(steps):
-            step["completed_goals"] = {3: ["g1"], 4: ["g2"]}.get(index, [])
-    expected = ["1", "3", "4"] if explicit else ["0", "1", "3", "4"]
-    assert collect_pinned_evidence_frames(steps, "4") == list(map(Path, expected))
+def test_anchor_frames_reserve_final_and_latest_effective_and_limit_sources():
+    regions = ["first", "first", "second", "third", "fourth", "fifth", "other", "other"]
+    steps = [{"before": str(i), "action": {"action": "click"}, "effective": i != 7,
+              "visible_regions": [region]} for i, region in enumerate(regions)]
+    assert select_anchor_frames(steps, "final", regions[:6]) == list(map(Path, ["0", "2", "3", "6", "final"]))
 
 
-def test_legacy_done_pins_only_last_three_effective_actions_and_final():
-    steps = [{"before": str(i), "action": {"action": "click"}, "effective": i != 3} for i in range(6)]
-    steps.append({"before": "6", "status": "done"})
-    assert collect_pinned_evidence_frames(steps, "6") == list(map(Path, ["2", "4", "5", "6"]))
+def test_anchor_frames_use_previous_app_last_effective_when_source_unseen():
+    regions = ["writer/home", "writer/edit", "writer/menu", "mail/inbox", "mail/sent"]
+    steps = [{"before": str(i), "current_region": region, "visible_regions": [region],
+              "action": {"action": "click"}, "effective": i != 2} for i, region in enumerate(regions)]
+    assert select_anchor_frames(steps, "final", ["mail/inbox"]) == list(map(Path, ["1", "3", "4", "final"]))
 
 
-def test_first_visible_source_frames_preserve_fallback_and_app_identity():
-    steps = [{"before": str(i), "action": {"action": "click"}, "effective": True,
-              "completed_goals": [], "visible_regions": visible}
-             for i, visible in enumerate([[], ["writer/home"], ["writer/home"],
-                                          ["mail/home"], ["mail/home"], []])]
-    frames = collect_pinned_evidence_frames(steps, "final", ["writer/home", "mail/home"])
-    assert frames == list(map(Path, ["0", "1", "3", "5", "final"]))
+@pytest.mark.parametrize("steps", [[], [{"before": "final", "status": "done"}]])
+def test_single_anchor_is_final(steps):
+    assert select_anchor_frames(steps, "final") == [Path("final")]
 
 
-def test_delayed_completion_pins_latest_submitted_input_before_search():
-    actions = ["type", "click", "type", "click", "click", "type", None]
-    steps = [{"before": str(i), "active_goal": "edit", "completed_goals": [],
-              "action": {"action": action} if action else {}, "effective": bool(action)}
-             for i, action in enumerate(actions)]
-    # The second edit was saved at 3. The search typed at 5 has no subsequent commit.
-    assert collect_pinned_evidence_frames(steps, "6") == list(map(Path, ["0", "5", "6"]))
-    steps[-1]["completed_goals"] = ["edit"]
-    assert collect_pinned_evidence_frames(steps, "6") == list(map(Path, ["3", "5", "6"]))
+def test_step_ledger_observations_follow_the_action():
+    click = {"action": "click"}
+    steps = [{"step": 1, "action": click, "target": "Open", "current_region": "home",
+              "effective": True, "observation": "Menu opened."},
+             {"action": click, "effective": True, "think": "Legacy text."},
+             {"action": click, "effective": False, "think": "Settings visible."},
+             {"status": "done", "think": "Unrelated."}]
+    records = build_step_ledger(steps)
+    assert records[0] == {"step": 1, "action": click, "region": "home", "target": "Open",
+                          "effective": True, "post_observation": "Menu opened."}
+    assert [r["post_observation"] for r in records] == ["Menu opened.", "Settings visible.", ""]
 
 
 @pytest.fixture
@@ -1695,6 +1703,9 @@ def test_thunderbird_offline_profile_without_seed_mail(tmp_path, isolate_guest_p
                      'user_pref("calendar.registry.test.disabled", true);\n')
     index = profile / "global-messages-db.sqlite"
     index.touch()
+    sessions = [profile / name for name in ("session.json", "sessionCheckpoints.json")]
+    for session in sessions:
+        session.write_text("{}")
     script = op["command"][2].removeprefix("from pathlib import Path\n")
     exec(script, {"Path": lambda path: tmp_path / Path(path).relative_to("/home/user")})
     values = {key: json.loads(value) for key, value in re.findall(r'user_pref\("([^"]+)", (.+)\);', prefs.read_text())}
@@ -1706,6 +1717,7 @@ def test_thunderbird_offline_profile_without_seed_mail(tmp_path, isolate_guest_p
         for identity in ("id1", "id2"):
             assert values[f"mail.identity.{identity}.{key}"] == f"mailbox://nobody@Local%20Folders/{folder}"
     assert not index.exists()
+    assert all(not session.exists() for session in sessions)
 
 
 @pytest.mark.parametrize("method", ["execute", "execute_qwen"])
@@ -2383,62 +2395,32 @@ def test_generate_plan_receives_structure_and_branch_rules(tmp_path):
     assert "可在已展开的 functions 内修正场景" in calls[1]["system_prompt"]
 
 
-@pytest.mark.parametrize("trap", ["success", "unsubmitted", "wrong_parameter", "unvisited", "wrong_answer", "bad_index"])
-def test_contract_gate_checks_each_screenshot_obligation(task_graph, trap):
-    _, graph = task_graph
-    task = {"instruction": "Which days?", "functions": ["f0003"], "structure": "query",
-            "verification_contract": {"source_regions": ["alarms"], "executed_functions": ["f0003"],
-            "expected_observations": [{"function_id": "f0003", "name": key, "expected_value": value}
-                                      for key, value in [("days", "M"), ("answer", "Monday")]], "file_checks": []}}
-
-    def model(request):
-        reply = perceived_outcome(request)
-        if trap == "unsubmitted":
-            reply["function_commits"][0]["committed"] = False
-        if trap == "wrong_parameter":
-            reply["parameter_observations"][0]["matches_expected"] = False
-        if trap == "unvisited":
-            reply["source_evidence"]["visited"] = False
-        if trap == "wrong_answer":
-            reply["parameter_observations"][1]["matches_expected"] = False
-        if trap == "bad_index":
-            reply["source_evidence"]["frame_index"] = 2
-        return reply
-
-    result = verify_trajectory_outcome(task, "screen.png", model, graph=graph,
-                                       agent_answer="Tuesday" if trap == "wrong_answer" else "Monday")
-    assert result["verified"] == (trap == "success")
+@pytest.mark.parametrize("failed", [None, "source_verified", "committed", "instruction_satisfied", "unmet_requirements"])
+def test_verification_requires_each_model_judgment(failed):
+    reply = successful_verdict()
+    if failed:
+        reply[failed] = ["Missing requested value."] if failed == "unmet_requirements" else False
+    result = verify_trajectory_outcome({"instruction": "Save"}, "screen.png", Mock(return_value=reply))
+    assert result["verified"] is (failed is None)
 
 
-@pytest.mark.parametrize("case", ["saved", "visibly_saved", "unsaved", "wrong_row", "ui_uncommitted",
-                                  "wrong_file", "unchanged", "read_error", "no_reader",
-                                  "save_observation_missing", "edit_observation_missing"])
-def test_collection_file_commit_and_screenshot_obligations(task_graph, tmp_path, case):
-    path, graph = task_graph
-    graph["functions"]["f0001"]["name"] = "Edit amount"
-    graph["functions"]["f0002"]["name"] = "Save file"
-    path.write_text(json.dumps(graph))
+@pytest.mark.parametrize("case", ["formatted", "unsaved", "forbidden", "read_error", "no_reader"])
+def test_collection_verified_against_extracted_file_text(task_graph, tmp_path, case):
+    path, _ = task_graph
     checked = "Documents/budget.csv"
-    checks = [{"path": checked, "expect": "modified", "must_contain": ["Total,33"], "must_not_contain": []}]
-    if case == "unchanged":
-        checks[0].update(expect="unchanged", must_contain=[])
-    functions = ["f0001", "f0002"]
-    task = {"instruction": "Edit the amount and save.", "functions": functions, "verification_contract": {
-        "source_regions": ["alarms"], "executed_functions": functions, "expected_observations": [
-            {"function_id": "f0001", "name": "total", "expected_value": "33"}], "file_checks": checks}}
-    if case in ("save_observation_missing", "edit_observation_missing"):
-        task["verification_contract"]["expected_observations"].append(
-            {"function_id": "f0002", "name": "saved file", "expected_value": checked})
+    check = {"path": checked, "expect": "modified", "must_contain": ["Total,33"], "must_not_contain": ["draft"]}
+    task = {"instruction": "Set the total to 33 and save.", "functions": ["f0001"], "verification_contract": {
+        "source_regions": [], "executed_functions": ["f0001"], "expected_observations": [], "file_checks": [check]}}
     calls = []
+    before = b"Total,14"
+    after = b"Total,33.00 draft" if case == "forbidden" else b"Total, 33.00"
 
     def read(file):
         assert file == checked
         calls.append("read")
         if case == "read_error":
             raise OSError("guest unavailable")
-        if "collect" not in calls or case in ("unsaved", "unchanged"):
-            return b"Monday,14\nTotal,"
-        return b"Monday,33\nTotal," if case == "wrong_row" else b"Monday,14\nTotal,33"
+        return before if "collect" not in calls or case == "unsaved" else after
 
     def model(request):
         stage = request["stage"]
@@ -2449,38 +2431,41 @@ def test_collection_file_commit_and_screenshot_obligations(task_graph, tmp_path,
         if stage == "collect":
             return {"status": "done", "active_goal": "g1", "visible_regions": ["alarms"],
                     "prev_step_effective": True, "reason": "Saved", "think": "The amount is visible."}
-        reply = perceived_outcome(request)
-        ui, save = reply["function_commits"]
-        ui["committed"] = case != "ui_uncommitted"
-        if case == "visibly_saved":
-            for commit in reply["function_commits"]:
-                del commit["disk_check_path"]
-        if case not in ("visibly_saved", "unsaved", "wrong_row", "read_error", "no_reader"):
-            save.update(committed=False, frame_index=-1, observed_post_state="")
-        if "disk_check_path" in save:
-            save["disk_check_path"] = "Documents/unrelated.csv" if case == "wrong_file" else checked
-        if case in ("save_observation_missing", "edit_observation_missing"):
-            edit_obs, save_obs = reply["parameter_observations"]
-            save_obs.update(matches_expected=False, observed_value="", frame_index=-1)
-            if case == "edit_observation_missing":
-                edit_obs.update(matches_expected=False, observed_value="", frame_index=-1)
-        return reply
+        if case == "formatted":
+            context, _ = json.JSONDecoder().raw_decode(request["user_prompt"])
+            row, = context["checked_files"]
+            assert row["path"] == checked and row["expect"] == "modified"
+            assert row["before_sha256"] == sha256(before).hexdigest()
+            assert row["after_sha256"] == sha256(after).hexdigest()
+            assert row["changed"] and not row["forbidden_found"] and after.decode() in row["text"]
+        return perceived_outcome(request)
 
     result = run_collection(path, task, tmp_path / "run", platform="desktop", call_model=model,
                             screenshot_fn=lambda p: Image.new("L", (2, 2)).save(p), execute_action_fn=None,
                             verify_outcome=True, read_file_fn=None if case == "no_reader" else read)
-    assert result["status"] == ("done" if case in ("saved", "visibly_saved", "save_observation_missing")
-                                else "unverified")
-    if case == "edit_observation_missing":
-        assert result["verification"]["reason"] == "Missing or conflicting evidence: parameter"
-    if case not in ("read_error", "no_reader"):
+    assert result["status"] == ("done" if case == "formatted" else "unverified")
+    if case == "formatted":
         assert calls == ["read", "collect_plan", "collect", "read", "collect_verify"]
-        row = result["verification"]["file_checks"][0]
-        assert row["passed"] == (case in ("saved", "visibly_saved", "ui_uncommitted", "wrong_file", "unchanged",
-                                         "save_observation_missing", "edit_observation_missing"))
-        if case == "visibly_saved":
-            assert row["before_sha256"] == sha256(b"Monday,14\nTotal,").hexdigest()
-            assert row["after_sha256"] == sha256(b"Monday,14\nTotal,33").hexdigest()
+
+
+@pytest.mark.parametrize("expect,before,after,passes", [
+    ("created", None, "new", True), ("created", "old", "new", False), ("created", None, None, False),
+    ("modified", "old", "new", True), ("modified", "old", "old", False), ("modified", None, "new", False),
+    ("unchanged", "old", "old", True), ("unchanged", "old", "new", False), ("unchanged", None, None, False)])
+def test_verifier_checks_file_hash_transition(expect, before, after, passes):
+    path = "Documents/file.txt"
+    task = {"instruction": "Check file", "verification_contract": {"source_regions": [], "executed_functions": [],
+            "expected_observations": [], "file_checks": [{"path": path, "expect": expect,
+                                                         "must_contain": [], "must_not_contain": []}]}}
+    row = {"path": path, "expect": expect, "before_sha256": before, "after_sha256": after}
+    model = Mock(return_value=successful_verdict())
+    assert verify_trajectory_outcome(task, "frame.png", model, file_check_rows=[row])["verified"] is passes
+    if expect == "created" and passes:
+        missing_before = {key: value for key, value in row.items() if key != "before_sha256"}
+        assert not verify_trajectory_outcome(task, "frame.png", model, file_check_rows=[missing_before])["verified"]
+    if passes:
+        for rows in ([], [row, row], [{**row, "path": "Documents/other.txt"}], [{**row, "expect": "unknown"}]):
+            assert not verify_trajectory_outcome(task, "frame.png", model, file_check_rows=rows)["verified"]
 
 
 def test_read_only_observation_owner_must_exist_in_graph(task_graph):
@@ -2501,14 +2486,17 @@ def test_graphless_query_checks_actor_answer_against_named_observation():
 
     def model(request):
         context, _ = json.JSONDecoder().raw_decode(request["user_prompt"])
-        prompt = request["system_prompt"]
-        assert "any route" in prompt and "cannot add a requirement" in prompt
-        assert "instruction-quoted target strings" in prompt and "Free text may paraphrase" in prompt
-        assert context["functions"] == []
-        assert context["answer_observation"] == observation
+        assert context["expected_answer"] == "Monday"
+        assert context["source_regions"] == {"list": {}}
+        assert context["instruction"] == "When?"
+        assert context["step_ledger"] == []
+        assert list(context["numbered_anchors"].values()) == ["frame.png"]
         assert context["expected_observations"] == [observation]
-        return perceived_outcome(request)
+        reply = perceived_outcome(request)
+        reply["instruction_satisfied"] = context["agent_answer"] != "Friday"
+        return reply
 
+    assert not verify_trajectory_outcome(task, "frame.png", model, agent_answer="Friday")["verified"]
     assert verify_trajectory_outcome(task, "frame.png", model, agent_answer="Monday")["verified"]
     assert not verify_trajectory_outcome(task, "frame.png", model, agent_answer="")["verified"]
 
@@ -2518,9 +2506,9 @@ def test_graphless_query_checks_actor_answer_against_named_observation():
 def test_graphless_actor_answer_and_unsolicited_failed_readback(matches, rows, passes):
     def model(request):
         context, _ = json.JSONDecoder().raw_decode(request["user_prompt"])
-        assert context["answer_observation"]["name"] == "answer"
+        assert context["agent_answer"] == ("Monday" if matches else "Friday")
         reply = perceived_outcome(request)
-        reply["parameter_observations"][0].update(observed_value="Monday", matches_expected=matches)
+        reply["instruction_satisfied"] = matches
         return reply
 
     result = verify_trajectory_outcome({"instruction": "When?"}, "frame.png", model,
